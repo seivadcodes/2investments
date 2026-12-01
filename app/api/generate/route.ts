@@ -1,8 +1,9 @@
 // app/api/generate/route.ts
 // Song Studio API - Next.js App Router
-// POST: create job from Studio (audio + lyrics + style + seed + duration)
-// GET:  list jobs OR get one job by ?id=
-// PATCH: approve lyrics -> status = queued_generate (triggers YuE2 Stage 2)
+// POST: create job (audio + title + lyrics + style + seed + duration)
+// GET: list jobs OR get one job by ?id=
+// PATCH: approve lyrics -> queued_generate
+// DELETE: delete job + its audio files
 
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
@@ -20,19 +21,22 @@ export async function POST(req: NextRequest) {
     const supabase = getSupabase();
     const form = await req.formData();
     const audio = form.get("audio") as File | null;
-    const lyrics = (form.get("lyrics") as string) || "";
+    // Title from Studio - defaults to Song 1, Song 2, etc. from page.tsx
+    const titleFromForm = ((form.get("title") as string) || "").trim();
+    const lyrics = ((form.get("lyrics") as string) || "").trim();
     const style = (form.get("style") as string) || "";
     const seed = Number(form.get("seed") || 222);
     const duration = (form.get("duration") as string) || "30s";
+    const reuse_from = (form.get("reuse_from") as string) || null;
 
     if (!audio) return NextResponse.json({ error: "No audio file" }, { status: 400 });
-    if (!lyrics.trim()) return NextResponse.json({ error: "No lyrics - type lyrics or sing with words" }, { status: 400 });
+    // Lyrics OPTIONAL - empty allowed, Whisper fills it
 
     const title =
+      titleFromForm ||
       lyrics.split("\n").find((l) => l.trim() && !l.startsWith("["))?.slice(0, 80) ||
       "Untitled";
 
-    // 1. Create job row first to get ID
     const { data: job, error: jobErr } = await supabase
       .from("song_jobs")
       .insert({ title, lyrics, style, seed, duration, status: "uploading" })
@@ -40,7 +44,6 @@ export async function POST(req: NextRequest) {
       .single();
     if (jobErr) throw jobErr;
 
-    // 2. Upload hum to song-audio bucket
     const ext = audio.name.split(".").pop() || "webm";
     const audioPath = `hums/${job.id}.${ext}`;
     const buf = Buffer.from(await audio.arrayBuffer());
@@ -52,15 +55,17 @@ export async function POST(req: NextRequest) {
 
     const { data: pub } = supabase.storage.from("song-audio").getPublicUrl(audioPath);
 
-    // 3. Update job to queued - Vast worker Stage 1 (Whisper + SheetSage2) picks this up
     const { data: updated, error: updErr } = await supabase
       .from("song_jobs")
-      .update({ audio_url: pub.publicUrl, audio_path: audioPath, status: "queued" })
+      .update({
+        audio_url: pub.publicUrl,
+        audio_path: audioPath,
+        status: "queued",
+      })
       .eq("id", job.id)
       .select()
       .single();
     if (updErr) throw updErr;
-
     return NextResponse.json({ job: updated });
   } catch (e: any) {
     console.error(e);
@@ -82,7 +87,7 @@ export async function GET(req: NextRequest) {
       .from("song_jobs")
       .select("*")
       .order("created_at", { ascending: false })
-      .limit(20);
+      .limit(50);
     if (error) throw error;
     return NextResponse.json({ jobs: data || [] });
   } catch (e: any) {
@@ -105,7 +110,6 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "No approved lyrics" }, { status: 400 });
     }
 
-    // Approve -> queued_generate triggers Worker Stage 2 (YuE2)
     const { data, error } = await supabase
       .from("song_jobs")
       .update({
@@ -121,5 +125,35 @@ export async function PATCH(req: NextRequest) {
   } catch (e: any) {
     console.error(e);
     return NextResponse.json({ error: e.message || "Approve failed" }, { status: 500 });
+  }
+}
+
+// ---------- DELETE JOB ----------
+export async function DELETE(req: NextRequest) {
+  try {
+    const supabase = getSupabase();
+    const id = req.nextUrl.searchParams.get("id");
+    if (!id) return NextResponse.json({ error: "Missing id" }, { status: 400 });
+
+    // Get audio path first so we can delete files too
+    const { data: job } = await supabase
+      .from("song_jobs")
+      .select("audio_path")
+      .eq("id", id)
+      .single();
+
+    if (job?.audio_path) {
+      await supabase.storage.from("song-audio").remove([job.audio_path]);
+    }
+    // Delete generated song file if it exists
+    await supabase.storage.from("song-results").remove([`songs/${id}.flac`]);
+
+    const { error } = await supabase.from("song_jobs").delete().eq("id", id);
+    if (error) throw error;
+
+    return NextResponse.json({ ok: true });
+  } catch (e: any) {
+    console.error(e);
+    return NextResponse.json({ error: e.message || "Delete failed" }, { status: 500 });
   }
 }
