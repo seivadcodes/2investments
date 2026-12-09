@@ -2,52 +2,104 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 
-type CamMode = 'Cockpit' | 'Chase' | 'Hood'
+type CamMode = 'Cockpit' | 'Chase' | 'Hood' | 'Drone'
 
 interface Point2D {
   x: number
   z: number
 }
 
-interface OsmRoad {
+interface NairobiRoad {
   id: number
   name: string
-  highway?: string
+  highway: string
+  width: number
   points: Point2D[]
 }
 
-interface OsmBuilding {
+interface NairobiBuilding {
   id: number
-  name?: string
-  center: Point2D
+  name: string
+  cx: number
+  cz: number
   w: number
   d: number
   h: number
+  yaw: number
+  points?: Point2D[]
+}
+
+interface TileData {
+  tx: number
+  tz: number
+  roads: NairobiRoad[]
+  buildings: NairobiBuilding[]
+}
+
+interface Landmark {
+  name: string
+  x: number
+  z: number
+  h: number
+  tx: number
+  tz: number
+}
+
+interface MajorRoad {
+  name: string
+  highway: string
   points: Point2D[]
 }
 
-interface CityData {
+interface ManifestData {
   city: string
-  centerLat: number
-  centerLng: number
-  roads: OsmRoad[]
-  buildings: OsmBuilding[]
+  originLat: number
+  originLng: number
+  tileSize: number
+  tileKeys: string[]
+  landmarks: Landmark[]
+  majorRoads: MajorRoad[]
 }
 
-interface BoxCollider {
-  minX: number
-  maxX: number
-  minZ: number
-  maxZ: number
+interface LoadedTile {
+  key: string
+  group: THREE.Group
+  buildings: NairobiBuilding[]
+  roads: NairobiRoad[]
+  disposables: (THREE.BufferGeometry | THREE.Material | THREE.Texture)[]
 }
+
+const QUICK_HUBS = [
+  { label: 'Nairobi CBD (KICC)', x: 0, z: 0 },
+  { label: 'Westlands', x: -1020, z: -2600 },
+  { label: 'Kilimani / Yaya', x: -3150, z: 420 },
+  { label: 'Kenyatta University', x: 12150, z: -11850 },
+  { label: 'JKIA Airport', x: 12200, z: 3750 },
+  { label: 'Karen', x: -12400, z: 5300 },
+]
 
 export default function DrivePage() {
   const mountRef = useRef<HTMLDivElement>(null)
+  const minimapRef = useRef<HTMLCanvasElement>(null)
+  const fullMapRef = useRef<HTMLCanvasElement>(null)
   const speedRef = useRef<HTMLDivElement>(null)
   const streetRef = useRef<HTMLDivElement>(null)
+  const altRef = useRef<HTMLDivElement>(null)
+  const coordsRef = useRef<HTMLDivElement>(null)
+
   const [camMode, setCamMode] = useState<CamMode>('Cockpit')
-  const [status, setStatus] = useState<string>('Loading Westlands map data...')
+  const [status, setStatus] = useState<string>('Loading Nairobi manifest...')
+  const [mapOpen, setMapOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [landmarks, setLandmarks] = useState<Landmark[]>([])
+
   const camModeRef = useRef<CamMode>('Cockpit')
+  const mapOpenRef = useRef(false)
+  const teleportFnRef = useRef<(x: number, z: number) => void>(() => {})
+
+  useEffect(() => {
+    mapOpenRef.current = mapOpen
+  }, [mapOpen])
 
   useEffect(() => {
     const mount = mountRef.current
@@ -57,14 +109,46 @@ export default function DrivePage() {
     let raf = 0
     const keys: Record<string, boolean> = {}
 
+    // Drone Sky Camera State
+    const dronePos = new THREE.Vector3(0, 140, 180)
+    let droneYaw = Math.PI
+    let dronePitch = -0.58
+    let droneSpeed = 120
+    let isDragging = false
+    let prevMouseX = 0
+    let prevMouseY = 0
+
+    // Player Car State
+    let speed = 0
+    let heading = 0
+    let steering = 0
+    const pos = new THREE.Vector3(0, 0.16, 0)
+
+    // City Streaming State
+    let manifest: ManifestData | null = null
+    let tileSize = 500
+    const validTileSet = new Set<string>()
+    const loadedTiles = new Map<string, LoadedTile>()
+    const loadingTiles = new Set<string>()
+    let lastTileCenterKey = ''
+
     const cycleCamera = () => {
-      const order: CamMode[] = ['Cockpit', 'Chase', 'Hood']
+      const order: CamMode[] = ['Cockpit', 'Chase', 'Hood', 'Drone']
       const next = order[(order.indexOf(camModeRef.current) + 1) % order.length]
+      if (next === 'Drone') {
+        const backX = Math.sin(heading) * 75
+        const backZ = Math.cos(heading) * 75
+        dronePos.set(pos.x - backX, 110, pos.z - backZ)
+        droneYaw = heading
+        dronePitch = -0.62
+      }
       camModeRef.current = next
       setCamMode(next)
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.activeElement?.tagName === 'INPUT') return
+
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault()
       }
@@ -74,6 +158,12 @@ export default function DrivePage() {
       if (e.code === 'KeyC' && !e.repeat) {
         cycleCamera()
       }
+      if (e.code === 'KeyM' && !e.repeat) {
+        setMapOpen((prev) => !prev)
+      }
+      if (e.code === 'Escape' && mapOpenRef.current) {
+        setMapOpen(false)
+      }
     }
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -81,12 +171,49 @@ export default function DrivePage() {
       keys[e.key.toLowerCase()] = false
     }
 
+    const onMouseDown = (e: MouseEvent) => {
+      if (camModeRef.current !== 'Drone' || mapOpenRef.current) return
+      isDragging = true
+      prevMouseX = e.clientX
+      prevMouseY = e.clientY
+    }
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (!isDragging || camModeRef.current !== 'Drone' || mapOpenRef.current) return
+      const dx = e.clientX - prevMouseX
+      const dy = e.clientY - prevMouseY
+      prevMouseX = e.clientX
+      prevMouseY = e.clientY
+
+      droneYaw -= dx * 0.004
+      dronePitch = Math.max(
+        -Math.PI / 2 + 0.05,
+        Math.min(Math.PI / 2 - 0.05, dronePitch - dy * 0.004)
+      )
+    }
+
+    const onMouseUp = () => {
+      isDragging = false
+    }
+
+    const onWheel = (e: WheelEvent) => {
+      if (camModeRef.current !== 'Drone' || mapOpenRef.current) return
+      droneSpeed = Math.max(20, Math.min(650, droneSpeed - e.deltaY * 0.15))
+    }
+
     window.addEventListener('keydown', onKeyDown, { passive: false })
     window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('mousedown', onMouseDown)
+    window.addEventListener('mousemove', onMouseMove)
+    window.addEventListener('mouseup', onMouseUp)
+    window.addEventListener('wheel', onWheel, { passive: true })
 
     mount.innerHTML = ''
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    })
     renderer.setSize(window.innerWidth, window.innerHeight)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
     renderer.domElement.style.display = 'block'
@@ -96,31 +223,38 @@ export default function DrivePage() {
 
     const scene = new THREE.Scene()
     scene.background = new THREE.Color(0x88c6ed)
-    scene.fog = new THREE.Fog(0x88c6ed, 140, 520)
+    const fog = new THREE.Fog(0x88c6ed, 260, 1450)
+    scene.fog = fog
 
     const camera = new THREE.PerspectiveCamera(
       72,
       window.innerWidth / window.innerHeight,
-      0.08,
-      700
+      0.1,
+      4500
     )
     scene.add(camera)
 
     // Lighting
     scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x4b6344, 0.95))
     const sun = new THREE.DirectionalLight(0xfff7ed, 1.45)
-    sun.position.set(160, 260, 120)
+    sun.position.set(220, 340, 180)
     scene.add(sun)
 
-    // Ground Plane covering the whole Westlands bounding box (~4.5km x 4.5km)
+    // Ground Plane covering Greater Nairobi (45 km x 45 km)
     const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(5500, 5500),
+      new THREE.PlaneGeometry(45000, 45000),
       new THREE.MeshStandardMaterial({ color: 0x4b6b43, roughness: 0.95 })
     )
     ground.rotation.x = -Math.PI / 2
     scene.add(ground)
 
-    // Procedural Facade Textures for Instanced Buildings
+    // Shared Unit Geometry & Materials
+    const unitBox = new THREE.BoxGeometry(1, 1, 1)
+    const sidewalkMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.9 })
+    const asphaltMat = new THREE.MeshStandardMaterial({ color: 0x26282c, roughness: 0.85 })
+    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf6c90e })
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9 })
+
     const createBuildingTexture = (baseHex: string, glass: boolean) => {
       const canvas = document.createElement('canvas')
       canvas.width = 128
@@ -152,10 +286,356 @@ export default function DrivePage() {
       const tex = new THREE.CanvasTexture(canvas)
       tex.wrapS = THREE.RepeatWrapping
       tex.wrapT = THREE.RepeatWrapping
+      tex.repeat.set(2, 3)
       return tex
     }
 
-    // Procedural Digital Dashboard Canvas
+    const styleConfigs = [
+      { color: '#3b5978', glass: true },
+      { color: '#d6c7b2', glass: false },
+      { color: '#2b4459', glass: true },
+      { color: '#cbd5e1', glass: false },
+    ]
+    const sharedWallMats = styleConfigs.map(
+      (st) =>
+        new THREE.MeshStandardMaterial({
+          map: createBuildingTexture(st.color, st.glass),
+          roughness: st.glass ? 0.25 : 0.85,
+          metalness: st.glass ? 0.45 : 0.05,
+        })
+    )
+
+    // Floating 3D Landmark Name Sign
+    const createLabelSprite = (text: string) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 512
+      canvas.height = 96
+      const ctx = canvas.getContext('2d')!
+
+      ctx.fillStyle = 'rgba(10, 15, 28, 0.82)'
+      ctx.beginPath()
+      ctx.roundRect(16, 14, 480, 68, 18)
+      ctx.fill()
+
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.75)'
+      ctx.lineWidth = 3
+      ctx.stroke()
+
+      ctx.fillStyle = '#f8fafc'
+      ctx.font = 'bold 28px sans-serif'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      const clipped = text.length > 28 ? text.slice(0, 27) + '…' : text
+      ctx.fillText(clipped, 256, 49)
+
+      const tex = new THREE.CanvasTexture(canvas)
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        depthTest: true,
+      })
+      const sprite = new THREE.Sprite(mat)
+      sprite.scale.set(26, 4.9, 1)
+      return { sprite, tex, mat }
+    }
+
+    // =========================================================
+    // TILE STREAMER (Loads 7x7 Grid = 3.5km x 3.5km around camera)
+    // =========================================================
+    const loadTile = async (tx: number, tz: number) => {
+      const key = `${tx}_${tz}`
+      if (!validTileSet.has(key) || loadedTiles.has(key) || loadingTiles.has(key)) return
+      loadingTiles.add(key)
+
+      try {
+        const res = await fetch(`/tiles/nairobi/${key}.json?v=2`)
+        if (!res.ok) return
+        const data: TileData = await res.json()
+        if (cancelled) return
+
+        const tileGroup = new THREE.Group()
+        const disposables: (THREE.BufferGeometry | THREE.Material | THREE.Texture)[] = []
+        const dummy = new THREE.Object3D()
+
+        // 1. Batch Tile Roads (ALL roads get yellow center lines; wide roads get white lane lines)
+        interface Seg {
+          midX: number
+          midZ: number
+          len: number
+          width: number
+          angle: number
+          isWide: boolean
+        }
+        const segs: Seg[] = []
+
+        for (const r of data.roads) {
+          const width = r.width || 7
+          const isWide = width >= 9
+          for (let i = 0; i < r.points.length - 1; i++) {
+            const p1 = r.points[i]
+            const p2 = r.points[i + 1]
+            const dx = p2.x - p1.x
+            const dz = p2.z - p1.z
+            const len = Math.hypot(dx, dz)
+            if (len < 0.3) continue
+            segs.push({
+              midX: (p1.x + p2.x) / 2,
+              midZ: (p1.z + p2.z) / 2,
+              len,
+              width,
+              angle: Math.atan2(dx, dz),
+              isWide,
+            })
+          }
+        }
+
+        const whiteDashMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc })
+        disposables.push(whiteDashMat)
+
+        if (segs.length > 0) {
+          const walkInst = new THREE.InstancedMesh(unitBox, sidewalkMat, segs.length)
+          const roadInst = new THREE.InstancedMesh(unitBox, asphaltMat, segs.length)
+
+          const centerSegs = segs.filter((s) => s.len >= 1.2)
+          const stripeInst =
+            centerSegs.length > 0
+              ? new THREE.InstancedMesh(unitBox, stripeMat, centerSegs.length)
+              : null
+
+          const wideSegs = segs.filter((s) => s.isWide && s.len >= 3.5)
+          const dashInst =
+            wideSegs.length > 0
+              ? new THREE.InstancedMesh(unitBox, whiteDashMat, wideSegs.length * 2)
+              : null
+
+          segs.forEach((s, i) => {
+            dummy.position.set(s.midX, 0.05, s.midZ)
+            dummy.rotation.set(0, s.angle, 0)
+            dummy.scale.set(s.width + 2.2, 0.1, s.len + s.width * 0.55)
+            dummy.updateMatrix()
+            walkInst.setMatrixAt(i, dummy.matrix)
+
+            dummy.position.set(s.midX, 0.085, s.midZ)
+            dummy.scale.set(s.width, 0.15, s.len + s.width * 0.45)
+            dummy.updateMatrix()
+            roadInst.setMatrixAt(i, dummy.matrix)
+          })
+
+          if (stripeInst) {
+            centerSegs.forEach((s, i) => {
+              dummy.position.set(s.midX, 0.168, s.midZ)
+              dummy.rotation.set(0, s.angle, 0)
+              dummy.scale.set(0.2, 0.015, Math.max(1.0, s.len * 0.85))
+              dummy.updateMatrix()
+              stripeInst.setMatrixAt(i, dummy.matrix)
+            })
+            stripeInst.instanceMatrix.needsUpdate = true
+            tileGroup.add(stripeInst)
+          }
+
+          if (dashInst) {
+            let dIdx = 0
+            wideSegs.forEach((s) => {
+              const nx = Math.cos(s.angle)
+              const nz = -Math.sin(s.angle)
+              for (const side of [-1, 1]) {
+                const offset = side * (s.width * 0.26)
+                dummy.position.set(s.midX + nx * offset, 0.17, s.midZ + nz * offset)
+                dummy.rotation.set(0, s.angle, 0)
+                dummy.scale.set(0.14, 0.015, s.len * 0.52)
+                dummy.updateMatrix()
+                dashInst.setMatrixAt(dIdx++, dummy.matrix)
+              }
+            })
+            dashInst.instanceMatrix.needsUpdate = true
+            tileGroup.add(dashInst)
+          }
+
+          walkInst.instanceMatrix.needsUpdate = true
+          roadInst.instanceMatrix.needsUpdate = true
+          tileGroup.add(walkInst, roadInst)
+        }
+
+        // 2. Batch Tile Buildings with Exact Oriented Yaw + Floating Name Sprites
+        const buckets: NairobiBuilding[][] = [[], [], [], []]
+        let labelCount = 0
+
+        data.buildings.forEach((b, idx) => {
+          const styleIdx = b.h >= 18 ? (idx % 2 === 0 ? 0 : 2) : idx % 2 === 0 ? 1 : 3
+          buckets[styleIdx].push(b)
+
+          if (b.name && labelCount < 14) {
+            labelCount++
+            const { sprite, tex, mat } = createLabelSprite(b.name)
+            sprite.position.set(b.cx, b.h + 5.5, b.cz)
+            tileGroup.add(sprite)
+            disposables.push(tex, mat)
+          }
+        })
+
+        buckets.forEach((list, sIdx) => {
+          if (list.length === 0) return
+          const mat = sharedWallMats[sIdx]
+          const inst = new THREE.InstancedMesh(
+            unitBox,
+            [mat, mat, roofMat, roofMat, mat, mat],
+            list.length
+          )
+          list.forEach((b, i) => {
+            dummy.position.set(b.cx, b.h / 2, b.cz)
+            dummy.rotation.set(0, b.yaw || 0, 0)
+            dummy.scale.set(b.w, b.h, b.d)
+            dummy.updateMatrix()
+            inst.setMatrixAt(i, dummy.matrix)
+          })
+          inst.instanceMatrix.needsUpdate = true
+          tileGroup.add(inst)
+        })
+
+        scene.add(tileGroup)
+        loadedTiles.set(key, {
+          key,
+          group: tileGroup,
+          buildings: data.buildings,
+          roads: data.roads,
+          disposables,
+        })
+      } finally {
+        loadingTiles.delete(key)
+      }
+    }
+
+    const updateStreamingTiles = (centerX: number, centerZ: number, force = false) => {
+      const cx = Math.floor(centerX / tileSize)
+      const cz = Math.floor(centerZ / tileSize)
+      const centerKey = `${cx}_${cz}`
+      if (!force && centerKey === lastTileCenterKey) return
+      lastTileCenterKey = centerKey
+
+      const radius = camModeRef.current === 'Drone' ? 4 : 3
+      const needed = new Set<string>()
+
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          const tx = cx + dx
+          const tz = cz + dz
+          const key = `${tx}_${tz}`
+          needed.add(key)
+          if (validTileSet.has(key) && !loadedTiles.has(key)) {
+            loadTile(tx, tz)
+          }
+        }
+      }
+
+      for (const [key, tile] of loadedTiles.entries()) {
+        if (!needed.has(key)) {
+          scene.remove(tile.group)
+          for (const d of tile.disposables) d.dispose()
+          loadedTiles.delete(key)
+        }
+      }
+    }
+
+    // =========================================================
+    // ORIENTED BOUNDING BOX (OBB) COLLISION AGAINST LOADED TILES
+    // =========================================================
+    const carRadius = 1.45
+    const resolveCollisions = (p: THREE.Vector3, currentSpeed: number) => {
+      let collided = false
+      const cx = Math.floor(p.x / tileSize)
+      const cz = Math.floor(p.z / tileSize)
+
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const tile = loadedTiles.get(`${cx + dx}_${cz + dz}`)
+          if (!tile) continue
+
+          for (const b of tile.buildings) {
+            const maxSpan = Math.max(b.w, b.d) * 0.75 + carRadius
+            const relX = p.x - b.cx
+            const relZ = p.z - b.cz
+            if (Math.abs(relX) > maxSpan || Math.abs(relZ) > maxSpan) continue
+
+            const cos = Math.cos(-(b.yaw || 0))
+            const sin = Math.sin(-(b.yaw || 0))
+            const localX = relX * cos - relZ * sin
+            const localZ = relX * sin + relZ * cos
+
+            const halfW = b.w / 2
+            const halfD = b.d / 2
+            const closestX = Math.max(-halfW, Math.min(localX, halfW))
+            const closestZ = Math.max(-halfD, Math.min(localZ, halfD))
+
+            const ldx = localX - closestX
+            const ldz = localZ - closestZ
+            const distSq = ldx * ldx + ldz * ldz
+
+            if (distSq < carRadius * carRadius) {
+              collided = true
+              const dist = Math.sqrt(distSq) || 0.001
+              const overlap = carRadius - dist
+              const pushLocalX = (ldx / dist) * overlap
+              const pushLocalZ = (ldz / dist) * overlap
+
+              const wCos = Math.cos(b.yaw || 0)
+              const wSin = Math.sin(b.yaw || 0)
+              p.x += pushLocalX * wCos - pushLocalZ * wSin
+              p.z += pushLocalX * wSin + pushLocalZ * wCos
+            }
+          }
+        }
+      }
+      return collided ? currentSpeed * 0.35 : currentSpeed
+    }
+
+    // =========================================================
+    // TELEPORT HELPER (From Map Click or Quick Hub)
+    // =========================================================
+    const teleportTo = async (targetX: number, targetZ: number) => {
+      speed = 0
+      steering = 0
+
+      const tx = Math.floor(targetX / tileSize)
+      const tz = Math.floor(targetZ / tileSize)
+      await loadTile(tx, tz)
+
+      const tile = loadedTiles.get(`${tx}_${tz}`)
+      let snapX = targetX
+      let snapZ = targetZ
+
+      if (tile && tile.roads.length > 0) {
+        let bestDist = Infinity
+        for (const r of tile.roads) {
+          for (let i = 0; i < r.points.length; i++) {
+            const pt = r.points[i]
+            const d = Math.hypot(pt.x - targetX, pt.z - targetZ)
+            if (d < bestDist) {
+              bestDist = d
+              snapX = pt.x
+              snapZ = pt.z
+              if (i < r.points.length - 1) {
+                heading = Math.atan2(r.points[i + 1].x - pt.x, r.points[i + 1].z - pt.z)
+              }
+            }
+          }
+        }
+      }
+
+      pos.set(snapX, 0.16, snapZ)
+      if (camModeRef.current === 'Drone') {
+        dronePos.set(snapX, 130, snapZ + 90)
+        droneYaw = Math.PI
+        dronePitch = -0.65
+      }
+      updateStreamingTiles(snapX, snapZ, true)
+      setMapOpen(false)
+    }
+
+    teleportFnRef.current = teleportTo
+
+    // =========================================================
+    // DIGITAL DASHBOARD + PLAYER CAR + COCKPIT INTERIOR
+    // =========================================================
     const dashCanvas = document.createElement('canvas')
     dashCanvas.width = 256
     dashCanvas.height = 128
@@ -169,7 +649,7 @@ export default function DrivePage() {
       dashCtx.lineWidth = 4
       dashCtx.strokeRect(4, 4, 248, 120)
 
-      const ratio = Math.min(1, kmh / 130)
+      const ratio = Math.min(1, kmh / 140)
       dashCtx.fillStyle = '#162436'
       dashCtx.fillRect(24, 20, 208, 14)
       dashCtx.fillStyle = ratio > 0.8 ? '#ff4757' : '#2ed573'
@@ -182,14 +662,11 @@ export default function DrivePage() {
 
       dashCtx.fillStyle = '#94a3b8'
       dashCtx.font = 'bold 14px sans-serif'
-      dashCtx.fillText('KM/H   WESTLANDS', 128, 114)
+      dashCtx.fillText('KM/H   NAIROBI', 128, 114)
       dashTex.needsUpdate = true
     }
     updateDashDisplay(0)
 
-    // =========================================================
-    // PLAYER CAR + FULL COCKPIT INTERIOR
-    // =========================================================
     const carGroup = new THREE.Group()
     scene.add(carGroup)
 
@@ -297,16 +774,6 @@ export default function DrivePage() {
     wheelHub.rotation.x = Math.PI / 2
     steeringPivot.add(wheelRim, wheelSpoke, wheelHub)
 
-    const headLightMat = new THREE.MeshBasicMaterial({ color: 0xffffff })
-    const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xef4444 })
-    for (const lx of [-0.62, 0.62]) {
-      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.14, 0.06), headLightMat)
-      hl.position.set(lx, 0.72, 2.15)
-      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.14, 0.06), tailLightMat)
-      tl.position.set(lx, 0.76, -2.15)
-      carGroup.add(hl, tl)
-    }
-
     const tireMeshes: THREE.Mesh[] = []
     const tireGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 16)
     tireGeo.rotateZ(Math.PI / 2)
@@ -365,358 +832,116 @@ export default function DrivePage() {
     scene.add(rearCam, leftCam, rightCam)
 
     // =========================================================
-    // SPATIAL HASH GRID FOR 14,046 BUILDING COLLIDERS
+    // INITIALIZE NAIROBI MANIFEST
     // =========================================================
-    const CELL_SIZE = 40
-    const spatialGrid = new Map<string, BoxCollider[]>()
-
-    const getCellKeys = (minX: number, maxX: number, minZ: number, maxZ: number) => {
-      const cx0 = Math.floor(minX / CELL_SIZE)
-      const cx1 = Math.floor(maxX / CELL_SIZE)
-      const cz0 = Math.floor(minZ / CELL_SIZE)
-      const cz1 = Math.floor(maxZ / CELL_SIZE)
-      const result: string[] = []
-      for (let cx = cx0; cx <= cx1; cx++) {
-        for (let cz = cz0; cz <= cz1; cz++) {
-          result.push(`${cx},${cz}`)
-        }
-      }
-      return result
-    }
-
-    const insertCollider = (box: BoxCollider) => {
-      for (const key of getCellKeys(box.minX, box.maxX, box.minZ, box.maxZ)) {
-        let list = spatialGrid.get(key)
-        if (!list) {
-          list = []
-          spatialGrid.set(key, list)
-        }
-        list.push(box)
-      }
-    }
-
-    const carRadius = 1.45
-    const resolveBuildingCollisions = (p: THREE.Vector3, currentSpeed: number) => {
-      let collided = false
-      const keysToCheck = getCellKeys(
-        p.x - carRadius,
-        p.x + carRadius,
-        p.z - carRadius,
-        p.z + carRadius
-      )
-      const checked = new Set<BoxCollider>()
-
-      for (const key of keysToCheck) {
-        const list = spatialGrid.get(key)
-        if (!list) continue
-        for (const b of list) {
-          if (checked.has(b)) continue
-          checked.add(b)
-
-          const closestX = Math.max(b.minX, Math.min(p.x, b.maxX))
-          const closestZ = Math.max(b.minZ, Math.min(p.z, b.maxZ))
-          const dx = p.x - closestX
-          const dz = p.z - closestZ
-          const distSq = dx * dx + dz * dz
-
-          if (distSq < carRadius * carRadius) {
-            collided = true
-            const dist = Math.sqrt(distSq)
-            if (dist > 0.0001) {
-              const overlap = carRadius - dist
-              p.x += (dx / dist) * overlap
-              p.z += (dz / dist) * overlap
-            } else {
-              p.z -= carRadius
-            }
-          }
-        }
-      }
-      return collided ? currentSpeed * 0.35 : currentSpeed
-    }
-
-    // =========================================================
-    // AI TRAFFIC ALONG REAL WESTLANDS OSM ROADS
-    // =========================================================
-    type AICar = {
-      mesh: THREE.Group
-      road: OsmRoad
-      segIdx: number
-      segT: number
-      speed: number
-      laneOffset: number
-      pos: THREE.Vector3
-    }
-    const aiCars: AICar[] = []
-
-    const getRoadWidth = (hw?: string) => {
-      switch (hw) {
-        case 'motorway':
-        case 'trunk':
-          return 13
-        case 'primary':
-          return 11
-        case 'secondary':
-          return 9.5
-        case 'tertiary':
-          return 8
-        case 'residential':
-        case 'unclassified':
-          return 6.5
-        default:
-          return 5
-      }
-    }
-
-    // Simulation State
-    let speed = 0
-    let heading = 0
-    let steering = 0
-    let lastDashUpdate = 0
-    let lastStreetCheck = 0
-    const pos = new THREE.Vector3(0, 0.14, 0)
-    let drivableRoads: OsmRoad[] = []
-
-    // =========================================================
-    // LOAD & INSTANCED-BATCH /tiles/westlands.json
-    // =========================================================
-    const loadCity = async () => {
+    const initCity = async () => {
       try {
-        const res = await fetch('/tiles/westlands.json')
+        const res = await fetch('/tiles/nairobi/manifest.json?v=2')
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const data: CityData = await res.json()
-        if (cancelled) return
+        manifest = await res.json()
+        if (cancelled || !manifest) return
 
-        // 1. Batch All Road Segments into InstancedMeshes
-        interface RoadSeg {
-          midX: number
-          midZ: number
-          len: number
-          width: number
-          angle: number
-          isMajor: boolean
-        }
-        const segments: RoadSeg[] = []
+        tileSize = manifest.tileSize || 500
+        for (const k of manifest.tileKeys) validTileSet.add(k)
+        setLandmarks(manifest.landmarks || [])
 
-        for (const road of data.roads) {
-          const width = getRoadWidth(road.highway)
-          const isMajor = ['motorway', 'trunk', 'primary', 'secondary'].includes(
-            road.highway || ''
-          )
-          for (let i = 0; i < road.points.length - 1; i++) {
-            const p1 = road.points[i]
-            const p2 = road.points[i + 1]
-            const dx = p2.x - p1.x
-            const dz = p2.z - p1.z
-            const len = Math.hypot(dx, dz)
-            if (len < 0.5) continue
-            segments.push({
-              midX: (p1.x + p2.x) / 2,
-              midZ: (p1.z + p2.z) / 2,
-              len,
-              width,
-              angle: Math.atan2(dx, dz),
-              isMajor,
-            })
-          }
-        }
-
-        const unitBox = new THREE.BoxGeometry(1, 1, 1)
-        const sidewalkMesh = new THREE.InstancedMesh(
-          unitBox,
-          new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.9 }),
-          segments.length
+        await teleportTo(0, 0)
+        setStatus(
+          `Greater Nairobi Live · ${manifest.tileKeys.length} tiles · ${manifest.landmarks.length} landmarks`
         )
-        const asphaltMesh = new THREE.InstancedMesh(
-          unitBox,
-          new THREE.MeshStandardMaterial({ color: 0x26282c, roughness: 0.85 }),
-          segments.length
-        )
-
-        const majorSegments = segments.filter((s) => s.isMajor && s.len > 4)
-        const stripeMesh = new THREE.InstancedMesh(
-          unitBox,
-          new THREE.MeshBasicMaterial({ color: 0xf6c90e }),
-          majorSegments.length
-        )
-
-        const dummy = new THREE.Object3D()
-        segments.forEach((seg, idx) => {
-          // Sidewalk curb
-          dummy.position.set(seg.midX, 0.06, seg.midZ)
-          dummy.rotation.set(0, seg.angle, 0)
-          dummy.scale.set(seg.width + 2.4, 0.12, seg.len + seg.width * 0.6)
-          dummy.updateMatrix()
-          sidewalkMesh.setMatrixAt(idx, dummy.matrix)
-
-          // Asphalt surface
-          dummy.position.set(seg.midX, 0.09, seg.midZ)
-          dummy.scale.set(seg.width, 0.16, seg.len + seg.width * 0.45)
-          dummy.updateMatrix()
-          asphaltMesh.setMatrixAt(idx, dummy.matrix)
-        })
-
-        majorSegments.forEach((seg, idx) => {
-          dummy.position.set(seg.midX, 0.175, seg.midZ)
-          dummy.rotation.set(0, seg.angle, 0)
-          dummy.scale.set(0.22, 0.02, seg.len * 0.7)
-          dummy.updateMatrix()
-          stripeMesh.setMatrixAt(idx, dummy.matrix)
-        })
-
-        sidewalkMesh.instanceMatrix.needsUpdate = true
-        asphaltMesh.instanceMatrix.needsUpdate = true
-        stripeMesh.instanceMatrix.needsUpdate = true
-        scene.add(sidewalkMesh, asphaltMesh, stripeMesh)
-
-        // 2. Batch All 14,046 Buildings into 4 Styled InstancedMeshes + Spatial Colliders
-        const styles = [
-          { color: '#3b5978', glass: true },
-          { color: '#d6c7b2', glass: false },
-          { color: '#2b4459', glass: true },
-          { color: '#cbd5e1', glass: false },
-        ]
-        const buckets: OsmBuilding[][] = [[], [], [], []]
-
-        data.buildings.forEach((b, idx) => {
-          // Glass towers for taller structures, concrete/plaster for low-rise
-          const styleIdx = b.h >= 18 ? (idx % 2 === 0 ? 0 : 2) : idx % 2 === 0 ? 1 : 3
-          buckets[styleIdx].push(b)
-
-          insertCollider({
-            minX: b.center.x - b.w / 2,
-            maxX: b.center.x + b.w / 2,
-            minZ: b.center.z - b.d / 2,
-            maxZ: b.center.z + b.d / 2,
-          })
-        })
-
-        buckets.forEach((list, sIdx) => {
-          if (list.length === 0) return
-          const st = styles[sIdx]
-          const tex = createBuildingTexture(st.color, st.glass)
-          tex.repeat.set(2, 3)
-
-          const wallMat = new THREE.MeshStandardMaterial({
-            map: tex,
-            roughness: st.glass ? 0.25 : 0.85,
-            metalness: st.glass ? 0.45 : 0.05,
-          })
-          const roofMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9 })
-
-          const inst = new THREE.InstancedMesh(
-            unitBox,
-            [wallMat, wallMat, roofMat, roofMat, wallMat, wallMat],
-            list.length
-          )
-
-          list.forEach((b, i) => {
-            // Compute dominant wall orientation from first footprint edge if available
-            let rotY = 0
-            if (b.points && b.points.length >= 2) {
-              const dx = b.points[1].x - b.points[0].x
-              const dz = b.points[1].z - b.points[0].z
-              if (Math.hypot(dx, dz) > 2) {
-                rotY = Math.atan2(dx, dz)
-              }
-            }
-            dummy.position.set(b.center.x, b.h / 2, b.center.z)
-            dummy.rotation.set(0, rotY, 0)
-            dummy.scale.set(b.w, b.h, b.d)
-            dummy.updateMatrix()
-            inst.setMatrixAt(i, dummy.matrix)
-          })
-
-          inst.instanceMatrix.needsUpdate = true
-          scene.add(inst)
-        })
-
-        // 3. Pick Spawn Road Closest to Westlands Center (0, 0)
-        drivableRoads = data.roads.filter(
-          (r) =>
-            r.points.length >= 2 &&
-            ['primary', 'secondary', 'tertiary', 'trunk', 'residential'].includes(
-              r.highway || ''
-            )
-        )
-
-        let bestRoad: OsmRoad | null = null
-        let bestDist = Infinity
-        for (const r of drivableRoads) {
-          const p0 = r.points[0]
-          const dist = Math.hypot(p0.x, p0.z)
-          if (dist < bestDist) {
-            bestDist = dist
-            bestRoad = r
-          }
-        }
-
-        if (bestRoad && bestRoad.points.length >= 2) {
-          const p0 = bestRoad.points[0]
-          const p1 = bestRoad.points[1]
-          pos.set(p0.x, 0.16, p0.z)
-          heading = Math.atan2(p1.x - p0.x, p1.z - p0.z)
-          if (streetRef.current) {
-            streetRef.current.textContent = bestRoad.name || 'Westlands Road'
-          }
-        }
-
-        // 4. Spawn 28 AI Traffic Cars on Real Westlands Roads
-        const aiColors = [0xdc2626, 0xf8fafc, 0x334155, 0xf59e0b, 0x059669, 0x7c3aed]
-        const longRoads = drivableRoads.filter((r) => r.points.length >= 4)
-        const pool = longRoads.length > 0 ? longRoads : drivableRoads
-
-        for (let i = 0; i < Math.min(28, pool.length); i++) {
-          const road = pool[(i * 7) % pool.length]
-          const g = new THREE.Group()
-          const b2 = new THREE.Mesh(
-            new THREE.BoxGeometry(1.85, 0.65, 4.1),
-            new THREE.MeshStandardMaterial({
-              color: aiColors[i % aiColors.length],
-              metalness: 0.35,
-              roughness: 0.4,
-            })
-          )
-          b2.position.y = 0.58
-
-          const c2 = new THREE.Mesh(
-            new THREE.BoxGeometry(1.62, 0.56, 2.05),
-            new THREE.MeshStandardMaterial({ color: 0x1e293b })
-          )
-          c2.position.set(0, 1.15, -0.15)
-          g.add(b2, c2)
-
-          for (const [wx, wy, wz] of wheelOffsets) {
-            const tMesh = new THREE.Mesh(tireGeo, tireMat)
-            tMesh.position.set(wx * 0.96, wy, wz * 0.95)
-            g.add(tMesh)
-          }
-
-          scene.add(g)
-          aiCars.push({
-            mesh: g,
-            road,
-            segIdx: 0,
-            segT: 0,
-            speed: 7 + (i % 5) * 2.2,
-            laneOffset: i % 2 === 0 ? -2.1 : 2.1,
-            pos: new THREE.Vector3(road.points[0].x, 0.16, road.points[0].z),
-          })
-        }
-
-        setStatus(`Westlands Live · ${data.roads.length} roads · ${data.buildings.length} buildings`)
       } catch (err) {
-        console.error('Failed to load westlands.json:', err)
-        setStatus('Could not load /tiles/westlands.json')
+        console.error(err)
+        setStatus('Failed to load /tiles/nairobi/manifest.json')
       }
     }
 
-    loadCity()
+    initCity()
+
+    // =========================================================
+    // MINIMAP RADAR DRAWER
+    // =========================================================
+    const drawMinimap = () => {
+      const canvas = minimapRef.current
+      if (!canvas || !manifest) return
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+
+      const w = canvas.width
+      const h = canvas.height
+      const cx = w / 2
+      const cy = h / 2
+      const scale = 0.22
+
+      ctx.clearRect(0, 0, w, h)
+      ctx.save()
+      ctx.beginPath()
+      ctx.arc(cx, cy, cx - 2, 0, Math.PI * 2)
+      ctx.clip()
+
+      ctx.fillStyle = 'rgba(10, 16, 28, 0.88)'
+      ctx.fillRect(0, 0, w, h)
+
+      const refX = camModeRef.current === 'Drone' ? dronePos.x : pos.x
+      const refZ = camModeRef.current === 'Drone' ? dronePos.z : pos.z
+      const rot = camModeRef.current === 'Drone' ? droneYaw : heading
+
+      ctx.translate(cx, cy)
+      ctx.rotate(rot - Math.PI)
+
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.28)'
+      const tx0 = Math.floor(refX / tileSize)
+      const tz0 = Math.floor(refZ / tileSize)
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const tile = loadedTiles.get(`${tx0 + dx}_${tz0 + dz}`)
+          if (!tile) continue
+          for (const b of tile.buildings) {
+            const bx = (b.cx - refX) * scale
+            const bz = (b.cz - refZ) * scale
+            if (Math.abs(bx) > cx || Math.abs(bz) > cy) continue
+            ctx.fillRect(bx - (b.w * scale) / 2, bz - (b.d * scale) / 2, b.w * scale, b.d * scale)
+          }
+        }
+      }
+
+      ctx.strokeStyle = '#38bdf8'
+      ctx.lineWidth = 2.2
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const tile = loadedTiles.get(`${tx0 + dx}_${tz0 + dz}`)
+          if (!tile) continue
+          for (const r of tile.roads) {
+            if (r.points.length < 2) continue
+            ctx.beginPath()
+            r.points.forEach((pt, i) => {
+              const rx = (pt.x - refX) * scale
+              const rz = (pt.z - refZ) * scale
+              if (i === 0) ctx.moveTo(rx, rz)
+              else ctx.lineTo(rx, rz)
+            })
+            ctx.stroke()
+          }
+        }
+      }
+
+      ctx.restore()
+
+      ctx.fillStyle = '#facc15'
+      ctx.beginPath()
+      ctx.moveTo(cx, cy - 8)
+      ctx.lineTo(cx + 6, cy + 7)
+      ctx.lineTo(cx, cy + 4)
+      ctx.lineTo(cx - 6, cy + 7)
+      ctx.closePath()
+      ctx.fill()
+    }
 
     // =========================================================
     // SIMULATION LOOP
     // =========================================================
     let lastTime = performance.now()
+    let lastDashUpdate = 0
+    let lastHudUpdate = 0
 
     const animate = (now: number) => {
       if (cancelled) return
@@ -725,84 +950,74 @@ export default function DrivePage() {
       const dt = Math.min((now - lastTime) / 1000, 0.05)
       lastTime = now
 
-      const steerLeft = keys['KeyA'] || keys['ArrowLeft'] || keys['a']
-      const steerRight = keys['KeyD'] || keys['ArrowRight'] || keys['d']
-      const gas = keys['KeyW'] || keys['ArrowUp'] || keys['w']
-      const brake = keys['KeyS'] || keys['ArrowDown'] || keys['s']
-      const handbrake = keys['Space'] || keys[' ']
+      const isDrone = camModeRef.current === 'Drone'
 
-      const targetSteer = steerLeft ? 0.55 : steerRight ? -0.55 : 0
-      steering += (targetSteer - steering) * Math.min(1, dt * 8)
+      if (isDrone) {
+        speed *= Math.pow(0.05, dt)
+        if (Math.abs(speed) < 0.05) speed = 0
 
-      if (gas) speed += 14 * dt
-      if (brake) speed -= 19 * dt
-      if (handbrake) speed *= Math.pow(0.06, dt)
+        if (!mapOpenRef.current) {
+          const forwardMove =
+            (keys['KeyW'] || keys['ArrowUp'] || keys['w'] ? 1 : 0) -
+            (keys['KeyS'] || keys['ArrowDown'] || keys['s'] ? 1 : 0)
+          const strafeMove =
+            (keys['KeyD'] || keys['ArrowRight'] || keys['d'] ? 1 : 0) -
+            (keys['KeyA'] || keys['ArrowLeft'] || keys['a'] ? 1 : 0)
+          const verticalMove =
+            (keys['KeyE'] || keys['Space'] || keys['e'] || keys[' '] ? 1 : 0) -
+            (keys['KeyQ'] || keys['ShiftLeft'] || keys['ShiftRight'] || keys['q'] ? 1 : 0)
 
-      speed -= speed * 0.4 * dt
-      if (Math.abs(speed) < 0.02 && !gas && !brake) speed = 0
-      speed = Math.max(-10, Math.min(38, speed))
+          const lookDir = new THREE.Vector3(
+            Math.sin(droneYaw) * Math.cos(dronePitch),
+            Math.sin(dronePitch),
+            Math.cos(droneYaw) * Math.cos(dronePitch)
+          ).normalize()
 
-      heading += steering * speed * dt * 0.05
-      pos.x += Math.sin(heading) * speed * dt
-      pos.z += Math.cos(heading) * speed * dt
+          const rightDir = new THREE.Vector3(-Math.cos(droneYaw), 0, Math.sin(droneYaw)).normalize()
 
-      // Solid Spatial-Grid Building Collisions
-      speed = resolveBuildingCollisions(pos, speed)
+          dronePos.addScaledVector(lookDir, forwardMove * droneSpeed * dt)
+          dronePos.addScaledVector(rightDir, strafeMove * droneSpeed * dt)
+          dronePos.y += verticalMove * droneSpeed * 0.9 * dt
+          dronePos.y = Math.max(4, Math.min(1800, dronePos.y))
 
-      // Update AI Cars on Real OSM Ways + Player <-> AI Collisions
-      for (const ai of aiCars) {
-        const pts = ai.road.points
-        if (pts.length < 2) continue
-
-        const pA = pts[ai.segIdx]
-        const pB = pts[ai.segIdx + 1]
-        const dx = pB.x - pA.x
-        const dz = pB.z - pA.z
-        const segLen = Math.hypot(dx, dz) || 1
-
-        ai.segT += (ai.speed * dt) / segLen
-        if (ai.segT >= 1) {
-          ai.segT = 0
-          ai.segIdx++
-          if (ai.segIdx >= pts.length - 1) {
-            ai.segIdx = 0
-          }
+          camera.position.copy(dronePos)
+          camera.lookAt(dronePos.clone().add(lookDir))
         }
 
-        const curA = pts[ai.segIdx]
-        const curB = pts[ai.segIdx + 1]
-        const sdx = curB.x - curA.x
-        const sdz = curB.z - curA.z
-        const sLen = Math.hypot(sdx, sdz) || 1
-        const nx = -sdz / sLen
-        const nz = sdx / sLen
+        fog.near = 350 + dronePos.y * 1.5
+        fog.far = 1600 + dronePos.y * 3.5
+        updateStreamingTiles(dronePos.x, dronePos.z)
+      } else {
+        fog.near = 260
+        fog.far = 1450
 
-        ai.pos.set(
-          curA.x + sdx * ai.segT + nx * ai.laneOffset,
-          0.16,
-          curA.z + sdz * ai.segT + nz * ai.laneOffset
-        )
+        if (!mapOpenRef.current) {
+          const steerLeft = keys['KeyA'] || keys['ArrowLeft'] || keys['a']
+          const steerRight = keys['KeyD'] || keys['ArrowRight'] || keys['d']
+          const gas = keys['KeyW'] || keys['ArrowUp'] || keys['w']
+          const brake = keys['KeyS'] || keys['ArrowDown'] || keys['s']
+          const handbrake = keys['Space'] || keys[' ']
 
-        // Solid Player <-> AI Car Separation
-        const cdx = pos.x - ai.pos.x
-        const cdz = pos.z - ai.pos.z
-        const minCarDist = 2.6
-        const dSq = cdx * cdx + cdz * cdz
-        if (dSq < minCarDist * minCarDist) {
-          const dist = Math.sqrt(dSq) || 0.001
-          const overlap = minCarDist - dist
-          pos.x += (cdx / dist) * (overlap * 0.75)
-          pos.z += (cdz / dist) * (overlap * 0.75)
-          ai.pos.x -= (cdx / dist) * (overlap * 0.25)
-          ai.pos.z -= (cdz / dist) * (overlap * 0.25)
-          speed *= 0.45
+          const targetSteer = steerLeft ? 0.55 : steerRight ? -0.55 : 0
+          steering += (targetSteer - steering) * Math.min(1, dt * 8)
+
+          if (gas) speed += 15 * dt
+          if (brake) speed -= 20 * dt
+          if (handbrake) speed *= Math.pow(0.06, dt)
         }
 
-        ai.mesh.position.copy(ai.pos)
-        ai.mesh.rotation.y = Math.atan2(sdx, sdz)
+        speed -= speed * 0.38 * dt
+        if (Math.abs(speed) < 0.02) speed = 0
+        speed = Math.max(-12, Math.min(44, speed))
+
+        heading += steering * speed * dt * 0.05
+        pos.x += Math.sin(heading) * speed * dt
+        pos.z += Math.cos(heading) * speed * dt
+
+        speed = resolveCollisions(pos, speed)
+        updateStreamingTiles(pos.x, pos.z)
       }
 
-      // Apply Player Car Transform
       carGroup.position.copy(pos)
       carGroup.rotation.y = heading
       steeringPivot.rotation.z = -steering * 2.1
@@ -811,7 +1026,6 @@ export default function DrivePage() {
         tire.rotation.x += (speed * dt) / 0.36
       }
 
-      // Camera Modes
       const forward = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading))
       const right = new THREE.Vector3(Math.cos(heading), 0, -Math.sin(heading))
 
@@ -835,7 +1049,7 @@ export default function DrivePage() {
           .add(forward.clone().multiplyScalar(0.85))
         camera.position.copy(hoodCamPos)
         camera.lookAt(hoodCamPos.clone().add(forward.clone().multiplyScalar(24)))
-      } else {
+      } else if (camModeRef.current === 'Chase') {
         camera.position
           .copy(pos)
           .add(new THREE.Vector3(0, 3.8, 0))
@@ -843,62 +1057,73 @@ export default function DrivePage() {
         camera.lookAt(pos.clone().add(new THREE.Vector3(0, 1.1, 0)))
       }
 
-      // Mirrors
-      const setMirrorCam = (
-        cam: THREE.PerspectiveCamera,
-        offset: THREE.Vector3,
-        yaw: number
-      ) => {
-        cam.position.copy(pos).add(offset)
-        cam.rotation.set(0, heading + yaw, 0, 'YXZ')
+      if (camModeRef.current === 'Cockpit') {
+        const setMirrorCam = (
+          cam: THREE.PerspectiveCamera,
+          offset: THREE.Vector3,
+          yaw: number
+        ) => {
+          cam.position.copy(pos).add(offset)
+          cam.rotation.set(0, heading + yaw, 0, 'YXZ')
+        }
+
+        setMirrorCam(rearCam, new THREE.Vector3(0, 1.56, 0), Math.PI)
+        setMirrorCam(
+          leftCam,
+          right.clone().multiplyScalar(-1.05).add(new THREE.Vector3(0, 1.2, 0)),
+          Math.PI + 0.35
+        )
+        setMirrorCam(
+          rightCam,
+          right.clone().multiplyScalar(1.05).add(new THREE.Vector3(0, 1.2, 0)),
+          Math.PI - 0.35
+        )
+
+        renderer.setRenderTarget(rearRT)
+        renderer.render(scene, rearCam)
+        renderer.setRenderTarget(leftRT)
+        renderer.render(scene, leftCam)
+        renderer.setRenderTarget(rightRT)
+        renderer.render(scene, rightCam)
+        renderer.setRenderTarget(null)
       }
 
-      setMirrorCam(rearCam, new THREE.Vector3(0, 1.56, 0), Math.PI)
-      setMirrorCam(
-        leftCam,
-        right.clone().multiplyScalar(-1.05).add(new THREE.Vector3(0, 1.2, 0)),
-        Math.PI + 0.35
-      )
-      setMirrorCam(
-        rightCam,
-        right.clone().multiplyScalar(1.05).add(new THREE.Vector3(0, 1.2, 0)),
-        Math.PI - 0.35
-      )
-
-      renderer.setRenderTarget(rearRT)
-      renderer.render(scene, rearCam)
-      renderer.setRenderTarget(leftRT)
-      renderer.render(scene, leftCam)
-      renderer.setRenderTarget(rightRT)
-      renderer.render(scene, rightCam)
-      renderer.setRenderTarget(null)
       renderer.render(scene, camera)
 
       const kmh = Math.round(Math.abs(speed * 3.6))
-      if (speedRef.current) {
-        speedRef.current.textContent = String(kmh)
-      }
-      if (now - lastDashUpdate > 80) {
+      if (speedRef.current) speedRef.current.textContent = String(kmh)
+      if (altRef.current) altRef.current.textContent = `${Math.round(dronePos.y)} m`
+
+      if (now - lastDashUpdate > 90) {
         updateDashDisplay(kmh)
+        drawMinimap()
         lastDashUpdate = now
       }
 
-      // Periodically detect nearest named Westlands street
-      if (now - lastStreetCheck > 900 && drivableRoads.length > 0 && streetRef.current) {
-        lastStreetCheck = now
-        let nearestName = ''
-        let nearestDist = 45
-        for (const r of drivableRoads) {
-          if (!r.name) continue
-          const p0 = r.points[0]
-          const d = Math.hypot(p0.x - pos.x, p0.z - pos.z)
-          if (d < nearestDist) {
-            nearestDist = d
-            nearestName = r.name
-          }
+      if (now - lastHudUpdate > 600) {
+        lastHudUpdate = now
+        const refPos = isDrone ? dronePos : pos
+        if (coordsRef.current) {
+          coordsRef.current.textContent = `X: ${Math.round(refPos.x)}m  Z: ${Math.round(refPos.z)}m`
         }
-        if (nearestName) {
-          streetRef.current.textContent = nearestName
+
+        const tx = Math.floor(refPos.x / tileSize)
+        const tz = Math.floor(refPos.z / tileSize)
+        const tile = loadedTiles.get(`${tx}_${tz}`)
+        if (tile && streetRef.current) {
+          let bestName = ''
+          let bestDist = isDrone ? 200 : 55
+          for (const r of tile.roads) {
+            if (!r.name) continue
+            for (const pt of r.points) {
+              const d = Math.hypot(pt.x - refPos.x, pt.z - refPos.z)
+              if (d < bestDist) {
+                bestDist = d
+                bestName = r.name
+              }
+            }
+          }
+          if (bestName) streetRef.current.textContent = bestName
         }
       }
     }
@@ -917,6 +1142,10 @@ export default function DrivePage() {
       cancelAnimationFrame(raf)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('mousedown', onMouseDown)
+      window.removeEventListener('mousemove', onMouseMove)
+      window.removeEventListener('mouseup', onMouseUp)
+      window.removeEventListener('wheel', onWheel)
       window.removeEventListener('resize', onResize)
       rearRT.dispose()
       leftRT.dispose()
@@ -926,6 +1155,89 @@ export default function DrivePage() {
       mount.innerHTML = ''
     }
   }, [])
+
+  // Draw Full-Screen Nairobi City Map when M is pressed
+  useEffect(() => {
+    if (!mapOpen) return
+    let active = true
+
+    const renderFullMap = async () => {
+      const res = await fetch('/tiles/nairobi/manifest.json?v=2')
+      if (!res.ok || !active) return
+      const data: ManifestData = await res.json()
+      const canvas = fullMapRef.current
+      if (!canvas || !active) return
+
+      const ctx = canvas.getContext('2d')!
+      const w = (canvas.width = 900)
+      const h = (canvas.height = 640)
+
+      ctx.fillStyle = '#090d16'
+      ctx.fillRect(0, 0, w, h)
+
+      const scale = 0.025
+      const ox = w / 2
+      const oy = h / 2
+
+      for (const r of data.majorRoads) {
+        if (r.points.length < 2) continue
+        ctx.strokeStyle =
+          r.highway.startsWith('motorway') || r.highway.startsWith('trunk')
+            ? '#f59e0b'
+            : r.highway.startsWith('primary')
+            ? '#38bdf8'
+            : 'rgba(148, 163, 184, 0.35)'
+        ctx.lineWidth = r.highway.startsWith('trunk') ? 2.2 : 1.1
+        ctx.beginPath()
+        r.points.forEach((pt, idx) => {
+          const sx = ox + pt.x * scale
+          const sy = oy + pt.z * scale
+          if (idx === 0) ctx.moveTo(sx, sy)
+          else ctx.lineTo(sx, sy)
+        })
+        ctx.stroke()
+      }
+
+      ctx.fillStyle = '#22c55e'
+      for (const lm of data.landmarks) {
+        const lx = ox + lm.x * scale
+        const ly = oy + lm.z * scale
+        ctx.fillRect(lx - 1.5, ly - 1.5, 3, 3)
+      }
+
+      ctx.font = 'bold 12px sans-serif'
+      for (const hub of QUICK_HUBS) {
+        const hx = ox + hub.x * scale
+        const hy = oy + hub.z * scale
+        ctx.beginPath()
+        ctx.arc(hx, hy, 4, 0, Math.PI * 2)
+        ctx.fillStyle = '#ef4444'
+        ctx.fill()
+        ctx.fillStyle = '#f8fafc'
+        ctx.fillText(hub.label, hx + 7, hy + 4)
+      }
+
+      canvas.onclick = (ev) => {
+        const rect = canvas.getBoundingClientRect()
+        const clickX = ((ev.clientX - rect.left) / rect.width) * w
+        const clickY = ((ev.clientY - rect.top) / rect.height) * h
+        const worldX = (clickX - ox) / scale
+        const worldZ = (clickY - oy) / scale
+        teleportFnRef.current(worldX, worldZ)
+      }
+    }
+
+    renderFullMap()
+    return () => {
+      active = false
+    }
+  }, [mapOpen])
+
+  const filteredLandmarks = searchQuery.trim()
+    ? landmarks
+        .filter((l) => l.name.toLowerCase().includes(searchQuery.toLowerCase()))
+        .slice(0, 12)
+    : []
 
   return (
     <div
@@ -937,55 +1249,262 @@ export default function DrivePage() {
         height: '100dvh',
         background: '#000',
         overflow: 'hidden',
+        cursor: camMode === 'Drone' && !mapOpen ? 'grab' : 'default',
       }}
     >
       <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
 
-      {/* Top-Left HUD */}
+      {/* Top-Left Street & Telemetry HUD */}
       <div
         style={{
           position: 'absolute',
           top: 16,
           left: 16,
           color: 'white',
-          background: 'rgba(10, 15, 25, 0.76)',
-          backdropFilter: 'blur(6px)',
+          background: 'rgba(10, 15, 25, 0.8)',
+          backdropFilter: 'blur(8px)',
           padding: '12px 16px',
           borderRadius: 12,
-          border: '1px solid rgba(255,255,255,0.12)',
+          border: '1px solid rgba(255,255,255,0.14)',
           fontFamily: 'sans-serif',
+          maxWidth: 480,
         }}
       >
-        <div style={{ fontWeight: 700, fontSize: 15 }}>
-          <span ref={streetRef}>Westlands, Nairobi</span>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+          }}
+        >
+          <div ref={streetRef} style={{ fontWeight: 800, fontSize: 16, color: '#f8fafc' }}>
+            Kenyatta Avenue, Nairobi
+          </div>
+          <div ref={coordsRef} style={{ fontSize: 11, color: '#94a3b8', fontFamily: 'monospace' }}>
+            X: 0m Z: 0m
+          </div>
         </div>
-        <div style={{ fontSize: 12, color: '#38bdf8', marginTop: 2 }}>{status}</div>
-        <div style={{ fontSize: 13, color: '#cbd5e1', marginTop: 6 }}>
-          <b>W/S</b> Gas & Brake · <b>A/D</b> Steer · <b>Space</b> Handbrake · <b>C</b> Camera:{' '}
-          <span style={{ color: '#facc15', fontWeight: 700 }}>{camMode}</span>
+        <div style={{ fontSize: 12, color: '#38bdf8', marginTop: 3 }}>{status}</div>
+
+        {camMode === 'Drone' ? (
+          <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 6, lineHeight: 1.45 }}>
+            <b>WASD</b> Fly · <b>E/Space</b> Up · <b>Q/Shift</b> Down · <b>Drag</b> Look ·{' '}
+            <b>Scroll</b> Speed · <b>M</b> Map · <b>C</b> Camera:{' '}
+            <span style={{ color: '#facc15', fontWeight: 700 }}>Drone</span>
+          </div>
+        ) : (
+          <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 6 }}>
+            <b>W/S</b> Gas/Brake · <b>A/D</b> Steer · <b>Space</b> Handbrake · <b>M</b> City Map ·{' '}
+            <b>C</b> Camera: <span style={{ color: '#facc15', fontWeight: 700 }}>{camMode}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom-Left Circular GPS Radar */}
+      <div
+        onClick={() => setMapOpen(true)}
+        title="Click or press M for Full Nairobi Map"
+        style={{
+          position: 'absolute',
+          bottom: 20,
+          left: 20,
+          width: 168,
+          height: 168,
+          borderRadius: '50%',
+          border: '2px solid rgba(56, 189, 248, 0.5)',
+          boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+          overflow: 'hidden',
+          cursor: 'pointer',
+        }}
+      >
+        <canvas ref={minimapRef} width={168} height={168} />
+        <div
+          style={{
+            position: 'absolute',
+            bottom: 8,
+            width: '100%',
+            textAlign: 'center',
+            fontSize: 10,
+            fontWeight: 700,
+            color: '#e2e8f0',
+            textShadow: '0 1px 3px #000',
+            fontFamily: 'sans-serif',
+          }}
+        >
+          PRESS M · MAP
         </div>
       </div>
 
-      {/* Bottom-Right Digital Speedometer */}
+      {/* Bottom-Right Digital Speedometer / Sky Altitude */}
       <div
         style={{
           position: 'absolute',
           bottom: 20,
           right: 20,
           color: 'white',
-          background: 'rgba(10, 15, 25, 0.8)',
-          backdropFilter: 'blur(6px)',
+          background: 'rgba(10, 15, 25, 0.82)',
+          backdropFilter: 'blur(8px)',
           padding: '12px 18px',
           borderRadius: 14,
-          border: '1px solid rgba(255,255,255,0.12)',
+          border: '1px solid rgba(255,255,255,0.14)',
           fontFamily: 'sans-serif',
           textAlign: 'right',
         }}
       >
-        <div style={{ fontSize: 32, fontWeight: 800, lineHeight: 1 }}>
-          <span ref={speedRef}>0</span> <span style={{ fontSize: 14, color: '#94a3b8' }}>km/h</span>
-        </div>
+        {camMode === 'Drone' ? (
+          <div>
+            <div style={{ fontSize: 11, color: '#38bdf8', fontWeight: 700, letterSpacing: 1 }}>
+              SKY CAM ALTITUDE
+            </div>
+            <div ref={altRef} style={{ fontSize: 30, fontWeight: 800, lineHeight: 1.1 }}>
+              110 m
+            </div>
+          </div>
+        ) : (
+          <div style={{ fontSize: 32, fontWeight: 800, lineHeight: 1 }}>
+            <span ref={speedRef}>0</span>{' '}
+            <span style={{ fontSize: 14, color: '#94a3b8' }}>km/h</span>
+          </div>
+        )}
       </div>
+
+      {/* Full-Screen Nairobi GPS Map & Landmark Fast-Travel Modal (M Key) */}
+      {mapOpen && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'rgba(5, 8, 16, 0.88)',
+            backdropFilter: 'blur(10px)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+            fontFamily: 'sans-serif',
+            color: 'white',
+            zIndex: 10000,
+          }}
+        >
+          <div style={{ width: '100%', maxWidth: 900, marginBottom: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>
+                  Greater Nairobi GPS Map ({landmarks.length} Named Landmarks)
+                </h2>
+                <div style={{ fontSize: 12, color: '#94a3b8' }}>
+                  Click anywhere on the map or pick a landmark below to teleport immediately
+                </div>
+              </div>
+              <button
+                onClick={() => setMapOpen(false)}
+                style={{
+                  background: '#ef4444',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '8px 14px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Close (M / Esc)
+              </button>
+            </div>
+
+            <div style={{ position: 'relative', marginTop: 10 }}>
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search any Nairobi building, mall, university, or landmark (e.g. KICC, Sarit, Kenyatta University)..."
+                style={{
+                  width: '100%',
+                  padding: '10px 14px',
+                  borderRadius: 8,
+                  border: '1px solid #334155',
+                  background: '#0f172a',
+                  color: 'white',
+                  fontSize: 14,
+                  outline: 'none',
+                }}
+              />
+              {filteredLandmarks.length > 0 && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: '100%',
+                    left: 0,
+                    right: 0,
+                    background: '#0f172a',
+                    border: '1px solid #334155',
+                    borderRadius: 8,
+                    marginTop: 4,
+                    maxHeight: 220,
+                    overflowY: 'auto',
+                    zIndex: 20,
+                  }}
+                >
+                  {filteredLandmarks.map((lm, i) => (
+                    <div
+                      key={`${lm.name}-${i}`}
+                      onClick={() => {
+                        setSearchQuery('')
+                        teleportFnRef.current(lm.x, lm.z)
+                      }}
+                      style={{
+                        padding: '8px 14px',
+                        cursor: 'pointer',
+                        borderBottom: '1px solid #1e293b',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: 13,
+                      }}
+                    >
+                      <span style={{ fontWeight: 600 }}>{lm.name}</span>
+                      <span style={{ color: '#38bdf8' }}>Teleport →</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+              {QUICK_HUBS.map((hub) => (
+                <button
+                  key={hub.label}
+                  onClick={() => teleportFnRef.current(hub.x, hub.z)}
+                  style={{
+                    background: '#1e293b',
+                    color: '#e2e8f0',
+                    border: '1px solid #334155',
+                    borderRadius: 999,
+                    padding: '5px 12px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {hub.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <canvas
+            ref={fullMapRef}
+            style={{
+              width: '100%',
+              maxWidth: 900,
+              height: 'auto',
+              borderRadius: 12,
+              border: '1px solid #334155',
+              cursor: 'crosshair',
+            }}
+          />
+        </div>
+      )}
     </div>
   )
 }

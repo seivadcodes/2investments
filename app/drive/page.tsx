@@ -2,21 +2,73 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 
-type CamMode = 'Cockpit' | 'Chase' | 'Hood'
+type CamMode = 'Cockpit' | 'Chase' | 'Hood' | 'Drone'
 type TimeOfDay = 'Day' | 'Sunset' | 'Night'
 type MissionState = 'WAITING_PICKUP' | 'BOARDING' | 'IN_TRANSIT' | 'EXITING'
 
-interface BoxCollider {
-  minX: number
-  maxX: number
-  minZ: number
-  maxZ: number
-}
-
-interface CircleCollider {
+interface Point2D {
   x: number
   z: number
-  r: number
+}
+
+interface NairobiRoad {
+  id: number
+  name: string
+  highway: string
+  width: number
+  points: Point2D[]
+}
+
+interface NairobiBuilding {
+  id: number
+  name: string
+  cx: number
+  cz: number
+  w: number
+  d: number
+  h: number
+  yaw: number
+  points?: Point2D[]
+}
+
+interface TileData {
+  tx: number
+  tz: number
+  roads: NairobiRoad[]
+  buildings: NairobiBuilding[]
+}
+
+interface Landmark {
+  name: string
+  x: number
+  z: number
+  h: number
+  tx: number
+  tz: number
+}
+
+interface MajorRoad {
+  name: string
+  highway: string
+  points: Point2D[]
+}
+
+interface ManifestData {
+  city: string
+  originLat: number
+  originLng: number
+  tileSize: number
+  tileKeys: string[]
+  landmarks: Landmark[]
+  majorRoads: MajorRoad[]
+}
+
+interface LoadedTile {
+  key: string
+  group: THREE.Group
+  buildings: NairobiBuilding[]
+  roads: NairobiRoad[]
+  disposables: (THREE.BufferGeometry | THREE.Material | THREE.Texture)[]
 }
 
 interface OBB {
@@ -25,15 +77,6 @@ interface OBB {
   heading: number
   halfW: number
   halfL: number
-}
-
-interface TrafficLightPole {
-  x: number
-  z: number
-  axis: 'loop' | 'cross'
-  redMesh: THREE.Mesh
-  amberMesh: THREE.Mesh
-  greenMesh: THREE.Mesh
 }
 
 interface HumanRig {
@@ -47,9 +90,9 @@ interface HumanRig {
 }
 
 interface Pedestrian extends HumanRig {
-  loopCurve: THREE.CatmullRomCurve3
-  loopLen: number
-  t: number
+  road: NairobiRoad
+  segIdx: number
+  segT: number
   dir: 1 | -1
   sideOffset: number
   speed: number
@@ -63,7 +106,10 @@ interface PoliceCar {
   mesh: THREE.Group
   redBeacon: THREE.MeshBasicMaterial
   blueBeacon: THREE.MeshBasicMaterial
-  t: number
+  road: NairobiRoad | null
+  segIdx: number
+  segT: number
+  dir: 1 | -1
   speed: number
   lane: number
   heading: number
@@ -72,6 +118,33 @@ interface PoliceCar {
   halfW: number
   halfL: number
 }
+
+interface AICar {
+  mesh: THREE.Group
+  brakeMat: THREE.MeshBasicMaterial
+  leftSignalMat: THREE.MeshBasicMaterial
+  rightSignalMat: THREE.MeshBasicMaterial
+  road: NairobiRoad
+  segIdx: number
+  segT: number
+  dir: 1 | -1
+  speed: number
+  cruiseSpeed: number
+  lane: number
+  heading: number
+  pos: THREE.Vector3
+  halfW: number
+  halfL: number
+}
+
+const QUICK_HUBS = [
+  { label: 'Nairobi CBD (KICC)', x: 0, z: 0 },
+  { label: 'Westlands', x: -1020, z: -2600 },
+  { label: 'Kilimani / Yaya', x: -3150, z: 420 },
+  { label: 'Kenyatta University', x: 12150, z: -11850 },
+  { label: 'JKIA Airport', x: 12200, z: 3750 },
+  { label: 'Karen', x: -12400, z: 5300 },
+]
 
 function resolveOBBCollision(a: OBB, b: OBB): { x: number; z: number } | null {
   const axes = [
@@ -123,23 +196,38 @@ export default function DrivePage() {
   const mountRef = useRef<HTMLDivElement>(null)
   const mirrorCanvasRef = useRef<HTMLCanvasElement>(null)
   const minimapCanvasRef = useRef<HTMLCanvasElement>(null)
+  const fullMapRef = useRef<HTMLCanvasElement>(null)
 
   const speedRef = useRef<HTMLSpanElement>(null)
   const gearRef = useRef<HTMLSpanElement>(null)
+  const altRef = useRef<HTMLSpanElement>(null)
+  const streetRef = useRef<HTMLDivElement>(null)
+  const coordsRef = useRef<HTMLDivElement>(null)
   const earningsRef = useRef<HTMLSpanElement>(null)
   const tripsRef = useRef<HTMLSpanElement>(null)
   const ratingRef = useRef<HTMLSpanElement>(null)
   const wantedRef = useRef<HTMLSpanElement>(null)
   const timerRef = useRef<HTMLSpanElement>(null)
+  const destinationLabelRef = useRef<HTMLDivElement>(null)
   const statusBannerRef = useRef<HTMLDivElement>(null)
 
   const [camMode, setCamMode] = useState<CamMode>('Cockpit')
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('Day')
   const [soundMuted, setSoundMuted] = useState(false)
+  const [status, setStatus] = useState<string>('Loading Greater Nairobi...')
+  const [mapOpen, setMapOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [landmarks, setLandmarks] = useState<Landmark[]>([])
 
   const camModeRef = useRef<CamMode>('Cockpit')
   const timeOfDayRef = useRef<TimeOfDay>('Day')
   const soundMutedRef = useRef<boolean>(false)
+  const mapOpenRef = useRef<boolean>(false)
+  const teleportFnRef = useRef<(x: number, z: number) => void>(() => {})
+
+  useEffect(() => {
+    mapOpenRef.current = mapOpen
+  }, [mapOpen])
 
   useEffect(() => {
     const mount = mountRef.current
@@ -150,7 +238,7 @@ export default function DrivePage() {
     const keys: Record<string, boolean> = {}
 
     // =========================================================
-    // PROCEDURAL WEB AUDIO ENGINE (ENGINE, SCREECH, HORN, SIREN)
+    // PROCEDURAL WEB AUDIO ENGINE
     // =========================================================
     let audioCtx: AudioContext | null = null
     let engineOsc: OscillatorNode | null = null
@@ -192,7 +280,6 @@ export default function DrivePage() {
         engineOsc.start()
         engineSubOsc.start()
 
-        // Tire screech noise
         const bufferSize = audioCtx.sampleRate * 2
         const noiseBuffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate)
         const data = noiseBuffer.getChannelData(0)
@@ -215,7 +302,6 @@ export default function DrivePage() {
         screechGain.connect(audioCtx.destination)
         noiseSource.start()
 
-        // Police Siren Oscillator
         sirenOsc = audioCtx.createOscillator()
         sirenOsc.type = 'triangle'
         sirenOsc.frequency.value = 680
@@ -292,28 +378,53 @@ export default function DrivePage() {
     }
 
     // =========================================================
-    // NAIROBI LEFT-HAND LANE SPAWN, MISSION & POLICE STATE
+    // PLAYER, DRONE, MISSION & CITY STREAMING STATE
     // =========================================================
-    const SPAWN_POS = new THREE.Vector3(0, 0.12, -65.0)
-    const SPAWN_HEADING = Math.PI / 2
+    const lastSafeSpawn = new THREE.Vector3(0, 0.16, 0)
+    let lastSafeHeading = 0
 
     let speed = 0
-    let heading = SPAWN_HEADING
+    let heading = 0
     let steering = 0
-    const pos = SPAWN_POS.clone()
+    const pos = new THREE.Vector3(0, 0.16, 0)
 
+    // Sky Drone Free Camera State
+    const dronePos = new THREE.Vector3(0, 140, 180)
+    let droneYaw = Math.PI
+    let dronePitch = -0.58
+    let droneSpeed = 120
+    let isDragging = false
+    let prevMouseX = 0
+    let prevMouseY = 0
+
+    // Ride-hailing & Police State
     let earnings = 1500
     let completedTrips = 0
     let driverRating = 5.0
-    let wantedLevel = 0 // 0 = Clean, 1-3 = Active Kenya Police Pursuit
+    let wantedLevel = 0
     let wantedCooldown = 0
-    let missionTimer = 50
+    let missionTimer = 65
     let missionState: MissionState = 'WAITING_PICKUP'
     let currentFareReward = 450
+    let currentDestinationName = 'Kenyatta Avenue Stage'
+    const currentRoadTarget = new THREE.Vector3(0, 0.16, 0)
+    const currentCurbTarget = new THREE.Vector3(3.5, 0.16, 0)
     let bannerTimeout = 0
     let boardingTimer = 0
     let exitingWalkTimer = 0
     const exitingTargetPos = new THREE.Vector3()
+
+    // Nairobi Tile Streaming State
+    let manifest: ManifestData | null = null
+    let tileSize = 500
+    const validTileSet = new Set<string>()
+    const loadedTiles = new Map<string, LoadedTile>()
+    const loadingTiles = new Set<string>()
+    const tileRoadSegCache = new Map<
+      string,
+      { ax: number; az: number; bx: number; bz: number; halfW: number }[]
+    >()
+    let lastTileCenterKey = ''
 
     const showBanner = (text: string, color = '#38bdf8') => {
       if (!statusBannerRef.current) return
@@ -327,8 +438,15 @@ export default function DrivePage() {
     }
 
     const cycleCamera = () => {
-      const order: CamMode[] = ['Cockpit', 'Chase', 'Hood']
+      const order: CamMode[] = ['Cockpit', 'Chase', 'Hood', 'Drone']
       const next = order[(order.indexOf(camModeRef.current) + 1) % order.length]
+      if (next === 'Drone') {
+        const backX = Math.sin(heading) * 75
+        const backZ = Math.cos(heading) * 75
+        dronePos.set(pos.x - backX, 110, pos.z - backZ)
+        droneYaw = heading
+        dronePitch = -0.62
+      }
       camModeRef.current = next
       setCamMode(next)
     }
@@ -340,15 +458,44 @@ export default function DrivePage() {
       setTimeOfDay(next)
     }
 
-    const resetCar = () => {
-      pos.copy(SPAWN_POS)
-      heading = SPAWN_HEADING
+    const resetCarToNearestRoad = () => {
+      const cx = Math.floor(pos.x / tileSize)
+      const cz = Math.floor(pos.z / tileSize)
+      let bestDist = Infinity
+      let snapX = lastSafeSpawn.x
+      let snapZ = lastSafeSpawn.z
+      let snapYaw = lastSafeHeading
+
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const tile = loadedTiles.get(`${cx + dx}_${cz + dz}`)
+          if (!tile) continue
+          for (const r of tile.roads) {
+            for (let i = 0; i < r.points.length; i++) {
+              const pt = r.points[i]
+              const d = Math.hypot(pt.x - pos.x, pt.z - pos.z)
+              if (d < bestDist) {
+                bestDist = d
+                snapX = pt.x
+                snapZ = pt.z
+                if (i < r.points.length - 1) {
+                  snapYaw = Math.atan2(r.points[i + 1].x - pt.x, r.points[i + 1].z - pt.z)
+                }
+              }
+            }
+          }
+        }
+      }
+
+      pos.set(snapX, 0.16, snapZ)
+      heading = snapYaw
       speed = 0
       steering = 0
-      showBanner('Vehicle Recovered to Left-Hand Lane', '#94a3b8')
+      showBanner('Vehicle Recovered to Nearest Road', '#94a3b8')
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.activeElement?.tagName === 'INPUT') return
       initAudio()
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault()
@@ -357,9 +504,11 @@ export default function DrivePage() {
       keys[e.key.toLowerCase()] = true
 
       if (e.code === 'KeyC' && !e.repeat) cycleCamera()
-      if (e.code === 'KeyR' && !e.repeat) resetCar()
+      if (e.code === 'KeyR' && !e.repeat) resetCarToNearestRoad()
       if (e.code === 'KeyT' && !e.repeat) cycleTimeOfDay()
       if (e.code === 'KeyH' && !e.repeat) playHorn()
+      if (e.code === 'KeyM' && !e.repeat) setMapOpen((prev) => !prev)
+      if (e.code === 'Escape' && mapOpenRef.current) setMapOpen(false)
     }
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -367,16 +516,50 @@ export default function DrivePage() {
       keys[e.key.toLowerCase()] = false
     }
 
+    const onMouseDown = (e: MouseEvent) => {
+      if (camModeRef.current !== 'Drone' || mapOpenRef.current) return
+      isDragging = true
+      prevMouseX = e.clientX
+      prevMouseY = e.clientY
+    }
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (!isDragging || camModeRef.current !== 'Drone' || mapOpenRef.current) return
+      const dx = e.clientX - prevMouseX
+      const dy = e.clientY - prevMouseY
+      prevMouseX = e.clientX
+      prevMouseY = e.clientY
+      droneYaw -= dx * 0.004
+      dronePitch = Math.max(
+        -Math.PI / 2 + 0.05,
+        Math.min(Math.PI / 2 - 0.05, dronePitch - dy * 0.004)
+      )
+    }
+
+    const onMouseUp = () => {
+      isDragging = false
+    }
+
+    const onWheel = (e: WheelEvent) => {
+      if (camModeRef.current !== 'Drone' || mapOpenRef.current) return
+      droneSpeed = Math.max(20, Math.min(650, droneSpeed - e.deltaY * 0.15))
+    }
+
     window.addEventListener('keydown', onKeyDown, { passive: false })
     window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('mousedown', onMouseDown)
+    window.addEventListener('mousemove', onMouseMove)
+    window.addEventListener('mouseup', onMouseUp)
+    window.addEventListener('wheel', onWheel, { passive: true })
 
     mount.innerHTML = ''
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    })
     renderer.setSize(window.innerWidth, window.innerHeight)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
-    renderer.shadowMap.enabled = true
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap
     renderer.toneMapping = THREE.ACESFilmicToneMapping
     renderer.toneMappingExposure = 1.05
     renderer.domElement.style.display = 'block'
@@ -387,36 +570,41 @@ export default function DrivePage() {
     const scene = new THREE.Scene()
     const skyColor = new THREE.Color(0x90ccf4)
     scene.background = skyColor
-    const fog = new THREE.FogExp2(0x90ccf4, 0.002)
+    const fog = new THREE.Fog(0x90ccf4, 280, 1500)
     scene.fog = fog
 
     const camera = new THREE.PerspectiveCamera(
       68,
       window.innerWidth / window.innerHeight,
       0.08,
-      700
+      4500
     )
     scene.add(camera)
 
-    // Lighting
-    const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x3f5b38, 0.9)
+    const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x3f5b38, 0.92)
     scene.add(hemiLight)
 
-    const sun = new THREE.DirectionalLight(0xfff7ed, 1.75)
-    sun.position.set(95, 145, 65)
-    sun.castShadow = true
-    sun.shadow.mapSize.set(2048, 2048)
-    sun.shadow.bias = -0.0005
-    sun.shadow.camera.near = 10
-    sun.shadow.camera.far = 380
-    const d = 155
-    sun.shadow.camera.left = -d
-    sun.shadow.camera.right = d
-    sun.shadow.camera.top = d
-    sun.shadow.camera.bottom = -d
+    const sun = new THREE.DirectionalLight(0xfff7ed, 1.65)
+    sun.position.set(220, 340, 180)
     scene.add(sun)
 
-    // Procedural Window Texture
+    // 45 km x 45 km Greater Nairobi Ground
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(45000, 45000),
+      new THREE.MeshStandardMaterial({ color: 0x46683e, roughness: 0.95 })
+    )
+    ground.rotation.x = -Math.PI / 2
+    scene.add(ground)
+
+    // Shared World Materials & Geometries
+    const unitBox = new THREE.BoxGeometry(1, 1, 1)
+    const jointGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 12)
+    const sidewalkMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.9 })
+    const asphaltMat = new THREE.MeshStandardMaterial({ color: 0x242629, roughness: 0.85 })
+    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 })
+    const whiteDashMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc })
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9 })
+
     const createBuildingTexture = (baseHex: string, glass: boolean) => {
       const canvas = document.createElement('canvas')
       canvas.width = 128
@@ -435,21 +623,429 @@ export default function DrivePage() {
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           const lit = Math.random() > 0.72
-          if (glass) {
-            ctx.fillStyle = lit ? '#fef08a' : '#1e3a5f'
-          } else {
-            ctx.fillStyle = lit ? '#fef9c3' : '#1e293b'
-          }
+          ctx.fillStyle = glass
+            ? lit
+              ? '#fef08a'
+              : '#1e3a5f'
+            : lit
+            ? '#fef9c3'
+            : '#1e293b'
           ctx.fillRect(padX + c * (winW + padX), padY + r * (winH + padY), winW, winH)
         }
       }
       const tex = new THREE.CanvasTexture(canvas)
       tex.wrapS = THREE.RepeatWrapping
       tex.wrapT = THREE.RepeatWrapping
+      tex.repeat.set(2, 3)
       return tex
     }
 
-    // Procedural Dash Canvas Texture
+    const styleConfigs = [
+      { color: '#3b5978', glass: true },
+      { color: '#d6c7b2', glass: false },
+      { color: '#2b4459', glass: true },
+      { color: '#cbd5e1', glass: false },
+    ]
+    const sharedWallMats = styleConfigs.map(
+      (st) =>
+        new THREE.MeshStandardMaterial({
+          map: createBuildingTexture(st.color, st.glass),
+          roughness: st.glass ? 0.25 : 0.85,
+          metalness: st.glass ? 0.45 : 0.05,
+        })
+    )
+
+    const createLabelSprite = (text: string) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 512
+      canvas.height = 96
+      const ctx = canvas.getContext('2d')!
+
+      ctx.fillStyle = 'rgba(10, 15, 28, 0.84)'
+      ctx.beginPath()
+      ctx.roundRect(16, 14, 480, 68, 18)
+      ctx.fill()
+
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.75)'
+      ctx.lineWidth = 3
+      ctx.stroke()
+
+      ctx.fillStyle = '#f8fafc'
+      ctx.font = 'bold 28px sans-serif'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      const clipped = text.length > 28 ? text.slice(0, 27) + '…' : text
+      ctx.fillText(clipped, 256, 49)
+
+      const tex = new THREE.CanvasTexture(canvas)
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true })
+      const sprite = new THREE.Sprite(mat)
+      sprite.scale.set(26, 4.9, 1)
+      return { sprite, tex, mat }
+    }
+
+    // =========================================================
+    // TILE STREAMER WITH CROSS-TILE ROAD CLEARANCE & FULL STRIPES
+    // =========================================================
+    const loadTile = async (tx: number, tz: number) => {
+      const key = `${tx}_${tz}`
+      if (!validTileSet.has(key) || loadedTiles.has(key) || loadingTiles.has(key)) return
+      loadingTiles.add(key)
+
+      try {
+        const res = await fetch(`/tiles/nairobi/${key}.json?v=3`)
+        if (!res.ok) return
+        const data: TileData = await res.json()
+        if (cancelled) return
+
+        const tileGroup = new THREE.Group()
+        const disposables: (THREE.BufferGeometry | THREE.Material | THREE.Texture)[] = []
+        const dummy = new THREE.Object3D()
+
+        interface Seg {
+          midX: number
+          midZ: number
+          len: number
+          width: number
+          angle: number
+          isWide: boolean
+          isExpress: boolean
+          ax: number
+          az: number
+          bx: number
+          bz: number
+        }
+        const segs: Seg[] = []
+        const jointPoints: { x: number; z: number; width: number }[] = []
+
+        for (const r of data.roads) {
+          const width = r.width || 7
+          const isWide = width >= 9
+          const isExpress = r.highway === 'motorway' || r.highway === 'trunk'
+
+          for (let i = 0; i < r.points.length; i++) {
+            const pt = r.points[i]
+            if (i > 0 && i < r.points.length - 1) {
+              jointPoints.push({ x: pt.x, z: pt.z, width })
+            }
+            if (i === r.points.length - 1) continue
+
+            const p2 = r.points[i + 1]
+            const dx = p2.x - pt.x
+            const dz = p2.z - pt.z
+            const len = Math.hypot(dx, dz)
+            if (len < 0.4) continue
+
+            segs.push({
+              midX: (pt.x + p2.x) / 2,
+              midZ: (pt.z + p2.z) / 2,
+              len,
+              width,
+              angle: Math.atan2(dx, dz),
+              isWide,
+              isExpress,
+              ax: pt.x,
+              az: pt.z,
+              bx: p2.x,
+              bz: p2.z,
+            })
+          }
+        }
+
+        tileRoadSegCache.set(
+          key,
+          segs.map((s) => ({
+            ax: s.ax,
+            az: s.az,
+            bx: s.bx,
+            bz: s.bz,
+            halfW: s.width * 0.5 + 1.2,
+          }))
+        )
+
+        if (segs.length > 0) {
+          const walkInst = new THREE.InstancedMesh(unitBox, sidewalkMat, segs.length)
+          const roadInst = new THREE.InstancedMesh(unitBox, asphaltMat, segs.length)
+
+          const centerSegs = segs.filter((s) => s.len >= 1.5)
+          const stripeInst =
+            centerSegs.length > 0
+              ? new THREE.InstancedMesh(unitBox, stripeMat, centerSegs.length)
+              : null
+
+          const wideSegs = segs.filter((s) => s.isWide && s.len >= 3.5)
+          const dashInst =
+            wideSegs.length > 0
+              ? new THREE.InstancedMesh(unitBox, whiteDashMat, wideSegs.length * 2)
+              : null
+
+          segs.forEach((s, i) => {
+            const yLift = s.isExpress ? 0.03 : 0
+            dummy.position.set(s.midX, 0.05 + yLift, s.midZ)
+            dummy.rotation.set(0, s.angle, 0)
+            dummy.scale.set(s.width + 2.0, 0.1, s.len + 0.4)
+            dummy.updateMatrix()
+            walkInst.setMatrixAt(i, dummy.matrix)
+
+            dummy.position.set(s.midX, 0.085 + yLift, s.midZ)
+            dummy.scale.set(s.width, 0.15, s.len + 0.3)
+            dummy.updateMatrix()
+            roadInst.setMatrixAt(i, dummy.matrix)
+          })
+
+          if (jointPoints.length > 0) {
+            const jointInst = new THREE.InstancedMesh(jointGeo, asphaltMat, jointPoints.length)
+            jointPoints.forEach((jp, i) => {
+              dummy.position.set(jp.x, 0.085, jp.z)
+              dummy.rotation.set(0, 0, 0)
+              dummy.scale.set(jp.width, 0.15, jp.width)
+              dummy.updateMatrix()
+              jointInst.setMatrixAt(i, dummy.matrix)
+            })
+            jointInst.instanceMatrix.needsUpdate = true
+            tileGroup.add(jointInst)
+          }
+
+          if (stripeInst) {
+            centerSegs.forEach((s, i) => {
+              const yLift = s.isExpress ? 0.03 : 0
+              dummy.position.set(s.midX, 0.168 + yLift, s.midZ)
+              dummy.rotation.set(0, s.angle, 0)
+              dummy.scale.set(0.2, 0.015, Math.max(1.0, s.len * 0.85))
+              dummy.updateMatrix()
+              stripeInst.setMatrixAt(i, dummy.matrix)
+            })
+            stripeInst.instanceMatrix.needsUpdate = true
+            tileGroup.add(stripeInst)
+          }
+
+          if (dashInst) {
+            let dIdx = 0
+            wideSegs.forEach((s) => {
+              const yLift = s.isExpress ? 0.03 : 0
+              const nx = Math.cos(s.angle)
+              const nz = -Math.sin(s.angle)
+              for (const side of [-1, 1]) {
+                const offset = side * (s.width * 0.26)
+                dummy.position.set(s.midX + nx * offset, 0.17 + yLift, s.midZ + nz * offset)
+                dummy.rotation.set(0, s.angle, 0)
+                dummy.scale.set(0.14, 0.015, s.len * 0.52)
+                dummy.updateMatrix()
+                dashInst.setMatrixAt(dIdx++, dummy.matrix)
+              }
+            })
+            dashInst.instanceMatrix.needsUpdate = true
+            tileGroup.add(dashInst)
+          }
+
+          walkInst.instanceMatrix.needsUpdate = true
+          roadInst.instanceMatrix.needsUpdate = true
+          tileGroup.add(walkInst, roadInst)
+        }
+
+        // Cross-tile road clearance check
+        const nearbyRoadSegs: { ax: number; az: number; bx: number; bz: number; halfW: number }[] = []
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            const cached = tileRoadSegCache.get(`${tx + dx}_${tz + dz}`)
+            if (cached) nearbyRoadSegs.push(...cached)
+          }
+        }
+
+        const ptToSeg = (px: number, pz: number, ax: number, az: number, bx: number, bz: number) => {
+          const dx = bx - ax
+          const dz = bz - az
+          const l2 = dx * dx + dz * dz
+          if (l2 === 0) return Math.hypot(px - ax, pz - az)
+          const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2))
+          return Math.hypot(px - (ax + t * dx), pz - (az + t * dz))
+        }
+
+        const isBuildingOnAnyRoad = (b: NairobiBuilding) => {
+          const hw = b.w / 2
+          const hd = b.d / 2
+          const cos = Math.cos(b.yaw || 0)
+          const sin = Math.sin(b.yaw || 0)
+          const invCos = Math.cos(-(b.yaw || 0))
+          const invSin = Math.sin(-(b.yaw || 0))
+
+          const pts = [
+            { x: b.cx, z: b.cz },
+            ...[
+              [-hw, -hd],
+              [hw, -hd],
+              [hw, hd],
+              [-hw, hd],
+              [0, -hd],
+              [0, hd],
+              [-hw, 0],
+              [hw, 0],
+            ].map(([lx, lz]) => ({
+              x: b.cx + lx * cos - lz * sin,
+              z: b.cz + lx * sin + lz * cos,
+            })),
+          ]
+
+          for (const s of nearbyRoadSegs) {
+            for (const p of pts) {
+              if (ptToSeg(p.x, p.z, s.ax, s.az, s.bx, s.bz) < s.halfW) return true
+            }
+            const mx = (s.ax + s.bx) / 2 - b.cx
+            const mz = (s.az + s.bz) / 2 - b.cz
+            const lx = mx * invCos - mz * invSin
+            const lz = mx * invSin + mz * invCos
+            if (Math.abs(lx) < hw + s.halfW && Math.abs(lz) < hd + s.halfW) return true
+          }
+          return false
+        }
+
+        const cleanBuildings: NairobiBuilding[] = []
+        const buckets: NairobiBuilding[][] = [[], [], [], []]
+        let labelCount = 0
+
+        data.buildings.forEach((b, idx) => {
+          if (isBuildingOnAnyRoad(b)) return
+          cleanBuildings.push(b)
+
+          const styleIdx = b.h >= 18 ? (idx % 2 === 0 ? 0 : 2) : idx % 2 === 0 ? 1 : 3
+          buckets[styleIdx].push(b)
+
+          if (b.name && labelCount < 14) {
+            labelCount++
+            const { sprite, tex, mat } = createLabelSprite(b.name)
+            sprite.position.set(b.cx, b.h + 5.5, b.cz)
+            tileGroup.add(sprite)
+            disposables.push(tex, mat)
+          }
+        })
+
+        buckets.forEach((list, sIdx) => {
+          if (list.length === 0) return
+          const mat = sharedWallMats[sIdx]
+          const inst = new THREE.InstancedMesh(
+            unitBox,
+            [mat, mat, roofMat, roofMat, mat, mat],
+            list.length
+          )
+          list.forEach((b, i) => {
+            dummy.position.set(b.cx, b.h / 2, b.cz)
+            dummy.rotation.set(0, b.yaw || 0, 0)
+            dummy.scale.set(b.w, b.h, b.d)
+            dummy.updateMatrix()
+            inst.setMatrixAt(i, dummy.matrix)
+          })
+          inst.instanceMatrix.needsUpdate = true
+          tileGroup.add(inst)
+        })
+
+        scene.add(tileGroup)
+        loadedTiles.set(key, {
+          key,
+          group: tileGroup,
+          buildings: cleanBuildings,
+          roads: data.roads,
+          disposables,
+        })
+      } finally {
+        loadingTiles.delete(key)
+      }
+    }
+
+    const updateStreamingTiles = (centerX: number, centerZ: number, force = false) => {
+      const cx = Math.floor(centerX / tileSize)
+      const cz = Math.floor(centerZ / tileSize)
+      const centerKey = `${cx}_${cz}`
+      if (!force && centerKey === lastTileCenterKey) return
+      lastTileCenterKey = centerKey
+
+      const radius = camModeRef.current === 'Drone' ? 4 : 3
+      const needed = new Set<string>()
+
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          const tx = cx + dx
+          const tz = cz + dz
+          const key = `${tx}_${tz}`
+          needed.add(key)
+          if (validTileSet.has(key) && !loadedTiles.has(key)) {
+            loadTile(tx, tz)
+          }
+        }
+      }
+
+      for (const [key, tile] of loadedTiles.entries()) {
+        if (!needed.has(key)) {
+          scene.remove(tile.group)
+          for (const d of tile.disposables) d.dispose()
+          loadedTiles.delete(key)
+        }
+      }
+    }
+
+    // =========================================================
+    // OBB BUILDING COLLISION AGAINST LOADED NAIROBI TILES
+    // =========================================================
+    const playerHalfW = 0.96
+    const playerHalfL = 2.15
+    const carRadius = 1.45
+
+    const resolveStaticCollisions = (p: THREE.Vector3, currentSpeed: number) => {
+      let collided = false
+      const cx = Math.floor(p.x / tileSize)
+      const cz = Math.floor(p.z / tileSize)
+
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const tile = loadedTiles.get(`${cx + dx}_${cz + dz}`)
+          if (!tile) continue
+
+          for (const b of tile.buildings) {
+            const maxSpan = Math.max(b.w, b.d) * 0.75 + carRadius
+            const relX = p.x - b.cx
+            const relZ = p.z - b.cz
+            if (Math.abs(relX) > maxSpan || Math.abs(relZ) > maxSpan) continue
+
+            const cos = Math.cos(-(b.yaw || 0))
+            const sin = Math.sin(-(b.yaw || 0))
+            const localX = relX * cos - relZ * sin
+            const localZ = relX * sin + relZ * cos
+
+            const halfW = b.w / 2
+            const halfD = b.d / 2
+            const closestX = Math.max(-halfW, Math.min(localX, halfW))
+            const closestZ = Math.max(-halfD, Math.min(localZ, halfD))
+
+            const ldx = localX - closestX
+            const ldz = localZ - closestZ
+            const distSq = ldx * ldx + ldz * ldz
+
+            if (distSq < carRadius * carRadius) {
+              collided = true
+              const dist = Math.sqrt(distSq) || 0.001
+              const overlap = carRadius - dist
+              const pushLocalX = (ldx / dist) * overlap
+              const pushLocalZ = (ldz / dist) * overlap
+
+              const wCos = Math.cos(b.yaw || 0)
+              const wSin = Math.sin(b.yaw || 0)
+              p.x += pushLocalX * wCos - pushLocalZ * wSin
+              p.z += pushLocalX * wSin + pushLocalZ * wCos
+            }
+          }
+        }
+      }
+
+      if (collided && Math.abs(currentSpeed) > 3) {
+        playBump()
+        driverRating = Math.max(1.0, +(driverRating - 0.1).toFixed(1))
+      }
+
+      return collided ? currentSpeed * 0.4 : currentSpeed
+    }
+
+    // =========================================================
+    // PROCEDURAL DASHBOARD & PLAYER CAR (RHD KENYA SPEC)
+    // =========================================================
     const dashCanvas = document.createElement('canvas')
     dashCanvas.width = 256
     dashCanvas.height = 128
@@ -481,544 +1077,6 @@ export default function DrivePage() {
     }
     updateDashDisplay(0, 'P')
 
-    // Ground
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(750, 750),
-      new THREE.MeshStandardMaterial({ color: 0x46683e, roughness: 0.95 })
-    )
-    ground.rotation.x = -Math.PI / 2
-    ground.receiveShadow = true
-    scene.add(ground)
-
-    const boxColliders: BoxCollider[] = []
-    const circleColliders: CircleCollider[] = []
-
-    // =========================================================
-    // ROAD NETWORK & TWO-WAY CLOSED-LOOP SPLINES
-    // =========================================================
-    const loopPoints = [
-      new THREE.Vector3(-95, 0.05, -50),
-      new THREE.Vector3(0, 0.05, -62),
-      new THREE.Vector3(95, 0.05, -50),
-      new THREE.Vector3(110, 0.05, 0),
-      new THREE.Vector3(95, 0.05, 50),
-      new THREE.Vector3(0, 0.05, 62),
-      new THREE.Vector3(-95, 0.05, 50),
-      new THREE.Vector3(-110, 0.05, 0),
-    ]
-    const outerCurve = new THREE.CatmullRomCurve3(loopPoints, true, 'catmullrom', 0.55)
-    const outerCurveLength = outerCurve.getLength()
-
-    const innerCrossPoints = [
-      new THREE.Vector3(0, 0.05, -60),
-      new THREE.Vector3(0, 0.05, -24),
-      new THREE.Vector3(11.5, 0.05, -11.5),
-      new THREE.Vector3(24, 0.05, 0),
-      new THREE.Vector3(108, 0.05, 0),
-      new THREE.Vector3(95, 0.05, 50),
-      new THREE.Vector3(0, 0.05, 60),
-      new THREE.Vector3(0, 0.05, 24),
-      new THREE.Vector3(-11.5, 0.05, 11.5),
-      new THREE.Vector3(-24, 0.05, 0),
-      new THREE.Vector3(-108, 0.05, 0),
-      new THREE.Vector3(-95, 0.05, -50),
-    ]
-    const innerCurve = new THREE.CatmullRomCurve3(innerCrossPoints, true, 'catmullrom', 0.45)
-    const innerCurveLength = innerCurve.getLength()
-
-    const roadSamplePoints: THREE.Vector3[] = []
-    const sampleCount = 360
-    for (let i = 0; i < sampleCount; i++) {
-      roadSamplePoints.push(outerCurve.getPointAt(i / sampleCount))
-    }
-
-    const isFootprintClearOfRoads = (
-      cx: number,
-      cz: number,
-      halfW: number,
-      halfD: number,
-      margin = 2.5
-    ): boolean => {
-      const checkMinX = cx - halfW - margin
-      const checkMaxX = cx + halfW + margin
-      const checkMinZ = cz - halfD - margin
-      const checkMaxZ = cz + halfD + margin
-
-      if (checkMaxX > -8.5 && checkMinX < 8.5 && checkMaxZ > -68 && checkMinZ < 68) return false
-      if (checkMaxZ > -8.5 && checkMinZ < 8.5 && checkMaxX > -116 && checkMinX < 116) return false
-
-      const closestRoundX = Math.max(checkMinX, Math.min(0, checkMaxX))
-      const closestRoundZ = Math.max(checkMinZ, Math.min(0, checkMaxZ))
-      if (closestRoundX * closestRoundX + closestRoundZ * closestRoundZ < 17.5 * 17.5) return false
-
-      const roadClearance = 8.4
-      for (const pt of roadSamplePoints) {
-        const closestX = Math.max(checkMinX, Math.min(pt.x, checkMaxX))
-        const closestZ = Math.max(checkMinZ, Math.min(pt.z, checkMaxZ))
-        const dx = pt.x - closestX
-        const dz = pt.z - closestZ
-        if (dx * dx + dz * dz < roadClearance * roadClearance) return false
-      }
-
-      for (const b of boxColliders) {
-        if (
-          checkMaxX > b.minX - 2 &&
-          checkMinX < b.maxX + 2 &&
-          checkMaxZ > b.minZ - 2 &&
-          checkMinZ < b.maxZ + 2
-        ) {
-          return false
-        }
-      }
-
-      return true
-    }
-
-    const roadMat = new THREE.MeshStandardMaterial({ color: 0x242629, roughness: 0.85 })
-    const sidewalkMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.9 })
-    const yellowLineMat = new THREE.MeshStandardMaterial({ color: 0xfacc15 })
-    const whiteLineMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc })
-
-    const roadSegments = 120
-    for (let i = 0; i < roadSegments; i++) {
-      const t1 = i / roadSegments
-      const t2 = (i + 1) / roadSegments
-      const p1 = outerCurve.getPointAt(t1)
-      const p2 = outerCurve.getPointAt(t2)
-      const len = p1.distanceTo(p2)
-      const angle = Math.atan2(p2.x - p1.x, p2.z - p1.z)
-      const midX = (p1.x + p2.x) / 2
-      const midZ = (p1.z + p2.z) / 2
-
-      const walk = new THREE.Mesh(new THREE.BoxGeometry(16, 0.16, len + 1.4), sidewalkMat)
-      walk.position.set(midX, 0.08, midZ)
-      walk.rotation.y = angle
-      walk.receiveShadow = true
-      scene.add(walk)
-
-      const road = new THREE.Mesh(new THREE.BoxGeometry(12, 0.2, len + 1.4), roadMat)
-      road.position.set(midX, 0.1, midZ)
-      road.rotation.y = angle
-      road.receiveShadow = true
-      scene.add(road)
-
-      const centerLine = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, len + 0.8), yellowLineMat)
-      centerLine.position.set(midX, 0.11, midZ)
-      centerLine.rotation.y = angle
-      scene.add(centerLine)
-
-      if (i % 2 === 0) {
-        for (const laneOffset of [-3.0, 3.0]) {
-          const dash = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.22, len * 0.55), whiteLineMat)
-          dash.position.set(
-            midX + Math.cos(angle) * laneOffset,
-            0.11,
-            midZ - Math.sin(angle) * laneOffset
-          )
-          dash.rotation.y = angle
-          scene.add(dash)
-        }
-      }
-    }
-
-    // Cross Avenues
-    const nsWalk = new THREE.Mesh(new THREE.BoxGeometry(14.5, 0.16, 124), sidewalkMat)
-    nsWalk.position.set(0, 0.08, 0)
-    scene.add(nsWalk)
-    const nsRoad = new THREE.Mesh(new THREE.BoxGeometry(11, 0.2, 124), roadMat)
-    nsRoad.position.set(0, 0.1, 0)
-    nsRoad.receiveShadow = true
-    scene.add(nsRoad)
-
-    const ewWalk = new THREE.Mesh(new THREE.BoxGeometry(220, 0.16, 14.5), sidewalkMat)
-    ewWalk.position.set(0, 0.08, 0)
-    scene.add(ewWalk)
-    const ewRoad = new THREE.Mesh(new THREE.BoxGeometry(220, 0.2, 11), roadMat)
-    ewRoad.position.set(0, 0.1, 0)
-    ewRoad.receiveShadow = true
-    scene.add(ewRoad)
-
-    // Central Roundabout
-    const roundAsphalt = new THREE.Mesh(new THREE.CylinderGeometry(16.5, 16.5, 0.22, 40), roadMat)
-    roundAsphalt.position.y = 0.11
-    roundAsphalt.receiveShadow = true
-    scene.add(roundAsphalt)
-
-    const roundCurb = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.5, 0.45, 36), sidewalkMat)
-    roundCurb.position.y = 0.22
-    roundCurb.castShadow = true
-    scene.add(roundCurb)
-
-    const roundGrass = new THREE.Mesh(
-      new THREE.CylinderGeometry(6.6, 6.6, 0.5, 36),
-      new THREE.MeshStandardMaterial({ color: 0x3b7a47 })
-    )
-    roundGrass.position.y = 0.25
-    scene.add(roundGrass)
-
-    const monument = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.6, 1.1, 7.5, 16),
-      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.35, roughness: 0.35 })
-    )
-    monument.position.y = 3.75
-    monument.castShadow = true
-    scene.add(monument)
-
-    circleColliders.push({ x: 0, z: 0, r: 7.4 })
-
-    // =========================================================
-    // WORKING 4-WAY TRAFFIC LIGHTS
-    // =========================================================
-    const trafficLights: TrafficLightPole[] = []
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.6 })
-
-    const addTrafficSignal = (x: number, z: number, rotY: number, axis: 'loop' | 'cross') => {
-      const g = new THREE.Group()
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 5.6, 8), poleMat)
-      post.position.y = 2.8
-      post.castShadow = true
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 3.4), poleMat)
-      arm.position.set(0, 5.5, 1.6)
-
-      const housing = new THREE.Mesh(
-        new THREE.BoxGeometry(0.32, 0.95, 0.26),
-        new THREE.MeshStandardMaterial({ color: 0x0f172a })
-      )
-      housing.position.set(0, 5.3, 3.1)
-
-      const redMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(0.1, 10, 10),
-        new THREE.MeshBasicMaterial({ color: 0x3f1111 })
-      )
-      redMesh.position.set(0, 5.56, 3.22)
-
-      const amberMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(0.1, 10, 10),
-        new THREE.MeshBasicMaterial({ color: 0x3f2e08 })
-      )
-      amberMesh.position.set(0, 5.3, 3.22)
-
-      const greenMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(0.1, 10, 10),
-        new THREE.MeshBasicMaterial({ color: 0x064e3b })
-      )
-      greenMesh.position.set(0, 5.04, 3.22)
-
-      g.add(post, arm, housing, redMesh, amberMesh, greenMesh)
-      g.position.set(x, 0, z)
-      g.rotation.y = rotY
-      scene.add(g)
-
-      circleColliders.push({ x, z, r: 0.35 })
-      trafficLights.push({ x, z, axis, redMesh, amberMesh, greenMesh })
-    }
-
-    addTrafficSignal(-7.5, -69, 0, 'loop')
-    addTrafficSignal(7.5, 69, Math.PI, 'loop')
-    addTrafficSignal(117, -7.5, -Math.PI / 2, 'loop')
-    addTrafficSignal(-117, 7.5, Math.PI / 2, 'loop')
-
-    addTrafficSignal(7.5, -53, Math.PI, 'cross')
-    addTrafficSignal(-7.5, 53, 0, 'cross')
-    addTrafficSignal(101, 7.5, Math.PI / 2, 'cross')
-    addTrafficSignal(-101, -7.5, -Math.PI / 2, 'cross')
-
-    // =========================================================
-    // SOLID TREES & STREETLAMPS
-    // =========================================================
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c4033 })
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x2d6a4f })
-    const addTree = (x: number, z: number) => {
-      if (!isFootprintClearOfRoads(x, z, 0.9, 0.9, 1.3)) return
-      const g = new THREE.Group()
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.4, 2.5, 8), trunkMat)
-      trunk.position.y = 1.25
-      trunk.castShadow = true
-      const canopy = new THREE.Mesh(new THREE.DodecahedronGeometry(1.75, 1), leafMat)
-      canopy.position.y = 3.2
-      canopy.scale.set(1.2, 0.85, 1.2)
-      canopy.castShadow = true
-      g.add(trunk, canopy)
-      g.position.set(x, 0, z)
-      scene.add(g)
-      circleColliders.push({ x, z, r: 0.65 })
-    }
-
-    const bulbMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 })
-    const addStreetLamp = (x: number, z: number, rotY: number) => {
-      const g = new THREE.Group()
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 6.5, 8), poleMat)
-      pole.position.y = 3.25
-      pole.castShadow = true
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 1.8), poleMat)
-      arm.position.set(0, 6.4, 0.8)
-      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.12, 0.6), bulbMat)
-      lamp.position.set(0, 6.32, 1.5)
-      g.add(pole, arm, lamp)
-      g.position.set(x, 0, z)
-      g.rotation.y = rotY
-      scene.add(g)
-      circleColliders.push({ x, z, r: 0.35 })
-    }
-
-    for (let i = 0; i < 28; i++) {
-      const t = i / 28
-      const p = outerCurve.getPointAt(t)
-      const tan = outerCurve.getTangentAt(t)
-      const norm = new THREE.Vector3(-tan.z, 0, tan.x)
-      const yaw = Math.atan2(tan.x, tan.z)
-
-      const outerPos = p.clone().add(norm.clone().multiplyScalar(8.3))
-      if (Math.abs(outerPos.x) > 10 && Math.abs(outerPos.z) > 10) {
-        addStreetLamp(outerPos.x, outerPos.z, yaw - Math.PI / 2)
-      }
-
-      if (i % 2 === 0) {
-        const treePos = p.clone().add(norm.clone().multiplyScalar(11.2))
-        addTree(treePos.x, treePos.z)
-      }
-    }
-
-    // =========================================================
-    // SHARED HUMAN MESH BUILDER (STANDING & PROPER SEATED POSE)
-    // =========================================================
-    const shirtColors = [
-      0xef4444, 0x3b82f6, 0x10b981, 0xf59e0b, 0x8b5cf6, 0xec4899, 0xf8fafc, 0x0f172a, 0x14b8a6,
-      0xf97316,
-    ]
-    const skinTones = [0x5c3824, 0x7c4d34, 0x432818, 0x8d5b4c]
-
-    const createHumanRig = (idx: number): HumanRig => {
-      const g = new THREE.Group()
-      const skinMat = new THREE.MeshStandardMaterial({ color: skinTones[idx % skinTones.length] })
-      const shirtMat = new THREE.MeshStandardMaterial({
-        color: shirtColors[idx % shirtColors.length],
-      })
-      const pantsMat = new THREE.MeshStandardMaterial({
-        color: idx % 2 === 0 ? 0x1e293b : 0x334155,
-      })
-
-      const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 10), skinMat)
-      head.position.y = 1.6
-      head.castShadow = true
-
-      const torso = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.52, 0.19), shirtMat)
-      torso.position.y = 1.18
-      torso.castShadow = true
-
-      const legGeo = new THREE.BoxGeometry(0.12, 0.7, 0.13)
-      legGeo.translate(0, -0.35, 0)
-      const leftLeg = new THREE.Mesh(legGeo, pantsMat)
-      leftLeg.position.set(-0.09, 0.9, 0)
-      const rightLeg = new THREE.Mesh(legGeo, pantsMat)
-      rightLeg.position.set(0.09, 0.9, 0)
-
-      const armGeo = new THREE.BoxGeometry(0.09, 0.48, 0.09)
-      armGeo.translate(0, -0.24, 0)
-      const leftArm = new THREE.Mesh(armGeo, skinMat)
-      leftArm.position.set(-0.22, 1.42, 0)
-      const rightArm = new THREE.Mesh(armGeo, skinMat)
-      rightArm.position.set(0.22, 1.42, 0)
-
-      g.add(head, torso, leftLeg, rightLeg, leftArm, rightArm)
-      return { group: g, head, torso, leftLeg, rightLeg, leftArm, rightArm }
-    }
-
-    // =========================================================
-    // CONTINUOUS ONE-WAY SIDEWALK PEDESTRIANS (NEVER WALK BACKWARD)
-    // =========================================================
-    // Closed sidewalk block loops inside each of the 4 city quadrants
-    const nwBlockCurve = new THREE.CatmullRomCurve3(
-      [
-        new THREE.Vector3(-6.3, 0.16, -18),
-        new THREE.Vector3(-6.3, 0.16, -54),
-        new THREE.Vector3(-88, 0.16, -44),
-        new THREE.Vector3(-102, 0.16, -6.3),
-        new THREE.Vector3(-18, 0.16, -6.3),
-      ],
-      true,
-      'catmullrom',
-      0.25
-    )
-    const neBlockCurve = new THREE.CatmullRomCurve3(
-      [
-        new THREE.Vector3(6.3, 0.16, -18),
-        new THREE.Vector3(18, 0.16, -6.3),
-        new THREE.Vector3(102, 0.16, -6.3),
-        new THREE.Vector3(88, 0.16, -44),
-        new THREE.Vector3(6.3, 0.16, -54),
-      ],
-      true,
-      'catmullrom',
-      0.25
-    )
-    const swBlockCurve = new THREE.CatmullRomCurve3(
-      [
-        new THREE.Vector3(-6.3, 0.16, 18),
-        new THREE.Vector3(-18, 0.16, 6.3),
-        new THREE.Vector3(-102, 0.16, 6.3),
-        new THREE.Vector3(-88, 0.16, 44),
-        new THREE.Vector3(-6.3, 0.16, 54),
-      ],
-      true,
-      'catmullrom',
-      0.25
-    )
-    const seBlockCurve = new THREE.CatmullRomCurve3(
-      [
-        new THREE.Vector3(6.3, 0.16, 18),
-        new THREE.Vector3(6.3, 0.16, 54),
-        new THREE.Vector3(88, 0.16, 44),
-        new THREE.Vector3(102, 0.16, 6.3),
-        new THREE.Vector3(18, 0.16, 6.3),
-      ],
-      true,
-      'catmullrom',
-      0.25
-    )
-
-    const pedestrians: Pedestrian[] = []
-
-    const computePedestrianPos = (ped: Pedestrian, out: THREE.Vector3): number => {
-      const p = ped.loopCurve.getPointAt(ped.t)
-      const tan = ped.loopCurve.getTangentAt(ped.t)
-      const norm = new THREE.Vector3(-tan.z, 0, tan.x)
-      out.copy(p).add(norm.multiplyScalar(ped.sideOffset))
-      out.y = 0.16
-      const dirTan = tan.multiplyScalar(ped.dir)
-      return Math.atan2(dirTan.x, dirTan.z)
-    }
-
-    // 28 Pedestrians along the outer highway concrete sidewalks (±6.9m)
-    for (let i = 0; i < 28; i++) {
-      const rig = createHumanRig(i)
-      const sideOffset = i % 2 === 0 ? 6.9 : -6.9
-      const dir: 1 | -1 = i % 4 < 2 ? 1 : -1
-      const ped: Pedestrian = {
-        ...rig,
-        loopCurve: outerCurve,
-        loopLen: outerCurveLength,
-        t: (i / 28) % 1,
-        dir,
-        sideOffset,
-        speed: 1.15 + (i % 4) * 0.2,
-        walkPhase: i * 0.8,
-        knockedTimer: 0,
-        knockVelX: 0,
-        knockVelZ: 0,
-      }
-      ped.group.rotation.y = computePedestrianPos(ped, ped.group.position)
-      scene.add(ped.group)
-      pedestrians.push(ped)
-    }
-
-    // 20 Pedestrians walking continuous one-way loops around the 4 inner city blocks
-    const blockCurves = [nwBlockCurve, neBlockCurve, swBlockCurve, seBlockCurve]
-    blockCurves.forEach((bCurve, bIdx) => {
-      const bLen = bCurve.getLength()
-      for (let k = 0; k < 5; k++) {
-        const idx = 28 + bIdx * 5 + k
-        const rig = createHumanRig(idx)
-        const dir: 1 | -1 = k % 2 === 0 ? 1 : -1
-        const ped: Pedestrian = {
-          ...rig,
-          loopCurve: bCurve,
-          loopLen: bLen,
-          t: (k / 5) % 1,
-          dir,
-          sideOffset: 0,
-          speed: 1.1 + (k % 3) * 0.22,
-          walkPhase: idx * 0.9,
-          knockedTimer: 0,
-          knockVelX: 0,
-          knockVelZ: 0,
-        }
-        ped.group.rotation.y = computePedestrianPos(ped, ped.group.position)
-        scene.add(ped.group)
-        pedestrians.push(ped)
-      }
-    })
-
-    // =========================================================
-    // BUILDINGS
-    // =========================================================
-    const buildingStyles = [
-      { color: '#3b5978', glass: true },
-      { color: '#d6c7b2', glass: false },
-      { color: '#4a6b82', glass: true },
-      { color: '#cbd5e1', glass: false },
-      { color: '#2b4459', glass: true },
-      { color: '#cfa987', glass: false },
-    ]
-
-    const addBuilding = (x: number, z: number, w: number, d: number, h: number, styleIdx: number) => {
-      if (!isFootprintClearOfRoads(x, z, w / 2, d / 2, 2.2)) return
-
-      const style = buildingStyles[styleIdx % buildingStyles.length]
-      const tex = createBuildingTexture(style.color, style.glass)
-      tex.repeat.set(Math.max(1, Math.round(w / 8)), Math.max(1, Math.round(h / 10)))
-
-      const mat = new THREE.MeshStandardMaterial({
-        map: tex,
-        roughness: style.glass ? 0.25 : 0.8,
-        metalness: style.glass ? 0.5 : 0.05,
-      })
-      const roofMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9 })
-
-      const mesh = new THREE.Mesh(
-        new THREE.BoxGeometry(w, h, d),
-        [mat, mat, roofMat, roofMat, mat, mat]
-      )
-      mesh.position.set(x, h / 2, z)
-      mesh.castShadow = true
-      mesh.receiveShadow = true
-      scene.add(mesh)
-
-      if (h > 22) {
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(w * 0.45, 2.5, d * 0.45), roofMat)
-        cap.position.set(x, h + 1.25, z)
-        scene.add(cap)
-      }
-
-      boxColliders.push({
-        minX: x - w / 2,
-        maxX: x + w / 2,
-        minZ: z - d / 2,
-        maxZ: z + d / 2,
-      })
-    }
-
-    const innerPlots: [number, number, number, number, number][] = [
-      [-48, -28, 22, 18, 28],
-      [-72, -24, 16, 14, 18],
-      [-24, -34, 16, 16, 36],
-      [48, -28, 22, 18, 32],
-      [72, -24, 16, 14, 20],
-      [24, -34, 16, 16, 42],
-      [-48, 28, 22, 18, 24],
-      [-72, 24, 16, 14, 16],
-      [-24, 34, 16, 16, 30],
-      [48, 28, 22, 18, 38],
-      [72, 24, 16, 14, 22],
-      [24, 34, 16, 16, 26],
-    ]
-    innerPlots.forEach(([bx, bz, bw, bd, bh], idx) => {
-      addBuilding(bx, bz, bw, bd, bh, idx)
-    })
-
-    for (let i = 0; i < 48; i++) {
-      const angle = (i / 48) * Math.PI * 2
-      const rx = Math.cos(angle) * (138 + (i % 3) * 28)
-      const rz = Math.sin(angle) * (92 + (i % 3) * 25)
-      const w = 14 + (i % 4) * 4
-      const d = 14 + ((i + 1) % 4) * 4
-      const h = 15 + ((i * 7) % 40)
-      addBuilding(rx, rz, w, d, h, i)
-    }
-
-    // =========================================================
-    // PLAYER CAR (RHD DRIVER ON RIGHT -X, PASSENGER ON LEFT +X)
-    // =========================================================
     const carGroup = new THREE.Group()
     scene.add(carGroup)
 
@@ -1042,17 +1100,14 @@ export default function DrivePage() {
 
     const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.55, 4.3), paintMat)
     chassis.position.y = 0.55
-    chassis.castShadow = true
     sprungBody.add(chassis)
 
     const hood = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.16, 1.35), paintMat)
     hood.position.set(0, 0.86, 1.38)
-    hood.castShadow = true
     sprungBody.add(hood)
 
     const trunk = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.22, 0.85), paintMat)
     trunk.position.set(0, 0.9, -1.65)
-    trunk.castShadow = true
     sprungBody.add(trunk)
 
     for (const side of [-1, 1]) {
@@ -1077,7 +1132,6 @@ export default function DrivePage() {
 
     const roof = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.08, 1.55), paintMat)
     roof.position.set(0, 1.72, -0.25)
-    roof.castShadow = true
     sprungBody.add(roof)
 
     const windshield = new THREE.Mesh(new THREE.PlaneGeometry(1.56, 0.72), glassMat)
@@ -1164,7 +1218,6 @@ export default function DrivePage() {
       const pivot = new THREE.Group()
       pivot.position.set(wx, wy, wz)
       const tire = new THREE.Mesh(tireGeo, tireMat)
-      tire.castShadow = true
       pivot.add(tire)
       carGroup.add(pivot)
       tireMeshes.push(tire)
@@ -1172,85 +1225,110 @@ export default function DrivePage() {
     })
 
     // =========================================================
-    // SPLINE-ALIGNED PICKUP & DROPOFF ZONES + TRUE SEATED POSE
+    // SHARED HUMAN RIG & RIDE-HAILING PASSENGER SYSTEM
     // =========================================================
-    const createSplineStation = (name: string, tVal: number) => {
-      const p = outerCurve.getPointAt(tVal)
-      const tan = outerCurve.getTangentAt(tVal)
-      const norm = new THREE.Vector3(-tan.z, 0, tan.x)
-      return {
-        name,
-        roadPos: p.clone().add(norm.clone().multiplyScalar(-3.0)).setY(0.15),
-        curbPos: p.clone().add(norm.clone().multiplyScalar(-6.8)).setY(0.16),
-      }
+    const shirtColors = [
+      0xef4444, 0x3b82f6, 0x10b981, 0xf59e0b, 0x8b5cf6, 0xec4899, 0xf8fafc, 0x0f172a, 0x14b8a6,
+      0xf97316,
+    ]
+    const skinTones = [0x5c3824, 0x7c4d34, 0x432818, 0x8d5b4c]
+
+    const createHumanRig = (idx: number, highlight = false): HumanRig => {
+      const g = new THREE.Group()
+      const skinMat = new THREE.MeshStandardMaterial({ color: skinTones[idx % skinTones.length] })
+      const shirtMat = new THREE.MeshStandardMaterial({
+        color: highlight ? 0xfacc15 : shirtColors[idx % shirtColors.length],
+        emissive: highlight ? 0x854d0e : 0x000000,
+        emissiveIntensity: highlight ? 0.55 : 0,
+      })
+      const pantsMat = new THREE.MeshStandardMaterial({
+        color: highlight ? 0x0f172a : idx % 2 === 0 ? 0x1e293b : 0x334155,
+      })
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 12), skinMat)
+      head.position.y = 1.62
+
+      const torso = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.54, 0.22), shirtMat)
+      torso.position.y = 1.18
+
+      const legGeo = new THREE.BoxGeometry(0.13, 0.72, 0.14)
+      legGeo.translate(0, -0.36, 0)
+      const leftLeg = new THREE.Mesh(legGeo, pantsMat)
+      leftLeg.position.set(-0.1, 0.9, 0)
+      const rightLeg = new THREE.Mesh(legGeo, pantsMat)
+      rightLeg.position.set(0.1, 0.9, 0)
+
+      const armGeo = new THREE.BoxGeometry(0.1, 0.5, 0.1)
+      armGeo.translate(0, -0.25, 0)
+      const leftArm = new THREE.Mesh(armGeo, skinMat)
+      leftArm.position.set(-0.24, 1.42, 0)
+      const rightArm = new THREE.Mesh(armGeo, skinMat)
+      rightArm.position.set(0.24, 1.42, 0)
+
+      g.add(head, torso, leftLeg, rightLeg, leftArm, rightArm)
+      return { group: g, head, torso, leftLeg, rightLeg, leftArm, rightArm }
     }
 
-    const missionSpots = [
-      createSplineStation('Sarit Centre Stage', 0.33),
-      createSplineStation('Chiromo Highway Stop', 0.56),
-      createSplineStation('Mpaka Road Corner', 0.44),
-      createSplineStation('Rhapta Road Junction', 0.72),
-      createSplineStation('Waiyaki Way West', 0.92),
-      createSplineStation('Westlands North Stage', 0.14),
-    ]
-
-    let targetSpotIdx = 0
     const waypointGroup = new THREE.Group()
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0x10b981,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.9,
       side: THREE.DoubleSide,
     })
-    const waypointRing = new THREE.Mesh(new THREE.RingGeometry(2.6, 3.4, 32), ringMat)
+    const waypointRing = new THREE.Mesh(new THREE.RingGeometry(2.6, 3.5, 32), ringMat)
     waypointRing.rotation.x = -Math.PI / 2
-    waypointRing.position.y = 0.16
+    waypointRing.position.y = 0.19
 
     const beamMat = new THREE.MeshBasicMaterial({
       color: 0x10b981,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.26,
       side: THREE.DoubleSide,
     })
-    const waypointBeam = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.6, 22, 24, 1, true), beamMat)
-    waypointBeam.position.y = 11
+    const waypointBeam = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.6, 28, 24, 1, true), beamMat)
+    waypointBeam.position.y = 14
 
     waypointGroup.add(waypointRing, waypointBeam)
-    waypointGroup.position.copy(missionSpots[targetSpotIdx].roadPos)
     scene.add(waypointGroup)
 
+    const riderBeacon = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.32, 0),
+      new THREE.MeshBasicMaterial({ color: 0xfacc15 })
+    )
+    riderBeacon.position.y = 2.35
+
     let passengerCounter = 1
-    let activePassenger: HumanRig = createHumanRig(passengerCounter)
+    let activePassenger: HumanRig = createHumanRig(passengerCounter, true)
     let passengerWalkPhase = 0
-    activePassenger.group.position.copy(missionSpots[targetSpotIdx].curbPos)
+    activePassenger.group.add(riderBeacon)
     scene.add(activePassenger.group)
 
-    // Properly repositions body parts so seated head (y ~ 1.48m total) stays completely under the 1.72m car roof!
     const setPassengerSeatedPose = (rig: HumanRig, seated: boolean) => {
       if (seated) {
-        rig.head.position.set(0, 1.06, -0.02)
-        rig.torso.position.set(0, 0.72, -0.04)
-        rig.torso.rotation.x = -0.14
-        rig.leftLeg.position.set(-0.09, 0.48, 0.04)
-        rig.rightLeg.position.set(0.09, 0.48, 0.04)
+        rig.head.position.set(0, 1.04, 0.02)
+        rig.torso.position.set(0, 0.7, -0.02)
+        rig.torso.rotation.x = -0.12
+        rig.leftLeg.position.set(-0.09, 0.46, 0.06)
+        rig.rightLeg.position.set(0.09, 0.46, 0.06)
         rig.leftLeg.rotation.x = -Math.PI / 2
         rig.rightLeg.rotation.x = -Math.PI / 2
-        rig.leftArm.position.set(-0.21, 0.92, 0.02)
-        rig.rightArm.position.set(0.21, 0.92, 0.02)
+        rig.leftArm.position.set(-0.21, 0.9, 0.04)
+        rig.rightArm.position.set(0.21, 0.9, 0.04)
         rig.leftArm.rotation.x = -0.55
         rig.rightArm.rotation.x = -0.55
         rig.rightArm.rotation.z = 0
         rig.leftArm.rotation.z = 0
       } else {
-        rig.head.position.set(0, 1.6, 0)
+        rig.head.position.set(0, 1.62, 0)
         rig.torso.position.set(0, 1.18, 0)
         rig.torso.rotation.x = 0
-        rig.leftLeg.position.set(-0.09, 0.9, 0)
-        rig.rightLeg.position.set(0.09, 0.9, 0)
+        rig.leftLeg.position.set(-0.1, 0.9, 0)
+        rig.rightLeg.position.set(0.1, 0.9, 0)
         rig.leftLeg.rotation.x = 0
         rig.rightLeg.rotation.x = 0
-        rig.leftArm.position.set(-0.22, 1.42, 0)
-        rig.rightArm.position.set(0.22, 1.42, 0)
+        rig.leftArm.position.set(-0.24, 1.42, 0)
+        rig.rightArm.position.set(0.24, 1.42, 0)
         rig.leftArm.rotation.x = 0
         rig.rightArm.rotation.x = 0
         rig.rightArm.rotation.z = 0
@@ -1258,101 +1336,95 @@ export default function DrivePage() {
       }
     }
 
-    const spawnNewRiderAtSpot = (spotIdx: number) => {
-      if (activePassenger.group.parent) {
-        activePassenger.group.parent.remove(activePassenger.group)
+    const assignLocalNairobiWaypoint = (spawnRider: boolean) => {
+      const cx = Math.floor(pos.x / tileSize)
+      const cz = Math.floor(pos.z / tileSize)
+      const candidateRoads: NairobiRoad[] = []
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const t = loadedTiles.get(`${cx + dx}_${cz + dz}`)
+          if (t) candidateRoads.push(...t.roads)
+        }
       }
-      passengerCounter += 1
-      activePassenger = createHumanRig(passengerCounter)
-      setPassengerSeatedPose(activePassenger, false)
-      activePassenger.group.position.copy(missionSpots[spotIdx].curbPos)
-      scene.add(activePassenger.group)
-    }
 
-    const pickNextSpot = () => {
-      let nextIdx = Math.floor(Math.random() * missionSpots.length)
-      if (nextIdx === targetSpotIdx) nextIdx = (nextIdx + 1) % missionSpots.length
-      targetSpotIdx = nextIdx
-      waypointGroup.position.copy(missionSpots[targetSpotIdx].roadPos)
+      // Pick a road point 140m - 480m away from the car
+      let chosenRoad: NairobiRoad | null = null
+      let chosenIdx = 0
+      for (let attempt = 0; attempt < 40 && candidateRoads.length > 0; attempt++) {
+        const r = candidateRoads[Math.floor(Math.random() * candidateRoads.length)]
+        if (r.points.length < 2) continue
+        const idx = Math.floor(Math.random() * (r.points.length - 1))
+        const pt = r.points[idx]
+        const dist = Math.hypot(pt.x - pos.x, pt.z - pos.z)
+        if (dist >= 120 && dist <= 520) {
+          chosenRoad = r
+          chosenIdx = idx
+          break
+        }
+      }
 
+      if (!chosenRoad && candidateRoads.length > 0) {
+        chosenRoad = candidateRoads[0]
+        chosenIdx = 0
+      }
+
+      if (chosenRoad && chosenRoad.points.length >= 2) {
+        const p1 = chosenRoad.points[chosenIdx]
+        const p2 = chosenRoad.points[Math.min(chosenIdx + 1, chosenRoad.points.length - 1)]
+        const dx = p2.x - p1.x
+        const dz = p2.z - p1.z
+        const len = Math.hypot(dx, dz) || 1
+        const nx = -dz / len
+        const nz = dx / len
+        const halfW = (chosenRoad.width || 7) * 0.5
+
+        currentRoadTarget.set(p1.x + nx * (-halfW * 0.45), 0.16, p1.z + nz * (-halfW * 0.45))
+        currentCurbTarget.set(p1.x + nx * (-halfW - 0.8), 0.16, p1.z + nz * (-halfW - 0.8))
+        currentDestinationName = chosenRoad.name || 'Nairobi Avenue Stage'
+      } else {
+        currentRoadTarget.set(pos.x + 150, 0.16, pos.z)
+        currentCurbTarget.set(pos.x + 150, 0.16, pos.z + 4)
+        currentDestinationName = 'Nairobi Stage'
+      }
+
+      waypointGroup.position.copy(currentRoadTarget)
       const isPickup = missionState === 'WAITING_PICKUP'
       const hex = isPickup ? 0x10b981 : 0x38bdf8
       ringMat.color.setHex(hex)
       beamMat.color.setHex(hex)
-    }
 
-    // Rearview & Side Mirrors
-    const rearRT = new THREE.WebGLRenderTarget(320, 120)
-    const leftRT = new THREE.WebGLRenderTarget(192, 96)
-    const rightRT = new THREE.WebGLRenderTarget(192, 96)
-
-    const makeMirror = (
-      rt: THREE.WebGLRenderTarget,
-      w: number,
-      h: number,
-      x: number,
-      y: number,
-      z: number,
-      yaw = Math.PI
-    ) => {
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.03, h + 0.03, 0.03), interiorMat)
-      frame.position.set(x, y, z)
-      frame.rotation.y = yaw
-      sprungBody.add(frame)
-
-      const mirrorGeo = new THREE.PlaneGeometry(w, h)
-      const uv = mirrorGeo.attributes.uv
-      for (let i = 0; i < uv.count; i++) {
-        uv.setX(i, 1 - uv.getX(i))
+      if (spawnRider) {
+        if (activePassenger.group.parent) activePassenger.group.parent.remove(activePassenger.group)
+        passengerCounter += 1
+        activePassenger = createHumanRig(passengerCounter, true)
+        setPassengerSeatedPose(activePassenger, false)
+        activePassenger.group.position.copy(currentCurbTarget)
+        riderBeacon.visible = true
+        activePassenger.group.add(riderBeacon)
+        scene.add(activePassenger.group)
       }
-
-      const glass = new THREE.Mesh(mirrorGeo, new THREE.MeshBasicMaterial({ map: rt.texture }))
-      glass.position.set(x, y, z - 0.018)
-      glass.rotation.y = yaw
-      sprungBody.add(glass)
     }
 
-    makeMirror(rearRT, 0.36, 0.11, -0.05, 1.58, 0.44, Math.PI)
-    makeMirror(leftRT, 0.24, 0.14, -1.02, 1.18, 0.48, Math.PI - 0.25)
-    makeMirror(rightRT, 0.24, 0.14, 1.02, 1.18, 0.48, Math.PI + 0.25)
-
-    const rearCam = new THREE.PerspectiveCamera(62, 320 / 120, 0.1, 300)
-    const leftCam = new THREE.PerspectiveCamera(65, 2, 0.1, 300)
-    const rightCam = new THREE.PerspectiveCamera(65, 2, 0.1, 300)
-    scene.add(rearCam, leftCam, rightCam)
-
-    const mirrorPixelBuffer = new Uint8Array(320 * 120 * 4)
-    const mirrorImageData = new ImageData(320, 120)
-
     // =========================================================
-    // KENYA TRAFFIC POLICE PATROL & PURSUIT UNITS
+    // DYNAMIC LOCAL AI TRAFFIC, PEDESTRIANS & KENYA POLICE
     // =========================================================
+    const aiCars: AICar[] = []
+    const pedestrians: Pedestrian[] = []
     const policeCars: PoliceCar[] = []
-    const policeWhiteMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      metalness: 0.3,
-      roughness: 0.35,
-    })
-    const policeNavyMat = new THREE.MeshStandardMaterial({
-      color: 0x1e3a8a,
-      metalness: 0.4,
-      roughness: 0.35,
-    })
 
+    const aiColors = [0xdc2626, 0xf8fafc, 0x334155, 0xf59e0b, 0x059669, 0x7c3aed, 0x0284c7, 0xe11d48]
+    const policeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.3, roughness: 0.35 })
+    const policeNavyMat = new THREE.MeshStandardMaterial({ color: 0x1e3a8a, metalness: 0.4, roughness: 0.35 })
+
+    // Create 2 Kenya Police Cruisers
     for (let i = 0; i < 2; i++) {
       const g = new THREE.Group()
       const lower = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.62, 4.25), policeWhiteMat)
       lower.position.y = 0.56
-      lower.castShadow = true
-
       const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.93, 0.22, 4.28), policeNavyMat)
       stripe.position.y = 0.62
-
       const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.64, 0.56, 2.1), policeWhiteMat)
       cabin.position.set(0, 1.14, -0.15)
-      cabin.castShadow = true
-
-      // Roof Emergency Lightbar (Red & Blue)
       const barBase = new THREE.Mesh(
         new THREE.BoxGeometry(1.1, 0.08, 0.22),
         new THREE.MeshStandardMaterial({ color: 0x0f172a })
@@ -1372,77 +1444,28 @@ export default function DrivePage() {
         tMesh.position.set(wx * 0.96, wy, wz * 0.95)
         g.add(tMesh)
       }
-
-      const initT = i === 0 ? 0.62 : 0.88
-      const p = outerCurve.getPointAt(initT)
-      const tan = outerCurve.getTangentAt(initT)
-      const norm = new THREE.Vector3(-tan.z, 0, tan.x)
-      const lane = -3.0
-      const startPos = p.clone().add(norm.multiplyScalar(lane)).setY(0.12)
-      g.position.copy(startPos)
       scene.add(g)
 
       policeCars.push({
         mesh: g,
         redBeacon,
         blueBeacon,
-        t: initT,
+        road: null,
+        segIdx: 0,
+        segT: 0,
+        dir: 1,
         speed: 11,
-        lane,
-        heading: Math.atan2(tan.x, tan.z),
-        pos: startPos,
+        lane: -2.5,
+        heading: 0,
+        pos: new THREE.Vector3(0, -50, 0),
         chasing: false,
         halfW: 0.96,
         halfL: 2.12,
       })
     }
 
-    // =========================================================
-    // TWO-WAY OPPOSING AI TRAFFIC
-    // =========================================================
-    type AICar = {
-      mesh: THREE.Group
-      brakeMat: THREE.MeshBasicMaterial
-      leftSignalMat: THREE.MeshBasicMaterial
-      rightSignalMat: THREE.MeshBasicMaterial
-      curve: THREE.CatmullRomCurve3
-      curveLen: number
-      dir: 1 | -1
-      t: number
-      speed: number
-      cruiseSpeed: number
-      lane: number
-      targetLane: number
-      heading: number
-      pos: THREE.Vector3
-      halfW: number
-      halfL: number
-    }
-    const aiCars: AICar[] = []
-    const aiColors = [0xdc2626, 0xf8fafc, 0x334155, 0xf59e0b, 0x059669, 0x7c3aed, 0x0284c7, 0xe11d48]
-
-    const spawnAICar = (
-      targetCurve: THREE.CatmullRomCurve3,
-      targetCurveLen: number,
-      dir: 1 | -1,
-      idx: number,
-      total: number
-    ) => {
-      const lane = dir === 1 ? -3.0 : 3.0
-      let initT = ((idx + 0.5) / total) % 1
-      let initP = targetCurve.getPointAt(initT)
-      let initTan = targetCurve.getTangentAt(initT)
-      let initNorm = new THREE.Vector3(-initTan.z, 0, initTan.x)
-      let candidatePos = initP.clone().add(initNorm.clone().multiplyScalar(lane)).setY(0.12)
-
-      if (candidatePos.distanceTo(SPAWN_POS) < 38) {
-        initT = (initT + 0.18) % 1
-        initP = targetCurve.getPointAt(initT)
-        initTan = targetCurve.getTangentAt(initT)
-        initNorm = new THREE.Vector3(-initTan.z, 0, initTan.x)
-        candidatePos = initP.clone().add(initNorm.clone().multiplyScalar(lane)).setY(0.12)
-      }
-
+    // Create 18 Reusable AI Traffic Cars
+    for (let idx = 0; idx < 18; idx++) {
       const g = new THREE.Group()
       const b2 = new THREE.Mesh(
         new THREE.BoxGeometry(1.88, 0.65, 4.15),
@@ -1453,14 +1476,12 @@ export default function DrivePage() {
         })
       )
       b2.position.y = 0.58
-      b2.castShadow = true
 
       const c2 = new THREE.Mesh(
         new THREE.BoxGeometry(1.62, 0.56, 2.05),
         new THREE.MeshStandardMaterial({ color: 0x1e293b })
       )
       c2.position.set(0, 1.15, -0.15)
-      c2.castShadow = true
 
       const brakeMat = new THREE.MeshBasicMaterial({ color: 0x7f1d1d })
       const leftSignalMat = new THREE.MeshBasicMaterial({ color: 0x451a03 })
@@ -1483,107 +1504,241 @@ export default function DrivePage() {
       }
 
       g.add(b2, c2)
-
       for (const [wx, wy, wz] of wheelOffsets) {
         const tMesh = new THREE.Mesh(tireGeo, tireMat)
         tMesh.position.set(wx * 0.96, wy, wz * 0.95)
         g.add(tMesh)
       }
-
+      g.visible = false
       scene.add(g)
-
-      const cruiseSpeed = 9.2 + (idx % 4) * 2.0
-      const dirTan = initTan.clone().multiplyScalar(dir)
 
       aiCars.push({
         mesh: g,
         brakeMat,
         leftSignalMat,
         rightSignalMat,
-        curve: targetCurve,
-        curveLen: targetCurveLen,
-        dir,
-        t: initT,
-        speed: cruiseSpeed,
-        cruiseSpeed,
-        lane,
-        targetLane: lane,
-        heading: Math.atan2(dirTan.x, dirTan.z),
-        pos: candidatePos,
+        road: { id: 0, name: '', highway: 'primary', width: 8, points: [] },
+        segIdx: 0,
+        segT: 0,
+        dir: idx % 2 === 0 ? 1 : -1,
+        speed: 10,
+        cruiseSpeed: 9 + (idx % 4) * 2.1,
+        lane: idx % 2 === 0 ? -2.2 : 2.2,
+        heading: 0,
+        pos: new THREE.Vector3(0, -50, 0),
         halfW: 0.96,
         halfL: 2.1,
       })
     }
 
-    for (let i = 0; i < 6; i++) spawnAICar(outerCurve, outerCurveLength, 1, i, 6)
-    for (let i = 0; i < 6; i++) spawnAICar(outerCurve, outerCurveLength, -1, i + 6, 6)
-    for (let i = 0; i < 3; i++) spawnAICar(innerCurve, innerCurveLength, 1, i + 2, 3)
-    for (let i = 0; i < 3; i++) spawnAICar(innerCurve, innerCurveLength, -1, i + 5, 3)
+    // Create 24 Reusable Sidewalk Pedestrians
+    for (let i = 0; i < 24; i++) {
+      const rig = createHumanRig(i)
+      rig.group.visible = false
+      scene.add(rig.group)
+      pedestrians.push({
+        ...rig,
+        road: { id: 0, name: '', highway: 'primary', width: 8, points: [] },
+        segIdx: 0,
+        segT: 0,
+        dir: i % 2 === 0 ? 1 : -1,
+        sideOffset: i % 2 === 0 ? -4.8 : 4.8,
+        speed: 1.15 + (i % 4) * 0.2,
+        walkPhase: i * 0.8,
+        knockedTimer: 0,
+        knockVelX: 0,
+        knockVelZ: 0,
+      })
+    }
+
+    const getNearbyLoadedRoads = (refX: number, refZ: number): NairobiRoad[] => {
+      const cx = Math.floor(refX / tileSize)
+      const cz = Math.floor(refZ / tileSize)
+      const pool: NairobiRoad[] = []
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const t = loadedTiles.get(`${cx + dx}_${cz + dz}`)
+          if (t) {
+            for (const r of t.roads) {
+              if (r.points.length >= 3) pool.push(r)
+            }
+          }
+        }
+      }
+      return pool
+    }
+
+    const assignRoadToAI = (ai: AICar, pool: NairobiRoad[]) => {
+      if (pool.length === 0) return
+      const r = pool[Math.floor(Math.random() * pool.length)]
+      ai.road = r
+      ai.segIdx = ai.dir === 1 ? 0 : r.points.length - 2
+      ai.segT = 0
+      const halfW = (r.width || 7) * 0.5
+      ai.lane = ai.dir === 1 ? -halfW * 0.45 : halfW * 0.45
+      const p0 = r.points[ai.segIdx]
+      ai.pos.set(p0.x, 0.16, p0.z)
+      ai.mesh.visible = true
+    }
+
+    const assignRoadToPed = (ped: Pedestrian, pool: NairobiRoad[]) => {
+      if (pool.length === 0) return
+      const r = pool[Math.floor(Math.random() * pool.length)]
+      ped.road = r
+      ped.segIdx = ped.dir === 1 ? 0 : r.points.length - 2
+      ped.segT = Math.random() * 0.8
+      const halfW = (r.width || 7) * 0.5
+      ped.sideOffset = ped.dir === 1 ? -halfW - 0.65 : halfW + 0.65
+      ped.group.visible = true
+    }
+
+    // Mirrors
+    const rearRT = new THREE.WebGLRenderTarget(320, 120)
+    const leftRT = new THREE.WebGLRenderTarget(192, 96)
+    const rightRT = new THREE.WebGLRenderTarget(192, 96)
+
+    const makeMirror = (
+      rt: THREE.WebGLRenderTarget,
+      w: number,
+      h: number,
+      x: number,
+      y: number,
+      z: number,
+      yaw = Math.PI
+    ) => {
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.03, h + 0.03, 0.03), interiorMat)
+      frame.position.set(x, y, z)
+      frame.rotation.y = yaw
+      sprungBody.add(frame)
+
+      const mirrorGeo = new THREE.PlaneGeometry(w, h)
+      const uv = mirrorGeo.attributes.uv
+      for (let i = 0; i < uv.count; i++) uv.setX(i, 1 - uv.getX(i))
+
+      const glass = new THREE.Mesh(mirrorGeo, new THREE.MeshBasicMaterial({ map: rt.texture }))
+      glass.position.set(x, y, z - 0.018)
+      glass.rotation.y = yaw
+      sprungBody.add(glass)
+    }
+
+    makeMirror(rearRT, 0.36, 0.11, -0.05, 1.58, 0.44, Math.PI)
+    makeMirror(leftRT, 0.24, 0.14, -1.02, 1.18, 0.48, Math.PI - 0.25)
+    makeMirror(rightRT, 0.24, 0.14, 1.02, 1.18, 0.48, Math.PI + 0.25)
+
+    const rearCam = new THREE.PerspectiveCamera(62, 320 / 120, 0.1, 350)
+    const leftCam = new THREE.PerspectiveCamera(65, 2, 0.1, 350)
+    const rightCam = new THREE.PerspectiveCamera(65, 2, 0.1, 350)
+    scene.add(rearCam, leftCam, rightCam)
+
+    const mirrorPixelBuffer = new Uint8Array(320 * 120 * 4)
+    const mirrorImageData = new ImageData(320, 120)
 
     // =========================================================
-    // STATIC COLLISION RESOLUTION
+    // TELEPORT HELPER (From Map Click, Search, or Quick Hub)
     // =========================================================
-    const playerHalfW = 0.96
-    const playerHalfL = 2.15
-    const carRadius = 1.45
+    const teleportTo = async (targetX: number, targetZ: number) => {
+      speed = 0
+      steering = 0
 
-    const resolveStaticCollisions = (p: THREE.Vector3, currentSpeed: number) => {
-      let collided = false
+      const tx = Math.floor(targetX / tileSize)
+      const tz = Math.floor(targetZ / tileSize)
+      await loadTile(tx, tz)
 
-      for (const b of boxColliders) {
-        const closestX = Math.max(b.minX, Math.min(p.x, b.maxX))
-        const closestZ = Math.max(b.minZ, Math.min(p.z, b.maxZ))
-        const dx = p.x - closestX
-        const dz = p.z - closestZ
-        const distSq = dx * dx + dz * dz
+      const tile = loadedTiles.get(`${tx}_${tz}`)
+      let snapX = targetX
+      let snapZ = targetZ
 
-        if (distSq < carRadius * carRadius) {
-          collided = true
-          const dist = Math.sqrt(distSq)
-          if (dist > 0.0001) {
-            const overlap = carRadius - dist
-            p.x += (dx / dist) * overlap
-            p.z += (dz / dist) * overlap
-          } else {
-            p.z -= carRadius
+      if (tile && tile.roads.length > 0) {
+        let bestDist = Infinity
+        for (const r of tile.roads) {
+          for (let i = 0; i < r.points.length; i++) {
+            const pt = r.points[i]
+            const d = Math.hypot(pt.x - targetX, pt.z - targetZ)
+            if (d < bestDist) {
+              bestDist = d
+              snapX = pt.x
+              snapZ = pt.z
+              if (i < r.points.length - 1) {
+                heading = Math.atan2(r.points[i + 1].x - pt.x, r.points[i + 1].z - pt.z)
+              }
+            }
           }
         }
       }
 
-      for (const c of circleColliders) {
-        const dx = p.x - c.x
-        const dz = p.z - c.z
-        const minDist = carRadius + c.r
-        const distSq = dx * dx + dz * dz
-        if (distSq < minDist * minDist) {
-          collided = true
-          const dist = Math.sqrt(distSq) || 0.001
-          const overlap = minDist - dist
-          p.x += (dx / dist) * overlap
-          p.z += (dz / dist) * overlap
+      pos.set(snapX, 0.16, snapZ)
+      lastSafeSpawn.copy(pos)
+      lastSafeHeading = heading
+
+      if (camModeRef.current === 'Drone') {
+        dronePos.set(snapX, 130, snapZ + 90)
+        droneYaw = Math.PI
+        dronePitch = -0.65
+      }
+
+      updateStreamingTiles(snapX, snapZ, true)
+      await new Promise((r) => setTimeout(r, 120))
+
+      const pool = getNearbyLoadedRoads(snapX, snapZ)
+      aiCars.forEach((ai) => assignRoadToAI(ai, pool))
+      pedestrians.forEach((ped) => assignRoadToPed(ped, pool))
+      policeCars.forEach((cop, idx) => {
+        if (pool.length > 0) {
+          const r = pool[(idx * 5) % pool.length]
+          cop.road = r
+          cop.segIdx = 0
+          cop.segT = 0
+          cop.pos.set(r.points[0].x, 0.16, r.points[0].z)
         }
+      })
+
+      if (missionState === 'WAITING_PICKUP') {
+        assignLocalNairobiWaypoint(true)
+      } else {
+        assignLocalNairobiWaypoint(false)
       }
 
-      if (collided && Math.abs(currentSpeed) > 3) {
-        playBump()
-        driverRating = Math.max(1.0, +(driverRating - 0.1).toFixed(1))
-      }
-
-      return collided ? currentSpeed * 0.4 : currentSpeed
+      setMapOpen(false)
     }
+
+    teleportFnRef.current = teleportTo
+
+    // =========================================================
+    // INITIALIZE GREATER NAIROBI MANIFEST
+    // =========================================================
+    const initCity = async () => {
+      try {
+        const res = await fetch('/tiles/nairobi/manifest.json?v=3')
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        manifest = await res.json()
+        if (cancelled || !manifest) return
+
+        tileSize = manifest.tileSize || 500
+        for (const k of manifest.tileKeys) validTileSet.add(k)
+        setLandmarks(manifest.landmarks || [])
+
+        await teleportTo(0, 0)
+        setStatus(
+          `Greater Nairobi Live · ${manifest.tileKeys.length} tiles · ${manifest.landmarks.length} landmarks`
+        )
+      } catch (err) {
+        console.error(err)
+        setStatus('Failed to load /tiles/nairobi/manifest.json')
+      }
+    }
+
+    initCity()
 
     // =========================================================
     // SIMULATION LOOP
     // =========================================================
     let lastDashUpdate = 0
     let lastMirrorHudUpdate = 0
+    let lastHudStreetCheck = 0
     let lastTime = performance.now()
-    let trafficClock = 0
-    let lastRedLightPenalty = 0
     let lastPedestrianHitTime = 0
     let lastPoliceFineTime = 0
-    const chaseCamCurrentPos = new THREE.Vector3(-8.2, 3.8, -65.0)
-    const tempPedTarget = new THREE.Vector3()
+    const chaseCamCurrentPos = new THREE.Vector3(0, 3.8, -8.5)
 
     const animate = (now: number) => {
       if (cancelled) return
@@ -1591,47 +1746,16 @@ export default function DrivePage() {
 
       const dt = Math.min((now - lastTime) / 1000, 0.05)
       lastTime = now
-      trafficClock = (trafficClock + dt) % 24
-      const blinkerOn = Math.floor(now / 320) % 2 === 0
       const strobeRed = Math.floor(now / 140) % 2 === 0
-
-      // Traffic Light Cycle
-      const loopGreen = trafficClock < 9
-      const loopAmber = trafficClock >= 9 && trafficClock < 12
-      const crossGreen = trafficClock >= 12 && trafficClock < 21
-      const crossAmber = trafficClock >= 21
-
-      for (const tl of trafficLights) {
-        if (tl.axis === 'loop') {
-          ;(tl.greenMesh.material as THREE.MeshBasicMaterial).color.setHex(
-            loopGreen ? 0x22c55e : 0x052e16
-          )
-          ;(tl.amberMesh.material as THREE.MeshBasicMaterial).color.setHex(
-            loopAmber ? 0xfacc15 : 0x3f2e08
-          )
-          ;(tl.redMesh.material as THREE.MeshBasicMaterial).color.setHex(
-            !loopGreen && !loopAmber ? 0xef4444 : 0x3f1111
-          )
-        } else {
-          ;(tl.greenMesh.material as THREE.MeshBasicMaterial).color.setHex(
-            crossGreen ? 0x22c55e : 0x052e16
-          )
-          ;(tl.amberMesh.material as THREE.MeshBasicMaterial).color.setHex(
-            crossAmber ? 0xfacc15 : 0x3f2e08
-          )
-          ;(tl.redMesh.material as THREE.MeshBasicMaterial).color.setHex(
-            !crossGreen && !crossAmber ? 0xef4444 : 0x3f1111
-          )
-        }
-      }
+      const isDrone = camModeRef.current === 'Drone'
 
       // Time-of-Day Lighting
       const tod = timeOfDayRef.current
       if (tod === 'Day') {
         skyColor.lerp(new THREE.Color(0x90ccf4), dt * 3)
         fog.color.copy(skyColor)
-        hemiLight.intensity += (0.9 - hemiLight.intensity) * dt * 3
-        sun.intensity += (1.75 - sun.intensity) * dt * 3
+        hemiLight.intensity += (0.92 - hemiLight.intensity) * dt * 3
+        sun.intensity += (1.65 - sun.intensity) * dt * 3
         sun.color.lerp(new THREE.Color(0xfff7ed), dt * 3)
         headlightSpot.intensity = 0
       } else if (tod === 'Sunset') {
@@ -1650,61 +1774,89 @@ export default function DrivePage() {
         headlightSpot.intensity = 4.5
       }
 
-      // Player Controls (Fixed: isDoorBusy holds speed = 0 instead of engaging reverse!)
       const isDoorBusy = missionState === 'BOARDING' || missionState === 'EXITING'
-      const steerLeft = !isDoorBusy && (keys['KeyA'] || keys['ArrowLeft'] || keys['a'])
-      const steerRight = !isDoorBusy && (keys['KeyD'] || keys['ArrowRight'] || keys['d'])
-      const gas = !isDoorBusy && (keys['KeyW'] || keys['ArrowUp'] || keys['w'])
-      const brake = !isDoorBusy && (keys['KeyS'] || keys['ArrowDown'] || keys['s'])
-      const handbrake = !isDoorBusy && (keys['Space'] || keys[' '])
+      let isBraking = false
+      let gas = false
 
-      const speedFactor = Math.min(1, Math.abs(speed) / 28)
-      const maxSteerAngle = 0.56 * (1 - speedFactor * 0.45)
-      const targetSteer = steerLeft ? maxSteerAngle : steerRight ? -maxSteerAngle : 0
-      steering += (targetSteer - steering) * Math.min(1, dt * 8.5)
+      if (isDrone) {
+        speed *= Math.pow(0.05, dt)
+        if (Math.abs(speed) < 0.05) speed = 0
 
-      if (isDoorBusy) {
-        speed = 0
-        steering = 0
-      } else {
-        if (gas) speed += (speed < 0 ? 24 : 13.5) * dt
-        if (brake) speed -= (speed > 0 ? 22 : 11) * dt
-        if (handbrake) speed *= Math.pow(0.05, dt)
+        if (!mapOpenRef.current) {
+          const forwardMove =
+            (keys['KeyW'] || keys['ArrowUp'] || keys['w'] ? 1 : 0) -
+            (keys['KeyS'] || keys['ArrowDown'] || keys['s'] ? 1 : 0)
+          const strafeMove =
+            (keys['KeyD'] || keys['ArrowRight'] || keys['d'] ? 1 : 0) -
+            (keys['KeyA'] || keys['ArrowLeft'] || keys['a'] ? 1 : 0)
+          const verticalMove =
+            (keys['KeyE'] || keys['Space'] || keys['e'] || keys[' '] ? 1 : 0) -
+            (keys['KeyQ'] || keys['ShiftLeft'] || keys['ShiftRight'] || keys['q'] ? 1 : 0)
 
-        speed -= speed * (0.35 + Math.abs(speed) * 0.006) * dt
-        if (Math.abs(speed) < 0.03 && !gas && !brake) speed = 0
-        speed = Math.max(-11, Math.min(36, speed))
-      }
+          const lookDir = new THREE.Vector3(
+            Math.sin(droneYaw) * Math.cos(dronePitch),
+            Math.sin(dronePitch),
+            Math.cos(droneYaw) * Math.cos(dronePitch)
+          ).normalize()
 
-      const isBraking = isDoorBusy || (brake && speed > 0.2) || handbrake || (gas && speed < -0.2)
-      playerTailMat.color.setHex(isBraking ? 0xff2a2a : tod === 'Night' ? 0xb91c1c : 0x7f1d1d)
+          const rightDir = new THREE.Vector3(-Math.cos(droneYaw), 0, Math.sin(droneYaw)).normalize()
 
-      heading += steering * speed * dt * 0.052
-      pos.x += Math.sin(heading) * speed * dt
-      pos.z += Math.cos(heading) * speed * dt
+          dronePos.addScaledVector(lookDir, forwardMove * droneSpeed * dt)
+          dronePos.addScaledVector(rightDir, strafeMove * droneSpeed * dt)
+          dronePos.y += verticalMove * droneSpeed * 0.9 * dt
+          dronePos.y = Math.max(4, Math.min(1800, dronePos.y))
 
-      pos.x = Math.max(-250, Math.min(250, pos.x))
-      pos.z = Math.max(-250, Math.min(250, pos.z))
-
-      speed = resolveStaticCollisions(pos, speed)
-
-      // Red Light Violation Check
-      if (!loopGreen && !loopAmber && Math.abs(speed) > 6 && now - lastRedLightPenalty > 4000) {
-        const atNSJunction =
-          Math.abs(pos.x) < 4.5 && (Math.abs(pos.z + 61) < 3.5 || Math.abs(pos.z - 61) < 3.5)
-        const atEWJunction =
-          Math.abs(pos.z) < 4.5 && (Math.abs(pos.x + 109) < 3.5 || Math.abs(pos.x - 109) < 3.5)
-        if (atNSJunction || atEWJunction) {
-          lastRedLightPenalty = now
-          driverRating = Math.max(1.0, +(driverRating - 0.15).toFixed(1))
-          wantedLevel = Math.min(3, wantedLevel + 1)
-          wantedCooldown = 25
-          playChime(false)
-          showBanner('Red Light Violation! Kenya Police Alerted', '#ef4444')
+          camera.position.copy(dronePos)
+          camera.lookAt(dronePos.clone().add(lookDir))
         }
+
+        fog.near = 350 + dronePos.y * 1.5
+        fog.far = 1600 + dronePos.y * 3.5
+        updateStreamingTiles(dronePos.x, dronePos.z)
+      } else {
+        fog.near = 280
+        fog.far = 1500
+
+        const steerLeft =
+          !isDoorBusy && !mapOpenRef.current && (keys['KeyA'] || keys['ArrowLeft'] || keys['a'])
+        const steerRight =
+          !isDoorBusy && !mapOpenRef.current && (keys['KeyD'] || keys['ArrowRight'] || keys['d'])
+        gas =
+          !isDoorBusy && !mapOpenRef.current && (keys['KeyW'] || keys['ArrowUp'] || keys['w'])
+        const brake =
+          !isDoorBusy && !mapOpenRef.current && (keys['KeyS'] || keys['ArrowDown'] || keys['s'])
+        const handbrake = !isDoorBusy && !mapOpenRef.current && (keys['Space'] || keys[' '])
+
+        const speedFactor = Math.min(1, Math.abs(speed) / 30)
+        const maxSteerAngle = 0.56 * (1 - speedFactor * 0.45)
+        const targetSteer = steerLeft ? maxSteerAngle : steerRight ? -maxSteerAngle : 0
+        steering += (targetSteer - steering) * Math.min(1, dt * 8.5)
+
+        if (isDoorBusy) {
+          speed = 0
+          steering = 0
+        } else {
+          if (gas) speed += (speed < 0 ? 25 : 14.5) * dt
+          if (brake) speed -= (speed > 0 ? 23 : 12) * dt
+          if (handbrake) speed *= Math.pow(0.05, dt)
+
+          speed -= speed * (0.34 + Math.abs(speed) * 0.005) * dt
+          if (Math.abs(speed) < 0.03 && !gas && !brake) speed = 0
+          speed = Math.max(-12, Math.min(42, speed))
+        }
+
+        isBraking =
+          isDoorBusy || (brake && speed > 0.2) || Boolean(handbrake) || (gas && speed < -0.2)
+        playerTailMat.color.setHex(isBraking ? 0xff2a2a : tod === 'Night' ? 0xb91c1c : 0x7f1d1d)
+
+        heading += steering * speed * dt * 0.052
+        pos.x += Math.sin(heading) * speed * dt
+        pos.z += Math.cos(heading) * speed * dt
+
+        speed = resolveStaticCollisions(pos, speed)
+        updateStreamingTiles(pos.x, pos.z)
       }
 
-      // Wanted level gradual decay if out of sight
       if (wantedLevel > 0) {
         wantedCooldown -= dt
         if (wantedCooldown <= 0) {
@@ -1713,7 +1865,7 @@ export default function DrivePage() {
         }
       }
 
-      // Update Web Audio (Engine, Tire Screech, and Police Siren)
+      // Web Audio Update
       if (audioInitialized && audioCtx && engineOsc && engineSubOsc && engineGain && screechGain) {
         if (soundMutedRef.current) {
           engineGain.gain.setTargetAtTime(0, audioCtx.currentTime, 0.05)
@@ -1724,10 +1876,11 @@ export default function DrivePage() {
           const rpmFreq = 44 + (absSpd % 12) * 7.5 + absSpd * 1.4
           engineOsc.frequency.setTargetAtTime(rpmFreq, audioCtx.currentTime, 0.06)
           engineSubOsc.frequency.setTargetAtTime(rpmFreq * 0.5, audioCtx.currentTime, 0.06)
-          engineGain.gain.setTargetAtTime(0.035 + (absSpd / 36) * 0.045, audioCtx.currentTime, 0.08)
+          engineGain.gain.setTargetAtTime(0.035 + (absSpd / 40) * 0.045, audioCtx.currentTime, 0.08)
 
           const isSliding =
-            (handbrake && absSpd > 5) || (Math.abs(steering) > 0.35 && absSpd > 22)
+            (Boolean(keys['Space'] || keys[' ']) && absSpd > 5) ||
+            (Math.abs(steering) > 0.35 && absSpd > 24)
           screechGain.gain.setTargetAtTime(isSliding ? 0.045 : 0, audioCtx.currentTime, 0.05)
 
           if (sirenOsc && sirenGain) {
@@ -1743,9 +1896,22 @@ export default function DrivePage() {
       }
 
       // =========================================================
-      // CONTINUOUS ONE-WAY SIDEWALK PEDESTRIAN MOVEMENT & COLLISIONS
+      // LOCAL SIDEWALK PEDESTRIANS
       // =========================================================
+      const refX = isDrone ? dronePos.x : pos.x
+      const refZ = isDrone ? dronePos.z : pos.z
+
       for (const ped of pedestrians) {
+        if (
+          !ped.group.visible ||
+          ped.road.points.length < 2 ||
+          Math.hypot(ped.group.position.x - refX, ped.group.position.z - refZ) > 480
+        ) {
+          const pool = getNearbyLoadedRoads(refX, refZ)
+          if (pool.length > 0) assignRoadToPed(ped, pool)
+          continue
+        }
+
         const dxCar = ped.group.position.x - pos.x
         const dzCar = ped.group.position.z - pos.z
         const distCar = Math.hypot(dxCar, dzCar)
@@ -1791,11 +1957,42 @@ export default function DrivePage() {
           ped.group.rotation.x += (0 - ped.group.rotation.x) * Math.min(1, dt * 8)
           ped.group.position.y = 0.16
 
-          // Always advances in one continuous closed loop (never reverses!)
-          ped.t = (ped.t + (ped.dir * ped.speed * dt) / ped.loopLen + 1) % 1
-          const targetYaw = computePedestrianPos(ped, tempPedTarget)
-          ped.group.position.lerp(tempPedTarget, Math.min(1, dt * 10))
-          ped.group.rotation.y = targetYaw
+          const pts = ped.road.points
+          const pA = pts[ped.segIdx]
+          const pB = pts[ped.segIdx + 1]
+          if (pA && pB) {
+            const sdx = pB.x - pA.x
+            const sdz = pB.z - pA.z
+            const sLen = Math.hypot(sdx, sdz) || 1
+            ped.segT += (ped.dir * ped.speed * dt) / sLen
+
+            if (ped.segT >= 1) {
+              ped.segT = 0
+              ped.segIdx++
+              if (ped.segIdx >= pts.length - 1) ped.dir = -1
+              ped.segIdx = Math.max(0, Math.min(pts.length - 2, ped.segIdx))
+            } else if (ped.segT < 0) {
+              ped.segT = 1
+              ped.segIdx--
+              if (ped.segIdx < 0) ped.dir = 1
+              ped.segIdx = Math.max(0, Math.min(pts.length - 2, ped.segIdx))
+            }
+
+            const curA = pts[ped.segIdx]
+            const curB = pts[ped.segIdx + 1]
+            const cdx = curB.x - curA.x
+            const cdz = curB.z - curA.z
+            const cLen = Math.hypot(cdx, cdz) || 1
+            const nx = -cdz / cLen
+            const nz = cdx / cLen
+
+            ped.group.position.set(
+              curA.x + cdx * ped.segT + nx * ped.sideOffset,
+              0.16,
+              curA.z + cdz * ped.segT + nz * ped.sideOffset
+            )
+            ped.group.rotation.y = Math.atan2(cdx * ped.dir, cdz * ped.dir)
+          }
 
           ped.walkPhase += dt * ped.speed * 5.2
           const swing = Math.sin(ped.walkPhase) * 0.55
@@ -1807,45 +2004,80 @@ export default function DrivePage() {
       }
 
       // =========================================================
-      // KENYA TRAFFIC POLICE PATROL, PURSUIT & FINES
+      // KENYA POLICE PATROL & PURSUIT UNITS
       // =========================================================
-      for (const cop of policeCars) {
+      for (let idx = 0; idx < policeCars.length; idx++) {
+        const cop = policeCars[idx]
         cop.chasing = wantedLevel > 0
+
+        if (!cop.road || cop.road.points.length < 2 || cop.pos.distanceTo(pos) > 550) {
+          const pool = getNearbyLoadedRoads(pos.x, pos.z)
+          if (pool.length > 0) {
+            const r = pool[(idx * 7) % pool.length]
+            cop.road = r
+            cop.segIdx = 0
+            cop.segT = 0
+            cop.pos.set(r.points[0].x, 0.16, r.points[0].z)
+          }
+        }
 
         if (!cop.chasing) {
           cop.redBeacon.color.setHex(0x7f1d1d)
           cop.blueBeacon.color.setHex(0x1e3a8a)
-          cop.speed += (11 - cop.speed) * Math.min(1, dt * 3)
-          cop.t = (cop.t + (cop.speed * dt) / outerCurveLength) % 1
-          const p = outerCurve.getPointAt(cop.t)
-          const tan = outerCurve.getTangentAt(cop.t)
-          const norm = new THREE.Vector3(-tan.z, 0, tan.x)
-          cop.pos.copy(p).add(norm.multiplyScalar(cop.lane)).setY(0.12)
-          cop.heading = Math.atan2(tan.x, tan.z)
+
+          if (cop.road && cop.road.points.length >= 2) {
+            const pts = cop.road.points
+            const pA = pts[cop.segIdx]
+            const pB = pts[cop.segIdx + 1]
+            const sdx = pB.x - pA.x
+            const sdz = pB.z - pA.z
+            const sLen = Math.hypot(sdx, sdz) || 1
+            cop.segT += (cop.dir * 10.5 * dt) / sLen
+            if (cop.segT >= 1 || cop.segT < 0) {
+              cop.segIdx += cop.dir
+              cop.segT = cop.dir === 1 ? 0 : 1
+              if (cop.segIdx >= pts.length - 1 || cop.segIdx < 0) {
+                cop.dir = cop.dir === 1 ? -1 : 1
+                cop.segIdx = Math.max(0, Math.min(pts.length - 2, cop.segIdx))
+              }
+            }
+            const curA = pts[cop.segIdx]
+            const curB = pts[cop.segIdx + 1]
+            const cdx = curB.x - curA.x
+            const cdz = curB.z - curA.z
+            const cLen = Math.hypot(cdx, cdz) || 1
+            const nx = -cdz / cLen
+            const nz = cdx / cLen
+            cop.pos.set(
+              curA.x + cdx * cop.segT + nx * (-2.2 * cop.dir),
+              0.16,
+              curA.z + cdz * cop.segT + nz * (-2.2 * cop.dir)
+            )
+            cop.heading = Math.atan2(cdx * cop.dir, cdz * cop.dir)
+          }
         } else {
-          // Flashing red & blue strobe beacons
           cop.redBeacon.color.setHex(strobeRed ? 0xff1e1e : 0x450a0a)
           cop.blueBeacon.color.setHex(!strobeRed ? 0x3b82f6 : 0x172554)
 
-          // Steer aggressively toward player's car
-          const dx = pos.x - cop.pos.x
-          const dz = pos.z - cop.pos.z
-          const distToPlayer = Math.hypot(dx, dz)
-          const targetAngle = Math.atan2(dx, dz)
+          const flankOffset = idx === 0 ? -3.2 : 3.2
+          const targetX = pos.x + Math.cos(heading) * flankOffset - Math.sin(heading) * 6
+          const targetZ = pos.z - Math.sin(heading) * flankOffset - Math.cos(heading) * 6
+          const dx = targetX - cop.pos.x
+          const dz = targetZ - cop.pos.z
+          const dist = Math.hypot(dx, dz) || 1
 
-          let angleDiff = targetAngle - cop.heading
-          while (angleDiff > Math.PI) angleDiff -= Math.PI * 2
-          while (angleDiff < -Math.PI) angleDiff += Math.PI * 2
-          cop.heading += Math.max(-2.6 * dt, Math.min(2.6 * dt, angleDiff))
+          const desiredHeading = Math.atan2(dx, dz)
+          let diff = desiredHeading - cop.heading
+          while (diff > Math.PI) diff -= Math.PI * 2
+          while (diff < -Math.PI) diff += Math.PI * 2
+          cop.heading += diff * Math.min(1, dt * 4)
 
-          const chaseTargetSpeed = distToPlayer > 10 ? 25 + wantedLevel * 2.5 : 8
-          cop.speed += (chaseTargetSpeed - cop.speed) * Math.min(1, dt * 4)
-          cop.pos.x += Math.sin(cop.heading) * cop.speed * dt
-          cop.pos.z += Math.cos(cop.heading) * cop.speed * dt
-          resolveStaticCollisions(cop.pos, cop.speed)
+          const pursuitSpeed = dist > 10 ? 23 + wantedLevel * 2 : Math.max(0, Math.abs(speed) * 0.9)
+          cop.pos.x += Math.sin(cop.heading) * pursuitSpeed * dt
+          cop.pos.z += Math.cos(cop.heading) * pursuitSpeed * dt
+          resolveStaticCollisions(cop.pos, pursuitSpeed)
 
-          // Pullover / Arrest check when police cruiser traps you at low speed
-          if (distToPlayer < 4.8 && Math.abs(speed) < 3.5 && now - lastPoliceFineTime > 5000) {
+          if (pos.distanceTo(cop.pos) < 6.5 && Math.abs(speed) < 3.5 && now - lastPoliceFineTime > 5000) {
             lastPoliceFineTime = now
             const fine = wantedLevel * 1000
             earnings = Math.max(0, earnings - fine)
@@ -1856,7 +2088,6 @@ export default function DrivePage() {
           }
         }
 
-        // Solid OBB collision between Police Car & Player
         const mtv = resolveOBBCollision(
           { x: pos.x, z: pos.z, heading, halfW: playerHalfW, halfL: playerHalfL },
           { x: cop.pos.x, z: cop.pos.z, heading: cop.heading, halfW: cop.halfW, halfL: cop.halfL }
@@ -1880,7 +2111,7 @@ export default function DrivePage() {
       }
 
       // =========================================================
-      // REAL 3D PASSENGER BOARDING, SEATED RIDING & EXITING LOOP
+      // RIDE-HAILING PASSENGER BOARDING, TRANSIT & DROPOFF
       // =========================================================
       const forward = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading))
       const localPlusX = new THREE.Vector3(Math.cos(heading), 0, -Math.sin(heading))
@@ -1889,16 +2120,17 @@ export default function DrivePage() {
         missionTimer -= dt
         if (missionTimer <= 0) {
           missionState = 'WAITING_PICKUP'
-          missionTimer = 50
+          missionTimer = 65
           driverRating = Math.max(1.0, +(driverRating - 0.2).toFixed(1))
           playChime(false)
           showBanner('Fare Timed Out! New Rider Assigned', '#f59e0b')
-          pickNextSpot()
-          spawnNewRiderAtSpot(targetSpotIdx)
+          assignLocalNairobiWaypoint(true)
         }
       }
 
       waypointRing.rotation.z += dt * 1.8
+      riderBeacon.rotation.y += dt * 3.0
+      riderBeacon.position.y = 2.35 + Math.sin(now * 0.006) * 0.14
       const distToWaypoint = pos.distanceTo(waypointGroup.position)
 
       if (missionState === 'WAITING_PICKUP') {
@@ -1906,15 +2138,15 @@ export default function DrivePage() {
         const dzToCar = pos.z - activePassenger.group.position.z
         activePassenger.group.rotation.y = Math.atan2(dxToCar, dzToCar)
 
-        if (distToWaypoint < 32) {
+        if (distToWaypoint < 40) {
           activePassenger.rightArm.rotation.z = -2.5 + Math.sin(now * 0.015) * 0.4
         } else {
           activePassenger.rightArm.rotation.z = 0
         }
 
-        if (distToWaypoint < 6.0 && Math.abs(speed) < 3.5) {
+        if (distToWaypoint < 7.0 && Math.abs(speed) < 3.5) {
           missionState = 'BOARDING'
-          boardingTimer = 2.6
+          boardingTimer = 2.5
           speed = 0
           activePassenger.rightArm.rotation.z = 0
           showBanner('Passenger Boarding...', '#10b981')
@@ -1944,23 +2176,23 @@ export default function DrivePage() {
           activePassenger.leftArm.rotation.x = -swing * 0.7
           activePassenger.rightArm.rotation.x = swing * 0.7
         } else {
-          // Seat passenger cleanly inside front-left passenger seat (head stays under roof!)
+          riderBeacon.visible = false
           scene.remove(activePassenger.group)
           sprungBody.add(activePassenger.group)
-          activePassenger.group.position.set(0.42, 0.44, -0.14)
+          activePassenger.group.position.set(0.42, 0.56, -0.14)
           activePassenger.group.rotation.set(0, 0, 0)
           setPassengerSeatedPose(activePassenger, true)
 
           missionState = 'IN_TRANSIT'
-          pickNextSpot()
+          assignLocalNairobiWaypoint(false)
           const tripDist = waypointGroup.position.distanceTo(pos)
-          currentFareReward = Math.round(320 + tripDist * 2.6)
-          missionTimer = Math.max(35, Math.round(tripDist * 0.45))
+          currentFareReward = Math.round(350 + tripDist * 2.4)
+          missionTimer = Math.max(45, Math.round(tripDist * 0.45))
           playChime(true)
-          showBanner(`Passenger Seated! Drive to ${missionSpots[targetSpotIdx].name}`, '#38bdf8')
+          showBanner(`Passenger Seated! Drive to ${currentDestinationName}`, '#38bdf8')
         }
       } else if (missionState === 'IN_TRANSIT') {
-        if (distToWaypoint < 6.0 && Math.abs(speed) < 3.5) {
+        if (distToWaypoint < 7.0 && Math.abs(speed) < 3.5) {
           missionState = 'EXITING'
           speed = 0
 
@@ -1974,7 +2206,7 @@ export default function DrivePage() {
           activePassenger.group.position.copy(doorWorldPos)
           setPassengerSeatedPose(activePassenger, false)
 
-          exitingTargetPos.copy(missionSpots[targetSpotIdx].curbPos)
+          exitingTargetPos.copy(currentCurbTarget)
           exitingWalkTimer = 2.2
           showBanner('Passenger Exiting...', '#38bdf8')
         }
@@ -2002,142 +2234,86 @@ export default function DrivePage() {
           completedTrips += 1
           driverRating = Math.min(5.0, +(driverRating + 0.05).toFixed(2))
           missionState = 'WAITING_PICKUP'
-          missionTimer = 50
+          missionTimer = 65
           playChime(true)
           showBanner(`Trip Complete! +KES ${currentFareReward + tip} Earned`, '#10b981')
-          pickNextSpot()
-          spawnNewRiderAtSpot(targetSpotIdx)
+          assignLocalNairobiWaypoint(true)
         }
       }
 
       // =========================================================
-      // TWO-WAY AI TRAFFIC SENSORS, SIGNALS & LANE DISCIPLINE
+      // LOCAL AI TRAFFIC ON REAL NAIROBI ROADS + OBB COLLISIONS
       // =========================================================
       for (let i = 0; i < aiCars.length; i++) {
         const ai = aiCars[i]
+        if (
+          !ai.mesh.visible ||
+          ai.road.points.length < 2 ||
+          Math.hypot(ai.pos.x - refX, ai.pos.z - refZ) > 650
+        ) {
+          const pool = getNearbyLoadedRoads(refX, refZ)
+          if (pool.length > 0) assignRoadToAI(ai, pool)
+          continue
+        }
+
         const aiForward = new THREE.Vector3(Math.sin(ai.heading), 0, Math.cos(ai.heading))
-
         let desiredSpeed = ai.cruiseSpeed
-        let blockedAhead = false
-
-        if (ai.curve === outerCurve && !loopGreen) {
-          if (ai.dir === 1) {
-            const nearNorth = ai.pos.z < -50 && ai.pos.x > -24 && ai.pos.x < -7
-            const nearSouth = ai.pos.z > 50 && ai.pos.x < 24 && ai.pos.x > 7
-            const nearEast = ai.pos.x > 95 && ai.pos.z > -24 && ai.pos.z < -7
-            const nearWest = ai.pos.x < -95 && ai.pos.z < 24 && ai.pos.z > 7
-            if (nearNorth || nearSouth || nearEast || nearWest) desiredSpeed = 0
-          } else {
-            const nearNorth = ai.pos.z < -50 && ai.pos.x < 24 && ai.pos.x > 7
-            const nearSouth = ai.pos.z > 50 && ai.pos.x > -24 && ai.pos.x < -7
-            const nearEast = ai.pos.x > 95 && ai.pos.z < 24 && ai.pos.z > 7
-            const nearWest = ai.pos.x < -95 && ai.pos.z > -24 && ai.pos.z < -7
-            if (nearNorth || nearSouth || nearEast || nearWest) desiredSpeed = 0
-          }
-        } else if (ai.curve === innerCurve && !crossGreen) {
-          const approachingLoopFromCenter =
-            (Math.abs(ai.pos.x) < 6 && Math.abs(ai.pos.z) > 42 && Math.abs(ai.pos.z) < 54) ||
-            (Math.abs(ai.pos.z) < 6 && Math.abs(ai.pos.x) > 88 && Math.abs(ai.pos.x) < 102)
-          if (approachingLoopFromCenter) desiredSpeed = 0
-        }
-
-        const distCenter = Math.hypot(ai.pos.x, ai.pos.z)
-        if (distCenter > 15 && distCenter < 23 && pos.distanceTo(ai.pos) < 17) {
-          desiredSpeed = 0
-        }
 
         const toPlayer = new THREE.Vector3().subVectors(pos, ai.pos)
         const forwardDistPlayer = toPlayer.dot(aiForward)
         const lateralDistPlayer = Math.abs(toPlayer.x * aiForward.z - toPlayer.z * aiForward.x)
-
-        if (forwardDistPlayer > 0 && forwardDistPlayer < 18 && lateralDistPlayer < 2.4) {
-          blockedAhead = true
-          desiredSpeed =
-            forwardDistPlayer < 8.5 ? 0 : Math.min(desiredSpeed, Math.max(0, speed * 0.85))
+        if (forwardDistPlayer > 0 && forwardDistPlayer < 16 && lateralDistPlayer < 2.3) {
+          desiredSpeed = forwardDistPlayer < 8 ? 0 : Math.min(desiredSpeed, Math.max(0, speed * 0.85))
         }
-
-        for (let j = 0; j < aiCars.length; j++) {
-          if (i === j) continue
-          const other = aiCars[j]
-          const toOther = new THREE.Vector3().subVectors(other.pos, ai.pos)
-          const forwardDist = toOther.dot(aiForward)
-          const lateralDist = Math.abs(toOther.x * aiForward.z - toOther.z * aiForward.x)
-
-          if (forwardDist > 0 && forwardDist < 17 && lateralDist < 2.3) {
-            blockedAhead = true
-            const otherForward = new THREE.Vector3(
-              Math.sin(other.heading),
-              0,
-              Math.cos(other.heading)
-            )
-            const sameDir = aiForward.dot(otherForward) > 0
-            desiredSpeed =
-              forwardDist < 8.2 || !sameDir ? 0 : Math.min(desiredSpeed, other.speed * 0.85)
-          }
-        }
-
-        const homeLane = ai.dir === 1 ? -3.0 : 3.0
-        const passLane = ai.dir === 1 ? -0.9 : 0.9
-        const isOvertaking = Math.abs(ai.targetLane - passLane) < 0.2
-
-        if (
-          ai.curve === outerCurve &&
-          blockedAhead &&
-          !isOvertaking &&
-          desiredSpeed < ai.cruiseSpeed * 0.85 &&
-          ai.speed > 2
-        ) {
-          let passClear = pos.distanceTo(ai.pos) > 18
-          for (let j = 0; j < aiCars.length; j++) {
-            if (i === j) continue
-            const other = aiCars[j]
-            if (other.pos.distanceTo(ai.pos) < 22 && Math.abs(other.lane) < 3.4) {
-              passClear = false
-              break
-            }
-          }
-          if (passClear) ai.targetLane = passLane
-        } else if (isOvertaking && !blockedAhead) {
-          let homeClear = pos.distanceTo(ai.pos) > 16
-          for (let j = 0; j < aiCars.length; j++) {
-            if (i === j) continue
-            const other = aiCars[j]
-            if (Math.abs(other.lane - homeLane) < 1.8 && other.pos.distanceTo(ai.pos) < 18) {
-              homeClear = false
-              break
-            }
-          }
-          if (homeClear) ai.targetLane = homeLane
-        }
-
-        const laneDelta = (ai.targetLane - ai.lane) * ai.dir
-        const signalingRight = laneDelta > 0.2
-        const signalingLeft = laneDelta < -0.2
-        ai.rightSignalMat.color.setHex(signalingRight && blinkerOn ? 0xf59e0b : 0x451a03)
-        ai.leftSignalMat.color.setHex(signalingLeft && blinkerOn ? 0xf59e0b : 0x451a03)
 
         const isAIBraking = desiredSpeed < ai.speed - 0.5 || ai.speed < 0.3
         ai.brakeMat.color.setHex(isAIBraking ? 0xff2a2a : 0x7f1d1d)
-        const accelRate = desiredSpeed < ai.speed ? 16 : 6
-        ai.speed += (desiredSpeed - ai.speed) * Math.min(1, dt * (accelRate / 10))
+        ai.speed += (desiredSpeed - ai.speed) * Math.min(1, dt * 1.4)
         ai.speed = Math.max(0, ai.speed)
 
-        ai.t = (ai.t + (ai.dir * ai.speed * dt) / ai.curveLen + 1) % 1
-        const p = ai.curve.getPointAt(ai.t)
-        const tan = ai.curve.getTangentAt(ai.t)
-        const normal = new THREE.Vector3(-tan.z, 0, tan.x)
-        const dirTan = tan.clone().multiplyScalar(ai.dir)
+        const pts = ai.road.points
+        const pA = pts[ai.segIdx]
+        const pB = pts[ai.segIdx + 1]
+        if (pA && pB) {
+          const sdx = pB.x - pA.x
+          const sdz = pB.z - pA.z
+          const sLen = Math.hypot(sdx, sdz) || 1
+          ai.segT += (ai.dir * ai.speed * dt) / sLen
 
-        ai.lane += (ai.targetLane - ai.lane) * Math.min(1, dt * 2.4)
-        ai.pos.copy(p).add(normal.multiplyScalar(ai.lane))
-        ai.pos.y = 0.12
-        ai.heading = Math.atan2(dirTan.x, dirTan.z)
-      }
+          if (ai.segT >= 1) {
+            ai.segT = 0
+            ai.segIdx++
+            if (ai.segIdx >= pts.length - 1) {
+              const pool = getNearbyLoadedRoads(refX, refZ)
+              assignRoadToAI(ai, pool)
+              continue
+            }
+          } else if (ai.segT < 0) {
+            ai.segT = 1
+            ai.segIdx--
+            if (ai.segIdx < 0) {
+              const pool = getNearbyLoadedRoads(refX, refZ)
+              assignRoadToAI(ai, pool)
+              continue
+            }
+          }
 
-      // =========================================================
-      // EXACT OBB CAR-TO-CAR COLLISION RESOLUTION
-      // =========================================================
-      for (const ai of aiCars) {
+          const curA = pts[ai.segIdx]
+          const curB = pts[ai.segIdx + 1]
+          const cdx = curB.x - curA.x
+          const cdz = curB.z - curA.z
+          const cLen = Math.hypot(cdx, cdz) || 1
+          const nx = -cdz / cLen
+          const nz = cdx / cLen
+
+          ai.pos.set(
+            curA.x + cdx * ai.segT + nx * ai.lane,
+            0.16,
+            curA.z + cdz * ai.segT + nz * ai.lane
+          )
+          ai.heading = Math.atan2(cdx * ai.dir, cdz * ai.dir)
+        }
+
         const mtv = resolveOBBCollision(
           { x: pos.x, z: pos.z, heading, halfW: playerHalfW, halfL: playerHalfL },
           { x: ai.pos.x, z: ai.pos.z, heading: ai.heading, halfW: ai.halfW, halfL: ai.halfL }
@@ -2154,27 +2330,7 @@ export default function DrivePage() {
           speed *= 0.5
           ai.speed *= 0.4
         }
-      }
 
-      for (let i = 0; i < aiCars.length; i++) {
-        for (let j = i + 1; j < aiCars.length; j++) {
-          const a = aiCars[i]
-          const b = aiCars[j]
-          const mtv = resolveOBBCollision(
-            { x: a.pos.x, z: a.pos.z, heading: a.heading, halfW: a.halfW, halfL: a.halfL },
-            { x: b.pos.x, z: b.pos.z, heading: b.heading, halfW: b.halfW, halfL: b.halfL }
-          )
-          if (mtv) {
-            a.pos.x += mtv.x * 0.5
-            a.pos.z += mtv.z * 0.5
-            b.pos.x -= mtv.x * 0.5
-            b.pos.z -= mtv.z * 0.5
-            a.speed = Math.min(a.speed, b.speed)
-          }
-        }
-      }
-
-      for (const ai of aiCars) {
         ai.mesh.position.copy(ai.pos)
         ai.mesh.rotation.y = ai.heading
       }
@@ -2192,7 +2348,7 @@ export default function DrivePage() {
       for (const fp of frontWheelPivots) fp.rotation.y = steering * 0.75
       for (const tire of tireMeshes) tire.rotation.x += (speed * dt) / 0.36
 
-      // Camera Modes
+      // Non-Drone Camera Modes
       if (camModeRef.current === 'Cockpit') {
         const eyePos = pos
           .clone()
@@ -2213,7 +2369,7 @@ export default function DrivePage() {
           .add(forward.clone().multiplyScalar(0.85))
         camera.position.copy(hoodCamPos)
         camera.lookAt(hoodCamPos.clone().add(forward.clone().multiplyScalar(24)))
-      } else {
+      } else if (camModeRef.current === 'Chase') {
         const desiredChasePos = pos
           .clone()
           .add(new THREE.Vector3(0, 3.6, 0))
@@ -2249,10 +2405,12 @@ export default function DrivePage() {
 
       renderer.setRenderTarget(rearRT)
       renderer.render(scene, rearCam)
-      renderer.setRenderTarget(leftRT)
-      renderer.render(scene, leftCam)
-      renderer.setRenderTarget(rightRT)
-      renderer.render(scene, rightCam)
+      if (camModeRef.current === 'Cockpit') {
+        renderer.setRenderTarget(leftRT)
+        renderer.render(scene, leftCam)
+        renderer.setRenderTarget(rightRT)
+        renderer.render(scene, rightCam)
+      }
       renderer.setRenderTarget(null)
       renderer.render(scene, camera)
 
@@ -2278,13 +2436,20 @@ export default function DrivePage() {
         }
       }
 
-      // Draw Live Rotating GPS Minimap (including Police Cruisers!)
+      // =========================================================
+      // LIVE GPS RADAR MINIMAP WITH ROUTE GUIDE & EDGE POINTER
+      // =========================================================
       if (minimapCanvasRef.current) {
         const mmCtx = minimapCanvasRef.current.getContext('2d')
         if (mmCtx) {
-          const size = 156
+          const size = 164
           const half = size / 2
-          const scale = 0.62
+          const scale = 0.24
+          const wp = waypointGroup.position
+          const activeRouteColor = missionState === 'WAITING_PICKUP' ? '#10b981' : '#38bdf8'
+          const mapCenterX = isDrone ? dronePos.x : pos.x
+          const mapCenterZ = isDrone ? dronePos.z : pos.z
+          const mapRot = isDrone ? droneYaw : heading
 
           mmCtx.clearRect(0, 0, size, size)
           mmCtx.save()
@@ -2296,50 +2461,107 @@ export default function DrivePage() {
           mmCtx.fillRect(0, 0, size, size)
 
           mmCtx.translate(half, half)
-          mmCtx.rotate(heading - Math.PI)
+          mmCtx.rotate(mapRot - Math.PI)
           mmCtx.scale(scale, scale)
-          mmCtx.translate(-pos.x, -pos.z)
+          mmCtx.translate(-mapCenterX, -mapCenterZ)
 
-          mmCtx.strokeStyle = '#334155'
-          mmCtx.lineWidth = 11
+          // Draw nearby Nairobi tile buildings & roads
+          const tx0 = Math.floor(mapCenterX / tileSize)
+          const tz0 = Math.floor(mapCenterZ / tileSize)
+          mmCtx.fillStyle = 'rgba(148, 163, 184, 0.28)'
+          for (let dx = -1; dx <= 1; dx++) {
+            for (let dz = -1; dz <= 1; dz++) {
+              const tile = loadedTiles.get(`${tx0 + dx}_${tz0 + dz}`)
+              if (!tile) continue
+              for (const b of tile.buildings) {
+                mmCtx.fillRect(b.cx - b.w / 2, b.cz - b.d / 2, b.w, b.d)
+              }
+            }
+          }
+
+          mmCtx.strokeStyle = '#38bdf8'
+          mmCtx.lineWidth = 7
+          for (let dx = -1; dx <= 1; dx++) {
+            for (let dz = -1; dz <= 1; dz++) {
+              const tile = loadedTiles.get(`${tx0 + dx}_${tz0 + dz}`)
+              if (!tile) continue
+              for (const r of tile.roads) {
+                if (r.points.length < 2) continue
+                mmCtx.beginPath()
+                r.points.forEach((pt, i) => {
+                  if (i === 0) mmCtx.moveTo(pt.x, pt.z)
+                  else mmCtx.lineTo(pt.x, pt.z)
+                })
+                mmCtx.stroke()
+              }
+            }
+          }
+
+          // GPS Line from Car to Active Passenger / Dropoff
+          mmCtx.save()
+          mmCtx.strokeStyle = activeRouteColor
+          mmCtx.lineWidth = 8
+          mmCtx.setLineDash([14, 10])
           mmCtx.beginPath()
-          roadSamplePoints.forEach((pt, idx) => {
-            if (idx === 0) mmCtx.moveTo(pt.x, pt.z)
-            else mmCtx.lineTo(pt.x, pt.z)
-          })
-          mmCtx.closePath()
+          mmCtx.moveTo(pos.x, pos.z)
+          mmCtx.lineTo(wp.x, wp.z)
           mmCtx.stroke()
+          mmCtx.restore()
 
-          mmCtx.fillStyle = '#334155'
-          mmCtx.fillRect(-5.5, -62, 11, 124)
-          mmCtx.fillRect(-110, -5.5, 220, 11)
-          mmCtx.beginPath()
-          mmCtx.arc(0, 0, 16, 0, Math.PI * 2)
-          mmCtx.fill()
-
+          // AI Traffic Dots
           for (const ai of aiCars) {
-            mmCtx.fillStyle = ai.dir === 1 ? '#94a3b8' : '#fbbf24'
+            if (!ai.mesh.visible) continue
+            mmCtx.fillStyle = '#fbbf24'
             mmCtx.beginPath()
-            mmCtx.arc(ai.pos.x, ai.pos.z, 3.0, 0, Math.PI * 2)
+            mmCtx.arc(ai.pos.x, ai.pos.z, 6, 0, Math.PI * 2)
             mmCtx.fill()
           }
 
-          // Police Cruisers on Minimap (Flashing Red/Blue)
+          // Police Dots
           for (const cop of policeCars) {
             mmCtx.fillStyle = strobeRed ? '#ef4444' : '#3b82f6'
             mmCtx.beginPath()
-            mmCtx.arc(cop.pos.x, cop.pos.z, 4.8, 0, Math.PI * 2)
+            mmCtx.arc(cop.pos.x, cop.pos.z, 8, 0, Math.PI * 2)
             mmCtx.fill()
           }
 
-          const wp = waypointGroup.position
-          mmCtx.fillStyle = missionState === 'WAITING_PICKUP' ? '#10b981' : '#38bdf8'
+          // Destination Circle
+          mmCtx.fillStyle = activeRouteColor
           mmCtx.beginPath()
-          mmCtx.arc(wp.x, wp.z, 6.5, 0, Math.PI * 2)
+          mmCtx.arc(wp.x, wp.z, 13, 0, Math.PI * 2)
           mmCtx.fill()
 
           mmCtx.restore()
 
+          // Edge Pointer Arrow
+          const relX = (wp.x - mapCenterX) * scale
+          const relZ = (wp.z - mapCenterZ) * scale
+          const rotAngle = mapRot - Math.PI
+          const screenX = relX * Math.cos(rotAngle) - relZ * Math.sin(rotAngle)
+          const screenY = relX * Math.sin(rotAngle) + relZ * Math.cos(rotAngle)
+          const screenDist = Math.hypot(screenX, screenY)
+
+          if (screenDist > half - 14) {
+            const edgeAngle = Math.atan2(screenY, screenX)
+            const edgeR = half - 11
+            const px = half + Math.cos(edgeAngle) * edgeR
+            const py = half + Math.sin(edgeAngle) * edgeR
+
+            mmCtx.save()
+            mmCtx.translate(px, py)
+            mmCtx.rotate(edgeAngle)
+            mmCtx.fillStyle = activeRouteColor
+            mmCtx.beginPath()
+            mmCtx.moveTo(7, 0)
+            mmCtx.lineTo(-5, -5)
+            mmCtx.lineTo(-3, 0)
+            mmCtx.lineTo(-5, 5)
+            mmCtx.closePath()
+            mmCtx.fill()
+            mmCtx.restore()
+          }
+
+          // Center Arrow
           mmCtx.save()
           mmCtx.translate(half, half)
           mmCtx.fillStyle = '#ffffff'
@@ -2358,6 +2580,7 @@ export default function DrivePage() {
       const gearLabel = speed < -0.2 ? 'R' : kmh === 0 ? 'P' : 'D'
       if (speedRef.current) speedRef.current.textContent = String(kmh)
       if (gearRef.current) gearRef.current.textContent = gearLabel
+      if (altRef.current) altRef.current.textContent = `${Math.round(dronePos.y)} m`
       if (earningsRef.current) earningsRef.current.textContent = earnings.toLocaleString()
       if (tripsRef.current) tripsRef.current.textContent = String(completedTrips)
       if (ratingRef.current) ratingRef.current.textContent = driverRating.toFixed(1)
@@ -2366,10 +2589,43 @@ export default function DrivePage() {
         wantedRef.current.style.color = wantedLevel === 0 ? '#10b981' : '#ef4444'
       }
       if (timerRef.current) timerRef.current.textContent = `${Math.max(0, Math.ceil(missionTimer))}s`
+      if (destinationLabelRef.current) {
+        const prefix =
+          missionState === 'WAITING_PICKUP' || missionState === 'BOARDING' ? 'PICKUP:' : 'DROP-OFF:'
+        const distMeters = Math.round(distToWaypoint)
+        destinationLabelRef.current.textContent = `${prefix} ${currentDestinationName} (${distMeters}m)`
+        destinationLabelRef.current.style.color =
+          missionState === 'WAITING_PICKUP' || missionState === 'BOARDING' ? '#10b981' : '#38bdf8'
+      }
 
       if (now - lastDashUpdate > 75) {
         updateDashDisplay(kmh, gearLabel)
         lastDashUpdate = now
+      }
+
+      if (now - lastHudStreetCheck > 600) {
+        lastHudStreetCheck = now
+        if (coordsRef.current) {
+          coordsRef.current.textContent = `X: ${Math.round(refX)}m  Z: ${Math.round(refZ)}m`
+        }
+        const tx = Math.floor(refX / tileSize)
+        const tz = Math.floor(refZ / tileSize)
+        const tile = loadedTiles.get(`${tx}_${tz}`)
+        if (tile && streetRef.current) {
+          let bestName = ''
+          let bestDist = isDrone ? 220 : 60
+          for (const r of tile.roads) {
+            if (!r.name) continue
+            for (const pt of r.points) {
+              const d = Math.hypot(pt.x - refX, pt.z - refZ)
+              if (d < bestDist) {
+                bestDist = d
+                bestName = r.name
+              }
+            }
+          }
+          if (bestName) streetRef.current.textContent = bestName
+        }
       }
     }
 
@@ -2387,6 +2643,10 @@ export default function DrivePage() {
       cancelAnimationFrame(raf)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('mousedown', onMouseDown)
+      window.removeEventListener('mousemove', onMouseMove)
+      window.removeEventListener('mouseup', onMouseUp)
+      window.removeEventListener('wheel', onWheel)
       window.removeEventListener('resize', onResize)
       if (audioCtx) audioCtx.close().catch(() => {})
       rearRT.dispose()
@@ -2398,11 +2658,94 @@ export default function DrivePage() {
     }
   }, [])
 
+  // Render Full Greater Nairobi GPS Map (M Key)
+  useEffect(() => {
+    if (!mapOpen) return
+    let active = true
+
+    const renderFullMap = async () => {
+      const res = await fetch('/tiles/nairobi/manifest.json?v=3')
+      if (!res.ok || !active) return
+      const data: ManifestData = await res.json()
+      const canvas = fullMapRef.current
+      if (!canvas || !active) return
+
+      const ctx = canvas.getContext('2d')!
+      const w = (canvas.width = 900)
+      const h = (canvas.height = 640)
+
+      ctx.fillStyle = '#090d16'
+      ctx.fillRect(0, 0, w, h)
+
+      const scale = 0.025
+      const ox = w / 2
+      const oy = h / 2
+
+      for (const r of data.majorRoads) {
+        if (r.points.length < 2) continue
+        ctx.strokeStyle =
+          r.highway.startsWith('motorway') || r.highway.startsWith('trunk')
+            ? '#f59e0b'
+            : r.highway.startsWith('primary')
+            ? '#38bdf8'
+            : 'rgba(148, 163, 184, 0.35)'
+        ctx.lineWidth = r.highway.startsWith('trunk') ? 2.2 : 1.1
+        ctx.beginPath()
+        r.points.forEach((pt, idx) => {
+          const sx = ox + pt.x * scale
+          const sy = oy + pt.z * scale
+          if (idx === 0) ctx.moveTo(sx, sy)
+          else ctx.lineTo(sx, sy)
+        })
+        ctx.stroke()
+      }
+
+      ctx.fillStyle = '#22c55e'
+      for (const lm of data.landmarks) {
+        const lx = ox + lm.x * scale
+        const ly = oy + lm.z * scale
+        ctx.fillRect(lx - 1.5, ly - 1.5, 3, 3)
+      }
+
+      ctx.font = 'bold 12px sans-serif'
+      for (const hub of QUICK_HUBS) {
+        const hx = ox + hub.x * scale
+        const hy = oy + hub.z * scale
+        ctx.beginPath()
+        ctx.arc(hx, hy, 4, 0, Math.PI * 2)
+        ctx.fillStyle = '#ef4444'
+        ctx.fill()
+        ctx.fillStyle = '#f8fafc'
+        ctx.fillText(hub.label, hx + 7, hy + 4)
+      }
+
+      canvas.onclick = (ev) => {
+        const rect = canvas.getBoundingClientRect()
+        const clickX = ((ev.clientX - rect.left) / rect.width) * w
+        const clickY = ((ev.clientY - rect.top) / rect.height) * h
+        const worldX = (clickX - ox) / scale
+        const worldZ = (clickY - oy) / scale
+        teleportFnRef.current(worldX, worldZ)
+      }
+    }
+
+    renderFullMap()
+    return () => {
+      active = false
+    }
+  }, [mapOpen])
+
   const toggleMute = () => {
     const next = !soundMutedRef.current
     soundMutedRef.current = next
     setSoundMuted(next)
   }
+
+  const filteredLandmarks = searchQuery.trim()
+    ? landmarks
+        .filter((l) => l.name.toLowerCase().includes(searchQuery.toLowerCase()))
+        .slice(0, 12)
+    : []
 
   return (
     <div
@@ -2415,27 +2758,30 @@ export default function DrivePage() {
         background: '#000',
         overflow: 'hidden',
         fontFamily: 'system-ui, -apple-system, sans-serif',
+        cursor: camMode === 'Drone' && !mapOpen ? 'grab' : 'default',
       }}
     >
       <div ref={mountRef} style={{ width: '100%', height: '100%' }} />
 
-      {/* Top-Left Controls & Telemetry */}
+      {/* Top-Left Street, Status & Controls */}
       <div
         style={{
           position: 'absolute',
           top: 16,
           left: 16,
           color: 'white',
-          background: 'rgba(10, 15, 25, 0.76)',
+          background: 'rgba(10, 15, 25, 0.78)',
           backdropFilter: 'blur(8px)',
           padding: '12px 16px',
           borderRadius: 12,
           border: '1px solid rgba(255,255,255,0.12)',
-          maxWidth: 340,
+          maxWidth: 360,
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span style={{ fontWeight: 700, fontSize: 15 }}>Westlands City Drive</span>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <span ref={streetRef} style={{ fontWeight: 800, fontSize: 15 }}>
+            Nairobi CBD
+          </span>
           <button
             onClick={toggleMute}
             style={{
@@ -2451,13 +2797,28 @@ export default function DrivePage() {
             {soundMuted ? 'Audio Off' : 'Audio On'}
           </button>
         </div>
-        <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 6, lineHeight: 1.5 }}>
-          <b>W/S</b> Gas & Brake · <b>A/D</b> Steer · <b>Space</b> Handbrake · <b>H</b> Horn
-          <br />
-          <b>C</b> Cam (<span style={{ color: '#38bdf8', fontWeight: 700 }}>{camMode}</span>) ·{' '}
-          <b>T</b> Sky (<span style={{ color: '#fbbf24', fontWeight: 700 }}>{timeOfDay}</span>) ·{' '}
-          <b>R</b> Reset
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#38bdf8', marginTop: 2 }}>
+          <span>{status}</span>
+          <span ref={coordsRef} style={{ color: '#94a3b8', fontFamily: 'monospace' }}>
+            X: 0m Z: 0m
+          </span>
         </div>
+
+        {camMode === 'Drone' ? (
+          <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 6, lineHeight: 1.5 }}>
+            <b>WASD</b> Fly · <b>E/Space</b> Up · <b>Q/Shift</b> Down · <b>Drag</b> Look ·{' '}
+            <b>Scroll</b> Speed · <b>M</b> Map · <b>C</b> Cam:{' '}
+            <span style={{ color: '#facc15', fontWeight: 700 }}>Drone</span>
+          </div>
+        ) : (
+          <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 6, lineHeight: 1.5 }}>
+            <b>W/S</b> Gas & Brake · <b>A/D</b> Steer · <b>Space</b> Handbrake · <b>H</b> Horn
+            <br />
+            <b>C</b> Cam (<span style={{ color: '#38bdf8', fontWeight: 700 }}>{camMode}</span>) ·{' '}
+            <b>T</b> Sky (<span style={{ color: '#fbbf24', fontWeight: 700 }}>{timeOfDay}</span>) ·{' '}
+            <b>M</b> Map · <b>R</b> Reset
+          </div>
+        )}
       </div>
 
       {/* Top-Center Optical Rearview Mirror */}
@@ -2504,7 +2865,7 @@ export default function DrivePage() {
           padding: '12px 16px',
           borderRadius: 12,
           border: '1px solid rgba(255,255,255,0.12)',
-          minWidth: 225,
+          minWidth: 235,
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#94a3b8' }}>
@@ -2545,7 +2906,7 @@ export default function DrivePage() {
             Trips: <b ref={tripsRef}>0</b>
           </span>
           <span>
-            Timer: <b ref={timerRef} style={{ color: '#38bdf8' }}>50s</b>
+            Timer: <b ref={timerRef} style={{ color: '#38bdf8' }}>65s</b>
           </span>
         </div>
       </div>
@@ -2571,25 +2932,67 @@ export default function DrivePage() {
         }}
       />
 
-      {/* Bottom-Left GPS Minimap */}
+      {/* Bottom-Left GPS Radar Minimap + Active Destination Label */}
       <div
         style={{
           position: 'absolute',
           bottom: 20,
           left: 20,
-          width: 156,
-          height: 156,
-          borderRadius: '50%',
-          border: '3px solid rgba(56, 189, 248, 0.55)',
-          boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
-          overflow: 'hidden',
-          background: '#090f1a',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          gap: 8,
         }}
       >
-        <canvas ref={minimapCanvasRef} width={156} height={156} />
+        <div
+          ref={destinationLabelRef}
+          style={{
+            background: 'rgba(10, 15, 25, 0.82)',
+            backdropFilter: 'blur(8px)',
+            padding: '5px 12px',
+            borderRadius: 8,
+            border: '1px solid rgba(255,255,255,0.14)',
+            fontSize: 12,
+            fontWeight: 700,
+            color: '#10b981',
+          }}
+        >
+          PICKUP: Nairobi Stage
+        </div>
+        <div
+          onClick={() => setMapOpen(true)}
+          title="Click or press M for Full Nairobi Map"
+          style={{
+            position: 'relative',
+            width: 164,
+            height: 164,
+            borderRadius: '50%',
+            border: '3px solid rgba(56, 189, 248, 0.55)',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+            overflow: 'hidden',
+            background: '#090f1a',
+            cursor: 'pointer',
+          }}
+        >
+          <canvas ref={minimapCanvasRef} width={164} height={164} />
+          <div
+            style={{
+              position: 'absolute',
+              bottom: 6,
+              width: '100%',
+              textAlign: 'center',
+              fontSize: 9,
+              fontWeight: 800,
+              color: '#e2e8f0',
+              textShadow: '0 1px 3px #000',
+            }}
+          >
+            PRESS M · MAP
+          </div>
+        </div>
       </div>
 
-      {/* Bottom-Right Digital Speedometer */}
+      {/* Bottom-Right Digital Speedometer / Sky Altitude */}
       <div
         style={{
           position: 'absolute',
@@ -2604,13 +3007,160 @@ export default function DrivePage() {
           textAlign: 'right',
         }}
       >
-        <div style={{ fontSize: 32, fontWeight: 800, lineHeight: 1 }}>
-          <span ref={gearRef} style={{ fontSize: 16, color: '#38bdf8', marginRight: 10 }}>
-            P
-          </span>
-          <span ref={speedRef}>0</span> <span style={{ fontSize: 14, color: '#94a3b8' }}>km/h</span>
-        </div>
+        {camMode === 'Drone' ? (
+          <div>
+            <div style={{ fontSize: 10, color: '#38bdf8', fontWeight: 700, letterSpacing: 1 }}>
+              SKY CAM ALTITUDE
+            </div>
+            <div style={{ fontSize: 30, fontWeight: 800, lineHeight: 1.1 }}>
+              <span ref={altRef}>110 m</span>
+            </div>
+          </div>
+        ) : (
+          <div style={{ fontSize: 32, fontWeight: 800, lineHeight: 1 }}>
+            <span ref={gearRef} style={{ fontSize: 16, color: '#38bdf8', marginRight: 10 }}>
+              P
+            </span>
+            <span ref={speedRef}>0</span> <span style={{ fontSize: 14, color: '#94a3b8' }}>km/h</span>
+          </div>
+        )}
       </div>
+
+      {/* Full-Screen Greater Nairobi GPS Map Modal (M Key) */}
+      {mapOpen && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'rgba(5, 8, 16, 0.88)',
+            backdropFilter: 'blur(10px)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+            color: 'white',
+            zIndex: 10000,
+          }}
+        >
+          <div style={{ width: '100%', maxWidth: 900, marginBottom: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>
+                  Greater Nairobi GPS Map ({landmarks.length} Named Landmarks)
+                </h2>
+                <div style={{ fontSize: 12, color: '#94a3b8' }}>
+                  Click anywhere on the map or search a landmark below to teleport immediately
+                </div>
+              </div>
+              <button
+                onClick={() => setMapOpen(false)}
+                style={{
+                  background: '#ef4444',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '8px 14px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Close (M / Esc)
+              </button>
+            </div>
+
+            <div style={{ position: 'relative', marginTop: 10 }}>
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search any Nairobi building, mall, university, or landmark (e.g. KICC, Sarit, Kenyatta University)..."
+                style={{
+                  width: '100%',
+                  padding: '10px 14px',
+                  borderRadius: 8,
+                  border: '1px solid #334155',
+                  background: '#0f172a',
+                  color: 'white',
+                  fontSize: 14,
+                  outline: 'none',
+                }}
+              />
+              {filteredLandmarks.length > 0 && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: '100%',
+                    left: 0,
+                    right: 0,
+                    background: '#0f172a',
+                    border: '1px solid #334155',
+                    borderRadius: 8,
+                    marginTop: 4,
+                    maxHeight: 220,
+                    overflowY: 'auto',
+                    zIndex: 20,
+                  }}
+                >
+                  {filteredLandmarks.map((lm, i) => (
+                    <div
+                      key={`${lm.name}-${i}`}
+                      onClick={() => {
+                        setSearchQuery('')
+                        teleportFnRef.current(lm.x, lm.z)
+                      }}
+                      style={{
+                        padding: '8px 14px',
+                        cursor: 'pointer',
+                        borderBottom: '1px solid #1e293b',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: 13,
+                      }}
+                    >
+                      <span style={{ fontWeight: 600 }}>{lm.name}</span>
+                      <span style={{ color: '#38bdf8' }}>Teleport →</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+              {QUICK_HUBS.map((hub) => (
+                <button
+                  key={hub.label}
+                  onClick={() => teleportFnRef.current(hub.x, hub.z)}
+                  style={{
+                    background: '#1e293b',
+                    color: '#e2e8f0',
+                    border: '1px solid #334155',
+                    borderRadius: 999,
+                    padding: '5px 12px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {hub.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <canvas
+            ref={fullMapRef}
+            style={{
+              width: '100%',
+              maxWidth: 900,
+              height: 'auto',
+              borderRadius: 12,
+              border: '1px solid #334155',
+              cursor: 'crosshair',
+            }}
+          />
+        </div>
+      )}
     </div>
   )
 }
