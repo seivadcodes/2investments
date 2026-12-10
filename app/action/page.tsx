@@ -15,6 +15,7 @@ import {
   applyTechnicalStandUpPose,
   whiplashCurve,
 } from '../../boxing/animations'
+import { ArenaRecorder } from '../../boxing/arenaRecorder'
 
 type CameraMode = 'auto' | 'free' | 'wide' | 'hero_ots' | 'rival_low' | 'top'
 
@@ -130,6 +131,8 @@ export default function UndergroundArenaPage() {
   const [audioUnlocked, setAudioUnlocked] = useState(false)
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1)
   const [cameraMode, setCameraMode] = useState<CameraMode>('auto')
+  const [isRecording, setIsRecording] = useState(false)
+  const [recSeconds, setRecSeconds] = useState(0)
 
   const playingRef = useRef(true)
   const timeRef = useRef(0)
@@ -138,6 +141,7 @@ export default function UndergroundArenaPage() {
   const cameraModeRef = useRef<CameraMode>('auto')
   const triggeredWavesRef = useRef<Set<string>>(new Set())
   const resetBoutRef = useRef(false)
+  const recorderRef = useRef<ArenaRecorder | null>(null)
 
   useEffect(() => {
     playingRef.current = playing
@@ -155,6 +159,16 @@ export default function UndergroundArenaPage() {
     cameraModeRef.current = cameraMode
   }, [cameraMode])
 
+  const toggleRecording = () => {
+    const recorder = recorderRef.current
+    if (!recorder) return
+    if (recorder.isRecording) {
+      recorder.stop()
+    } else {
+      recorder.start()
+    }
+  }
+
   useEffect(() => {
     const mount = mountRef.current
     if (!mount) return
@@ -163,9 +177,10 @@ export default function UndergroundArenaPage() {
     let raf = 0
 
     // =========================================================
-    // COMBAT FOLEY ENGINE
+    // COMBAT FOLEY ENGINE + CONTINUOUS STREAM CLOCK TAP
     // =========================================================
     let audioCtx: AudioContext | null = null
+    let audioDest: MediaStreamAudioDestinationNode | null = null
     const triggeredWaves = triggeredWavesRef.current
     triggeredWaves.clear()
 
@@ -175,6 +190,17 @@ export default function UndergroundArenaPage() {
           window.AudioContext ||
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
         audioCtx = new Ctx()
+        audioDest = audioCtx.createMediaStreamDestination()
+
+        // Continuous sub-audible carrier keeps the MediaStream audio clock running
+        // between punch impacts so MP4 muxers never compress audio timestamps to 0:00
+        const keepAliveOsc = audioCtx.createOscillator()
+        const keepAliveGain = audioCtx.createGain()
+        keepAliveOsc.frequency.value = 1
+        keepAliveGain.gain.value = 0.00001
+        keepAliveOsc.connect(keepAliveGain)
+        keepAliveGain.connect(audioDest)
+        keepAliveOsc.start()
       }
       if (audioCtx.state === 'suspended') {
         audioCtx
@@ -228,6 +254,7 @@ export default function UndergroundArenaPage() {
       g.gain.exponentialRampToValueAtTime(0.001, now + subDur)
       osc.connect(g)
       g.connect(audioCtx.destination)
+      if (audioDest) g.connect(audioDest)
       osc.start(now)
       osc.stop(now + subDur + 0.02)
 
@@ -259,31 +286,15 @@ export default function UndergroundArenaPage() {
       noise.connect(filter)
       filter.connect(nGain)
       nGain.connect(audioCtx.destination)
+      if (audioDest) nGain.connect(audioDest)
       noise.start(now)
     }
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
-        e.preventDefault()
-        setPlaying((p) => !p)
-      }
-      if (e.code === 'KeyH') setHudHidden((h) => !h)
-      if (e.code === 'KeyS') {
-        setPlaybackSpeed((prev) => (prev < 0.8 ? 1 : 0.25))
-      }
-      if (e.code === 'Digit1') setCameraMode('auto')
-      if (e.code === 'Digit2') setCameraMode('free')
-      if (e.code === 'Digit3') setCameraMode('wide')
-      if (e.code === 'Digit4') setCameraMode('hero_ots')
-      if (e.code === 'Digit5') setCameraMode('rival_low')
-      if (e.code === 'Digit6') setCameraMode('top')
-    }
-    window.addEventListener('keydown', onKeyDown)
 
     mount.innerHTML = ''
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
     })
     renderer.setSize(window.innerWidth, window.innerHeight)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
@@ -308,6 +319,56 @@ export default function UndergroundArenaPage() {
     )
     camera.position.set(0, 2.2, 3.8)
     scene.add(camera)
+
+    // =========================================================
+    // SMART MULTI-ANGLE 1080p60 RECORDER
+    // =========================================================
+    const recorder = new ArenaRecorder({
+      renderer,
+      camera,
+      getAudioStream: () => audioDest,
+      ensureAudio,
+      getCameraMode: () => cameraModeRef.current,
+      setCameraMode: (mode) => {
+        cameraModeRef.current = mode
+        setCameraMode(mode)
+      },
+      isPlaying: () => playingRef.current,
+      setPlaying: (val) => {
+        playingRef.current = val
+        setPlaying(val)
+      },
+      onStateChange: ({ isRecording: rec, elapsedSeconds }) => {
+        setIsRecording(rec)
+        setRecSeconds(elapsedSeconds)
+      },
+    })
+    recorderRef.current = recorder
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        e.preventDefault()
+        setPlaying((p) => !p)
+      }
+      if (e.code === 'KeyH') setHudHidden((h) => !h)
+      if (e.code === 'KeyR') {
+        if (recorder.isRecording) {
+          recorder.stop()
+        } else {
+          recorder.start()
+        }
+      }
+      if (e.code === 'KeyS') {
+        setPlaybackSpeed((prev) => (prev < 0.8 ? 1 : 0.25))
+      }
+      if (e.code === 'Digit1') setCameraMode('auto')
+      if (e.code === 'Digit2') setCameraMode('free')
+      if (e.code === 'Digit3') setCameraMode('wide')
+      if (e.code === 'Digit4') setCameraMode('hero_ots')
+      if (e.code === 'Digit5') setCameraMode('rival_low')
+      if (e.code === 'Digit6') setCameraMode('top')
+    }
+    window.addEventListener('keydown', onKeyDown)
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
@@ -443,13 +504,11 @@ export default function UndergroundArenaPage() {
     const rivalPin = createFootPinState(FLOOR_SURFACE_Y, 0.49, 0, -Math.PI * 0.5)
     const refPin = createFootPinState(FLOOR_SURFACE_Y, 0, -1.85, 0)
 
-    // Fight state machine (clean alternation between Footwork and Pocket Exchanges)
     let fightPhase: 'exchange' | 'footwork' = 'exchange'
     let phaseTime = 0
     let beatIdx = 0
     let globalBeatCount = 0
 
-    // Calm Referee state with hysteresis (zero spinning / zero circles)
     let refSideSign: 1 | -1 = 1
     let refMoveState: AnimState = 'idle_guard'
     let refStateTimer = 0
@@ -642,7 +701,6 @@ export default function UndergroundArenaPage() {
 
       const blendRate = Math.min(1, Math.max(simDt, 0.016) * 16)
 
-      // Real-time distance & facing angles between fighters
       const sepDx = rivalPin.worldPos.x - heroPin.worldPos.x
       const sepDz = rivalPin.worldPos.z - heroPin.worldPos.z
       const fighterDist = Math.hypot(sepDx, sepDz)
@@ -655,21 +713,15 @@ export default function UndergroundArenaPage() {
       let isDefenderDown = false
 
       if (fightPhase === 'footwork') {
-        // =========================================================
-        // FOOTWORK PHASE: Real steps to establish pocket range (~0.94m)
-        // =========================================================
         let atkMove: AnimState = 'idle_guard'
         let defMove: AnimState = 'idle_guard'
 
         if (fighterDist > 1.04) {
-          // Out of punching range: next attacker walks in cleanly
           atkMove = 'walk_natural'
           if (fighterDist > 1.38) defMove = 'walk_natural'
         } else if (fighterDist < 0.84) {
-          // Too close: defender angles out with step-drag strafe
           defMove = globalBeatCount % 2 === 0 ? 'strafe_right' : 'strafe_left'
         } else {
-          // In range: one clean circling angle step before launching the combo
           atkMove = globalBeatCount % 2 === 0 ? 'strafe_left' : 'strafe_right'
         }
 
@@ -695,19 +747,14 @@ export default function UndergroundArenaPage() {
           0.12
         )
 
-        // Transition into Exchange once in pocket range (after at least 0.65s of footwork)
         const inPocket = fighterDist >= 0.82 && fighterDist <= 1.08
         if ((phaseTime >= 0.65 && inPocket) || phaseTime >= 2.2) {
           fightPhase = 'exchange'
           phaseTime = 0
         }
       } else {
-        // =========================================================
-        // EXCHANGE PHASE: Planted pocket combat with exact target lock
-        // =========================================================
         isDefenderDown = Boolean(beat.isKnockdown && phaseTime >= 0.63)
 
-        // 1. Defender stays planted in guard (so punches connect cleanly) or drops on KO
         if (!isDefenderDown) {
           const defFoot = applyBoxerPose(defender, t, 'idle_guard', blendRate)
           pinStanceFootAndGround(
@@ -732,7 +779,6 @@ export default function UndergroundArenaPage() {
           defenderPin.hasLockedFoot = false
         }
 
-        // 2. Attacker executes the exact boxing combo aimed at defender's hit marker
         defender.root.updateMatrixWorld(true)
         targetMarker.getWorldPosition(tempTargetPos)
 
@@ -752,7 +798,6 @@ export default function UndergroundArenaPage() {
           0.14
         )
 
-        // 3. Visceral Whiplash on Standing Defender
         if (!isDefenderDown) {
           let totalHit = 0
           let activeWaveIdx = 0
@@ -779,7 +824,6 @@ export default function UndergroundArenaPage() {
           }
         }
 
-        // 4. Trigger Hit Effects & Audio at Exact Ballistic Peak Frames
         for (let idx = 0; idx < beat.hitWaves.length; idx++) {
           const hw = beat.hitWaves[idx]
           const waveKey = `${globalBeatCount}_${idx}`
@@ -819,7 +863,6 @@ export default function UndergroundArenaPage() {
           camShake = 0.11
         }
 
-        // Advance to Footwork phase when the combo completes
         if (phaseTime >= beat.duration) {
           if (beat.isKnockdown) {
             defenderPin.worldPos.set(
@@ -837,7 +880,7 @@ export default function UndergroundArenaPage() {
         }
       }
 
-      // Soft anti-clipping separation (updates both worldPos & lockedFootWorldPos so zero sliding!)
+      // Soft anti-clipping separation
       hero.root.updateMatrixWorld(true)
       rival.root.updateMatrixWorld(true)
       hero.hips.getWorldPosition(heroWorldHip)
@@ -877,7 +920,6 @@ export default function UndergroundArenaPage() {
       const candPos = midPoint.clone().addScaledVector(perpPos, 1.85)
       const candNeg = midPoint.clone().addScaledVector(perpPos, -1.85)
 
-      // Only flip sides if the current side gets crowded against the cage fence
       const currentCand = refSideSign === 1 ? candPos : candNeg
       const otherCand = refSideSign === 1 ? candNeg : candPos
       if (currentCand.length() > 3.1 && otherCand.length() < 2.2) {
@@ -905,7 +947,6 @@ export default function UndergroundArenaPage() {
       )
       const yawToVantage = Math.atan2(toVantageX, toVantageZ)
 
-      // Hysteresis state machine: stands calmly watching, takes clean walking steps only when needed
       if (refMoveState === 'idle_guard') {
         if (distToVantage > 1.85) {
           refMoveState = 'sprint_burst'
@@ -927,7 +968,6 @@ export default function UndergroundArenaPage() {
       const refTargetYaw = refMoveState === 'idle_guard' ? yawToFighters : yawToVantage
       const refStanceFoot = applyBoxerPose(referee, t, refMoveState, blendRate)
 
-      // Alert official hand posture (or knockdown count wave) when standing watch
       if (refMoveState === 'idle_guard') {
         const countWave = isDefenderDown && phaseTime > 1.0 ? Math.sin(t * 9.5) * 0.35 : 0
         referee.leftShoulder.rotation.set(-0.46, 0.18, 0.22)
@@ -949,6 +989,20 @@ export default function UndergroundArenaPage() {
         refTargetYaw,
         0.09
       )
+
+      // =========================================================
+      // SMART RECORDER ANGLE DIRECTOR UPDATE
+      // =========================================================
+      recorder.update(rawDt, {
+        beatIndex: globalBeatCount,
+        phaseTime,
+        duration: beat.duration,
+        isExchange: fightPhase === 'exchange',
+        isKnockdown: Boolean(beat.isKnockdown && fightPhase === 'exchange'),
+        attackerSide: beat.attackerSide,
+        targetPart: beat.targetPart,
+        hitWaves: beat.hitWaves,
+      })
 
       // =========================================================
       // MULTI-CAMERA DIRECTOR
@@ -1090,15 +1144,16 @@ export default function UndergroundArenaPage() {
     raf = requestAnimationFrame(animate)
 
     const onResize = () => {
-      camera.aspect = window.innerWidth / window.innerHeight
-      camera.updateProjectionMatrix()
-      renderer.setSize(window.innerWidth, window.innerHeight)
+      if (recorder.isRecording) return
+      recorder.restoreViewportResolution()
     }
     window.addEventListener('resize', onResize)
 
     return () => {
       cancelled = true
       cancelAnimationFrame(raf)
+      recorder.dispose()
+      recorderRef.current = null
       window.removeEventListener('pointerdown', unlockOnGesture)
       window.removeEventListener('keydown', unlockOnGesture)
       window.removeEventListener('keydown', onKeyDown)
@@ -1173,7 +1228,7 @@ export default function UndergroundArenaPage() {
         }}
       />
 
-      {/* Director HUD (Press H to Hide Completely for Clean Screen Recording) */}
+      {/* Director HUD (Press H to Hide Completely; Canvas Recording Stays Clean Either Way) */}
       {!hudHidden && (
         <>
           <div
@@ -1209,6 +1264,38 @@ export default function UndergroundArenaPage() {
                 }}
               >
                 {playing ? 'Pause' : 'Play'}
+              </button>
+
+              {/* Built-in Smart Multi-Angle 1080p 60fps MP4 + Audio Recorder */}
+              <button
+                onClick={toggleRecording}
+                title="Smart multi-angle 1920x1080 60fps recording with foley audio (Key: R)"
+                style={{
+                  background: isRecording ? '#ef4444' : '#0f172a',
+                  color: '#fff',
+                  border: isRecording ? '1px solid #fca5a5' : '1px solid #ef4444',
+                  borderRadius: 8,
+                  padding: '7px 12px',
+                  fontSize: 12,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    background: isRecording ? '#fff' : '#ef4444',
+                    display: 'inline-block',
+                  }}
+                />
+                {isRecording
+                  ? `Stop & Save (${formatClock(recSeconds)})`
+                  : 'Smart Rec 1080p (R)'}
               </button>
 
               <div
@@ -1333,7 +1420,7 @@ export default function UndergroundArenaPage() {
                   cursor: 'pointer',
                 }}
               >
-                Clean Record (H)
+                Hide HUD (H)
               </button>
             </div>
           </div>
