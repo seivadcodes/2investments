@@ -1,0 +1,38 @@
+import { BoxerArchetype } from './types'
+
+export const CHARACTERS: Record<string, BoxerArchetype> = {
+  agile: {
+    id: 'agile',
+    name: 'THE VIPER (Agile Out-Boxer)',
+    skinHex: 0x6b4228,
+    trunksHex: 0xf8fafc,
+    trimHex: 0xd97706,
+    gloveHex: 0x0f172a,
+    bootHex: 0x1e293b,
+    hairStyle: 'fade',
+    shoulderSpan: 0.245,
+    torsoScale: 0.98,
+    limbThickness: 0.98,
+    upperArmLen: 0.27,
+    forearmLen: 0.26,
+    thighLen: 0.41,
+    shinLen: 0.42,
+  },
+  slugger: {
+    id: 'slugger',
+    name: 'IRON JAW (Heavy Pressure Slugger)',
+    skinHex: 0x3f2314,
+    trunksHex: 0x090d16,
+    trimHex: 0xdc2626,
+    gloveHex: 0x7f1d1d,
+    bootHex: 0x111827,
+    hairStyle: 'cornrows',
+    shoulderSpan: 0.285,
+    torsoScale: 1.13,
+    limbThickness: 1.15,
+    upperArmLen: 0.28,
+    forearmLen: 0.27,
+    thighLen: 0.41,
+    shinLen: 0.42,
+  },
+}
