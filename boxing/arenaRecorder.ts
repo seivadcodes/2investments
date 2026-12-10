@@ -41,7 +41,6 @@ export interface ArenaRecorderOptions {
   fps?: number
   videoBitsPerSecond?: number
   audioBitsPerSecond?: number
-  /** Minimum seconds between automatic camera cuts so cuts feel intentional */
   minCutHoldSeconds?: number
 }
 
@@ -51,7 +50,7 @@ const DEFAULT_OPTIONS: Required<ArenaRecorderOptions> = {
   fps: 60,
   videoBitsPerSecond: 16_000_000,
   audioBitsPerSecond: 128_000,
-  minCutHoldSeconds: 0.42,
+  minCutHoldSeconds: 0.75,
 }
 
 export class ArenaRecorder {
@@ -82,10 +81,6 @@ export class ArenaRecorder {
     return this.elapsedSeconds
   }
 
-  /**
-   * Call from the animation loop using frame delta (`rawDt`) and current beat state.
-   * Automatically switches angles on knockdowns, crushing/heavy hit waves, and exchanges.
-   */
   public update(rawDt: number, beat: RecorderBeatContext): void {
     if (!this.recording) return
 
@@ -176,33 +171,31 @@ export class ArenaRecorder {
   }
 
   private resolveSmartCameraAngle(beat: RecorderBeatContext): RecorderCameraMode | null {
-    // 1. Knockdown sequence: low dramatic angle on impact, overhead check during recovery/count
+    // 1. Knockdown: wide framing on drop, overhead for count/recovery sightlines
     if (beat.isKnockdown) {
-      const kdKey = `${beat.beatIndex}_kd_${beat.phaseTime >= 1.15 ? 'top' : 'low'}`
+      const kdKey = `${beat.beatIndex}_kd_${beat.phaseTime >= 1.15 ? 'top' : 'wide'}`
       if (kdKey !== this.lastCutKey) {
         this.lastCutKey = kdKey
-        return beat.phaseTime >= 1.15 ? 'top' : 'rival_low'
+        return beat.phaseTime >= 1.15 ? 'top' : 'wide'
       }
       return null
     }
 
-    // 2. Active hit wave anticipation / impact within an exchange
-    if (beat.isExchange) {
+    // 2. Hit waves: cut only on major impacts with clear sightlines (no rival back-blocking)
+    if (beat.isExchange && this.cutCooldown <= 0) {
       for (let i = 0; i < beat.hitWaves.length; i++) {
         const hw = beat.hitWaves[i]
-        // Lead the punch by ~0.14s so the camera is settled right at the impact frame
+        if (hw.severity === 'light') continue
+
         const cueStart = Math.max(0, hw.time - 0.14)
-        const cueEnd = hw.time + 0.22
+        const cueEnd = hw.time + 0.25
 
         if (beat.phaseTime >= cueStart && beat.phaseTime <= cueEnd) {
           const waveKey = `${beat.beatIndex}_wave_${i}`
-          if (waveKey !== this.lastCutKey && this.cutCooldown <= 0) {
+          if (waveKey !== this.lastCutKey) {
             this.lastCutKey = waveKey
             if (hw.severity === 'crushing') {
-              return beat.targetPart === 'body' ? 'rival_low' : 'hero_ots'
-            }
-            if (hw.severity === 'heavy') {
-              return beat.attackerSide === 'hero' ? 'hero_ots' : 'rival_low'
+              return beat.attackerSide === 'hero' ? 'hero_ots' : 'auto'
             }
             return 'auto'
           }
@@ -210,7 +203,7 @@ export class ArenaRecorder {
       }
     }
 
-    // 3. Footwork / range-finding: widen out so movement around the cage reads clearly
+    // 3. Footwork: occasional clean wide shot to establish ring position
     if (!beat.isExchange && this.cutCooldown <= 0) {
       const footworkKey = `${beat.beatIndex}_footwork`
       if (footworkKey !== this.lastCutKey) {

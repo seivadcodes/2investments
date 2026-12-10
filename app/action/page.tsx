@@ -192,8 +192,6 @@ export default function UndergroundArenaPage() {
         audioCtx = new Ctx()
         audioDest = audioCtx.createMediaStreamDestination()
 
-        // Continuous sub-audible carrier keeps the MediaStream audio clock running
-        // between punch impacts so MP4 muxers never compress audio timestamps to 0:00
         const keepAliveOsc = audioCtx.createOscillator()
         const keepAliveGain = audioCtx.createGain()
         keepAliveOsc.frequency.value = 1
@@ -1057,16 +1055,16 @@ export default function UndergroundArenaPage() {
           camera.fov = 40 - camPunchZoom
           camera.position
             .copy(rival.root.position)
-            .addScaledVector(dir, -1.2)
-            .addScaledVector(right, -0.56 + swayX)
-            .setY(FLOOR_SURFACE_Y + 0.84 + swayY)
+            .addScaledVector(dir, -0.75)
+            .addScaledVector(right, 1.05 + swayX)
+            .setY(FLOOR_SURFACE_Y + 0.88 + swayY)
           camera.lookAt(hero.root.position.x, FLOOR_SURFACE_Y + 1.15, hero.root.position.z)
         } else if (activeMode === 'top') {
           camera.fov = 46
           camera.position.set(midPoint.x, FLOOR_SURFACE_Y + 5.6, midPoint.z + 0.35)
           camera.lookAt(midPoint.x, FLOOR_SURFACE_Y + 0.9, midPoint.z)
         } else {
-          const camCut = Math.floor(globalBeatCount / 2) % 4
+          const camCut = Math.floor(globalBeatCount / 2) % 3
           if (isDefenderDown) {
             const kdAngle = ringAngle + 1.15
             camera.fov = 42 - camPunchZoom * 0.5
@@ -1095,16 +1093,6 @@ export default function UndergroundArenaPage() {
               .addScaledVector(right, 0.56 + swayX)
               .setY(FLOOR_SURFACE_Y + 1.38 + swayY)
             camera.lookAt(rival.root.position.x, FLOOR_SURFACE_Y + 1.25, rival.root.position.z)
-          } else if (camCut === 2) {
-            const dir = hero.root.position.clone().sub(rival.root.position).normalize()
-            const right = new THREE.Vector3(-dir.z, 0, dir.x)
-            camera.fov = 40 - camPunchZoom
-            camera.position
-              .copy(rival.root.position)
-              .addScaledVector(dir, -1.2)
-              .addScaledVector(right, -0.56 + swayX)
-              .setY(FLOOR_SURFACE_Y + 0.88 + swayY)
-            camera.lookAt(hero.root.position.x, FLOOR_SURFACE_Y + 1.25, hero.root.position.z)
           } else {
             const orbit = ringAngle - 1.2
             camera.fov = 42 - camPunchZoom
