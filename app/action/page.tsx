@@ -445,10 +445,12 @@ export default function UndergroundArenaPage() {
     }
 
     // =========================================================
-    // BUILD FIGHTERS FROM SHARED BOXING MODULE
+    // BUILD FIGHTERS & REFEREE FROM SHARED BOXING MODULE
     // =========================================================
     const hero: BoxerRig = buildBoxer(scene, CHARACTERS.agile)
     const rival: BoxerRig = buildBoxer(scene, CHARACTERS.slugger)
+    const referee: BoxerRig = buildBoxer(scene, CHARACTERS.referee)
+    referee.root.position.set(0, FLOOR_SURFACE_Y, -1.75)
 
     // =========================================================
     // SWEAT/CRIMSON SPRAY & PERSISTENT CANVAS SPLATTERS
@@ -535,7 +537,7 @@ export default function UndergroundArenaPage() {
     }
 
     // =========================================================
-    // 90-SECOND BOXING BOUT DRIVEN BY `applyBoxerPose`
+    // 90-SECOND BOXING BOUT + REFEREE OFFICIATING LOOP
     // =========================================================
     let lastFrame = performance.now()
     let lastUiSync = 0
@@ -551,6 +553,7 @@ export default function UndergroundArenaPage() {
     const tempStrikeDir = new THREE.Vector3()
     const heroWorldHip = new THREE.Vector3()
     const rivalWorldHip = new THREE.Vector3()
+    const refWorldHip = new THREE.Vector3()
 
     const animate = (now: number) => {
       if (cancelled) return
@@ -559,10 +562,12 @@ export default function UndergroundArenaPage() {
       const rawDt = Math.min((now - lastFrame) / 1000, 0.05)
       lastFrame = now
 
+      let simStep = 0
       if (hitStopTimer > 0) {
         hitStopTimer -= rawDt
       } else if (playingRef.current) {
-        timeRef.current += rawDt * speedRef.current
+        simStep = rawDt * speedRef.current
+        timeRef.current += simStep
         if (timeRef.current >= TOTAL_DURATION) {
           timeRef.current = 0
           triggeredWavesRef.current.clear()
@@ -637,13 +642,13 @@ export default function UndergroundArenaPage() {
 
       const blendRate = Math.min(1, Math.max(rawDt, 0.016) * 18)
 
-      // 1. Drive Defender with `applyBoxerPose` first so `defender.root` world matrices are updated
+      // 1. Drive Defender with `applyBoxerPose`
       const isDefenderDown = Boolean(beat.isKnockdown && u >= 0.22)
       if (!isDefenderDown) {
         applyBoxerPose(defender, t, beat.defenderMove, blendRate)
       }
 
-      // 2. Compute Defender's exact world target marker, then drive Attacker with `applyBoxerPose`
+      // 2. Drive Attacker with `applyBoxerPose` aimed at Defender's hit marker
       defender.root.updateMatrixWorld(true)
       targetMarker.getWorldPosition(tempTargetPos)
 
@@ -686,7 +691,7 @@ export default function UndergroundArenaPage() {
         }
       }
 
-      // 4. Hard Capsule Collision Solver
+      // 4. Hard Capsule Collision Solver (Fighters)
       hero.root.updateMatrixWorld(true)
       rival.root.updateMatrixWorld(true)
       hero.hips.getWorldPosition(heroWorldHip)
@@ -707,13 +712,97 @@ export default function UndergroundArenaPage() {
         rival.root.position.z += nz * overlap
       }
 
-      // 5. Full-Body Floor Contact Solver
+      // 5. Full-Body Floor Contact Solver (Fighters)
       const heroGrounded = Boolean(isDefenderDown && defender === hero)
       const rivalGrounded = Boolean(isDefenderDown && defender === rival)
       enforceFloorContact(hero, FLOOR_SURFACE_Y, heroGrounded)
       enforceFloorContact(rival, FLOOR_SURFACE_Y, rivalGrounded)
 
-      // 6. Trigger Hit Effects & Audio at Exact Ballistic Peak Frames
+      // 6. Referee Officiating AI & Shared Locomotion
+      const midPoint = hero.root.position.clone().add(rival.root.position).multiplyScalar(0.5)
+      const fightAxis = rival.root.position.clone().sub(hero.root.position).setY(0)
+      if (fightAxis.lengthSq() < 1e-5) fightAxis.set(1, 0, 0)
+      fightAxis.normalize()
+
+      const perpA = new THREE.Vector3(-fightAxis.z, 0, fightAxis.x)
+      const perpB = perpA.clone().negate()
+      const candA = midPoint.clone().addScaledVector(perpA, 1.72)
+      const candB = midPoint.clone().addScaledVector(perpB, 1.72)
+      const openSide = candA.lengthSq() <= candB.lengthSq() ? perpA : perpB
+
+      const focusPt = isDefenderDown ? defender.root.position : midPoint
+      const vantageDist = isDefenderDown ? 1.12 : 1.72
+      const desiredPos = focusPt.clone().addScaledVector(openSide, vantageDist)
+      desiredPos.y = FLOOR_SURFACE_Y
+
+      const maxRefRadius = ARENA_RADIUS - 0.72
+      const desiredLen = Math.hypot(desiredPos.x, desiredPos.z)
+      if (desiredLen > maxRefRadius) {
+        desiredPos.x = (desiredPos.x / desiredLen) * maxRefRadius
+        desiredPos.z = (desiredPos.z / desiredLen) * maxRefRadius
+      }
+
+      const toDesired = desiredPos.clone().sub(referee.root.position).setY(0)
+      const distToVantage = toDesired.length()
+      referee.root.lookAt(focusPt.x, FLOOR_SURFACE_Y, focusPt.z)
+
+      let refMove: AnimState = 'idle_guard'
+      if (distToVantage > 0.85) {
+        refMove = 'sprint_burst'
+      } else if (distToVantage > 0.14) {
+        const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(referee.root.quaternion)
+        const right = new THREE.Vector3(1, 0, 0).applyQuaternion(referee.root.quaternion)
+        const fwdAmt = Math.abs(toDesired.dot(fwd))
+        const sideAmt = toDesired.dot(right)
+        if (Math.abs(sideAmt) > fwdAmt) {
+          refMove = sideAmt < 0 ? 'strafe_left' : 'strafe_right'
+        } else {
+          refMove = 'walk_natural'
+        }
+      }
+
+      if (simStep > 0 && distToVantage > 0.02) {
+        const moveSpeed = refMove === 'sprint_burst' ? 2.35 : 1.15
+        referee.root.position.addScaledVector(
+          toDesired.normalize(),
+          Math.min(distToVantage, moveSpeed * simStep)
+        )
+      }
+
+      applyBoxerPose(referee, t, refMove, blendRate)
+
+      // Officiating hand posture (or knockdown count wave)
+      if (refMove !== 'sprint_burst') {
+        const countWave = isDefenderDown && u > 0.35 ? Math.sin(t * 9.5) * 0.32 : 0
+        referee.leftShoulder.rotation.set(-0.46, 0.18, 0.22)
+        referee.leftElbow.rotation.set(-1.12, 0, 0)
+        referee.rightShoulder.rotation.set(
+          -0.46 - Math.max(0, countWave),
+          -0.18,
+          -0.22 - countWave * 0.4
+        )
+        referee.rightElbow.rotation.set(-1.12 + countWave * 0.5, 0, 0)
+      }
+
+      // Prevent referee from clipping into either fighter
+      referee.root.updateMatrixWorld(true)
+      referee.hips.getWorldPosition(refWorldHip)
+      const fighterHips = [heroWorldHip, rivalWorldHip]
+      for (let i = 0; i < fighterHips.length; i++) {
+        const fHip = fighterHips[i]
+        const rdx = refWorldHip.x - fHip.x
+        const rdz = refWorldHip.z - fHip.z
+        const rDist = Math.hypot(rdx, rdz)
+        if (rDist < 0.78 && rDist > 0.001) {
+          const push = 0.78 - rDist
+          referee.root.position.x += (rdx / rDist) * push
+          referee.root.position.z += (rdz / rDist) * push
+        }
+      }
+
+      enforceFloorContact(referee, FLOOR_SURFACE_Y, false)
+
+      // 7. Trigger Hit Effects & Audio at Exact Ballistic Peak Frames
       for (let idx = 0; idx < beat.hitWaves.length; idx++) {
         const hw = beat.hitWaves[idx]
         const waveKey = `${globalBeatIndex}_${idx}`
@@ -751,9 +840,8 @@ export default function UndergroundArenaPage() {
         camShake = 0.11
       }
 
-      // 7. Multi-Camera Director
+      // 8. Multi-Camera Director
       const activeMode = cameraModeRef.current
-      const midPoint = hero.root.position.clone().add(rival.root.position).multiplyScalar(0.5)
 
       if (activeMode !== prevCamMode) {
         prevCamMode = activeMode
