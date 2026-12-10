@@ -12,7 +12,9 @@ import {
 } from '../../boxing/ik'
 import {
   applyBoxerPose,
+  applyKnockdownFallPose,
   applyTechnicalStandUpPose,
+  BoxerPoseDynamics,
   whiplashCurve,
 } from '../../boxing/animations'
 import { ArenaRecorder } from '../../boxing/arenaRecorder'
@@ -50,11 +52,14 @@ interface BoxingBeat {
   isKnockdown?: boolean
 }
 
+const INTRO_DURATION = 4.4
+const TOUCH_GLOVES_START = 2.2
 const TOTAL_DURATION = 90
 const CANVAS_Y = 0.25
 const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
 const ARENA_RADIUS = 4.5
 const RING_WALK_LIMIT = 3.3
+const STAGGER_DURATION = 1.15
 
 const CAMERA_OPTIONS: { id: CameraMode; label: string; keyHint: string }[] = [
   { id: 'auto', label: 'Auto Cut', keyHint: '1' },
@@ -65,7 +70,7 @@ const CAMERA_OPTIONS: { id: CameraMode; label: string; keyHint: string }[] = [
   { id: 'top', label: 'Overhead', keyHint: '6' },
 ]
 
-// Impact timestamps (seconds) matched directly to `applyBoxerPose` ballistic peak frames
+// Impact timestamps (seconds) aligned to ballistic strike peaks in `applyBoxerPose`
 const BOXING_BEATS: BoxingBeat[] = [
   {
     label: 'EXCHANGE 01 · VIPER STEP-IN RAMROD JAB',
@@ -76,7 +81,39 @@ const BOXING_BEATS: BoxingBeat[] = [
     hitWaves: [{ time: 0.23, limb: 'left', severity: 'light' }],
   },
   {
-    label: 'EXCHANGE 02 · VIPER HEAVY 1–2 JAB → CROSS',
+    label: 'EXCHANGE 02 · VIPER PIVOT CHECK HOOK',
+    duration: 1.15,
+    attackerSide: 'hero',
+    attackerMove: 'check_hook',
+    targetPart: 'chin',
+    hitWaves: [{ time: 0.34, limb: 'left', severity: 'heavy' }],
+  },
+  {
+    label: 'EXCHANGE 03 · SLUGGER OVERHAND RIGHT BOMB',
+    duration: 1.35,
+    attackerSide: 'rival',
+    attackerMove: 'overhand_right',
+    targetPart: 'chin',
+    hitWaves: [{ time: 0.42, limb: 'right', severity: 'crushing' }],
+  },
+  {
+    label: 'EXCHANGE 04 · VIPER LIVER / BODY HOOK',
+    duration: 1.28,
+    attackerSide: 'hero',
+    attackerMove: 'body_hook',
+    targetPart: 'body',
+    hitWaves: [{ time: 0.38, limb: 'left', severity: 'crushing' }],
+  },
+  {
+    label: 'EXCHANGE 05 · SLUGGER RISING UPPERCUT',
+    duration: 1.2,
+    attackerSide: 'rival',
+    attackerMove: 'uppercut',
+    targetPart: 'chin',
+    hitWaves: [{ time: 0.36, limb: 'right', severity: 'heavy' }],
+  },
+  {
+    label: 'EXCHANGE 06 · VIPER HEAVY 1–2 JAB → CROSS',
     duration: 1.48,
     attackerSide: 'hero',
     attackerMove: 'jab_cross',
@@ -87,34 +124,7 @@ const BOXING_BEATS: BoxingBeat[] = [
     ],
   },
   {
-    label: 'EXCHANGE 03 · SLUGGER COUNTER JAB → CROSS',
-    duration: 1.48,
-    attackerSide: 'rival',
-    attackerMove: 'jab_cross',
-    targetPart: 'chin',
-    hitWaves: [
-      { time: 0.16, limb: 'left', severity: 'light' },
-      { time: 0.63, limb: 'right', severity: 'heavy' },
-    ],
-  },
-  {
-    label: 'EXCHANGE 04 · VIPER OUTSIDE SLIP → LIVER HOOK',
-    duration: 1.4,
-    attackerSide: 'hero',
-    attackerMove: 'slip_hook',
-    targetPart: 'body',
-    hitWaves: [{ time: 0.49, limb: 'left', severity: 'crushing' }],
-  },
-  {
-    label: 'EXCHANGE 05 · SLUGGER STEP-IN POWER JAB',
-    duration: 1.05,
-    attackerSide: 'rival',
-    attackerMove: 'power_jab',
-    targetPart: 'chin',
-    hitWaves: [{ time: 0.23, limb: 'left', severity: 'heavy' }],
-  },
-  {
-    label: 'EXCHANGE 06 · SLUGGER OUTSIDE SLIP → BODY HOOK',
+    label: 'EXCHANGE 07 · SLUGGER OUTSIDE SLIP → HOOK',
     duration: 1.4,
     attackerSide: 'rival',
     attackerMove: 'slip_hook',
@@ -122,15 +132,12 @@ const BOXING_BEATS: BoxingBeat[] = [
     hitWaves: [{ time: 0.49, limb: 'left', severity: 'crushing' }],
   },
   {
-    label: 'EXCHANGE 07 · KNOCKDOWN 1–2 CROSS! RECOVERY',
+    label: 'EXCHANGE 08 · KNOCKDOWN OVERHAND! RECOVERY',
     duration: 3.1,
     attackerSide: 'hero',
-    attackerMove: 'jab_cross',
+    attackerMove: 'overhand_right',
     targetPart: 'chin',
-    hitWaves: [
-      { time: 0.16, limb: 'left', severity: 'light' },
-      { time: 0.63, limb: 'right', severity: 'crushing' },
-    ],
+    hitWaves: [{ time: 0.45, limb: 'right', severity: 'crushing' }],
     isKnockdown: true,
   },
 ]
@@ -163,7 +170,6 @@ function collectRigMaterials(rig: BoxerRig): {
     })
   }
 
-  // Head / neck subtree (anchored at `neck`, plus `headTop` / `chinTarget` / `templeTarget` if separate)
   scanSubtree(rig.neck, headMats)
   scanSubtree(rig.headTop, headMats)
   if (rig.chinTarget?.parent && rig.chinTarget.parent !== rig.neck) {
@@ -173,7 +179,6 @@ function collectRigMaterials(rig: BoxerRig): {
     scanSubtree(rig.templeTarget.parent, headMats)
   }
 
-  // Torso subtree (`chest`, `lowerSpine`, `hips`, plus `bodyTarget` parent if outside those)
   scanSubtree(rig.chest, bodyMats)
   scanSubtree(rig.lowerSpine, bodyMats)
   scanSubtree(rig.hips, bodyMats)
@@ -190,12 +195,10 @@ function collectRigMaterials(rig: BoxerRig): {
 }
 
 function applyCumulativeBruising(
-  rig: BoxerRig,
   mats: { headMats: THREE.MeshStandardMaterial[]; bodyMats: THREE.MeshStandardMaterial[] },
   baseHeadColors: THREE.Color[],
   baseBodyColors: THREE.Color[],
-  state: FighterDamageState,
-  t: number
+  state: FighterDamageState
 ): void {
   const bruiseHeadTarget = new THREE.Color(0x5c1818)
   const bruiseBodyTarget = new THREE.Color(0x4a1622)
@@ -211,30 +214,6 @@ function applyCumulativeBruising(
     if (!base) return
     mat.color.copy(base).lerp(bruiseBodyTarget, Math.min(0.55, state.bodyDamage * 0.6))
   })
-
-  // Progressive fatigue guard droop over the 90s bout + stagger sway
-  const fatigueRatio = Math.min(1, t / TOTAL_DURATION)
-  const totalToll = Math.min(1, fatigueRatio * 0.55 + (state.headDamage + state.bodyDamage) * 0.35)
-  const guardDrop = totalToll * 0.24
-
-  rig.leftShoulder.rotation.x += guardDrop
-  rig.rightShoulder.rotation.x += guardDrop * 1.1
-
-  if (state.staggerTimer > 0) {
-    const wobblePhase = (1.15 - state.staggerTimer) * 16
-    const env = Math.min(1, state.staggerTimer / 1.15)
-    const sway = Math.sin(wobblePhase) * 0.16 * env * state.staggerSide
-    const kneeBuckle = Math.abs(Math.sin(wobblePhase * 0.7)) * 0.14 * env
-
-    rig.hips.position.y -= kneeBuckle
-    rig.hips.rotation.z += sway
-    rig.chest.rotation.x += 0.14 * env
-    rig.chest.rotation.z -= sway * 0.8
-    rig.neck.rotation.x += 0.22 * env
-    rig.neck.rotation.y += sway * 1.3
-    rig.leftElbow.rotation.x += 0.28 * env
-    rig.rightElbow.rotation.x += 0.28 * env
-  }
 }
 
 export default function UndergroundArenaPage() {
@@ -242,7 +221,7 @@ export default function UndergroundArenaPage() {
   const [playing, setPlaying] = useState(true)
   const [currentTime, setCurrentTime] = useState(0)
   const [hudHidden, setHudHidden] = useState(false)
-  const [comboLabel, setComboLabel] = useState(BOXING_BEATS[0].label)
+  const [comboLabel, setComboLabel] = useState('PRE-BOUT · DOUBLE BICEP FLEX')
   const [audioEnabled, setAudioEnabled] = useState(true)
   const [audioUnlocked, setAudioUnlocked] = useState(false)
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1)
@@ -849,8 +828,10 @@ export default function UndergroundArenaPage() {
         }
         simDt = rawDt * effectiveSpeed
         timeRef.current += simDt
-        phaseTime += simDt
-        refStateTimer += simDt
+        if (timeRef.current >= INTRO_DURATION) {
+          phaseTime += simDt
+          refStateTimer += simDt
+        }
         if (timeRef.current >= TOTAL_DURATION) {
           timeRef.current = 0
           resetBout()
@@ -858,6 +839,7 @@ export default function UndergroundArenaPage() {
       }
 
       const t = timeRef.current
+      const isIntro = t < INTRO_DURATION
 
       // Update sweat/crimson droplets
       for (let i = droplets.length - 1; i >= 0; i--) {
@@ -916,6 +898,7 @@ export default function UndergroundArenaPage() {
         beat.targetPart === 'body' ? defender.bodyTarget : defender.chinTarget
 
       const blendRate = Math.min(1, Math.max(simDt, 0.016) * 16)
+      const fatigue = Math.min(1, Math.max(0, t - INTRO_DURATION) / Math.max(1, TOTAL_DURATION - INTRO_DURATION))
 
       const sepDx = rivalPin.worldPos.x - heroPin.worldPos.x
       const sepDz = rivalPin.worldPos.z - heroPin.worldPos.z
@@ -928,7 +911,38 @@ export default function UndergroundArenaPage() {
 
       let isDefenderDown = false
 
-      if (fightPhase === 'footwork') {
+      if (isIntro) {
+        const isGloveTouch = t >= TOUCH_GLOVES_START
+        const introMove: AnimState = isGloveTouch ? 'touch_gloves' : 'flex_biceps'
+        const touchProgress = isGloveTouch
+          ? Math.sin(Math.min(1, (t - TOUCH_GLOVES_START) / (INTRO_DURATION - TOUCH_GLOVES_START)) * Math.PI)
+          : 0
+
+        heroPin.worldPos.x = -0.49 + touchProgress * 0.14
+        rivalPin.worldPos.x = 0.49 - touchProgress * 0.14
+
+        const heroFoot = applyBoxerPose(hero, t, introMove, blendRate)
+        pinStanceFootAndGround(
+          hero,
+          heroFoot,
+          heroPin,
+          FLOOR_SURFACE_Y,
+          RING_WALK_LIMIT,
+          heroToRivalYaw,
+          0.14
+        )
+
+        const rivalFoot = applyBoxerPose(rival, t, introMove, blendRate)
+        pinStanceFootAndGround(
+          rival,
+          rivalFoot,
+          rivalPin,
+          FLOOR_SURFACE_Y,
+          RING_WALK_LIMIT,
+          rivalToHeroYaw,
+          0.14
+        )
+      } else if (fightPhase === 'footwork') {
         let atkMove: AnimState = 'idle_guard'
         let defMove: AnimState = 'idle_guard'
 
@@ -941,7 +955,12 @@ export default function UndergroundArenaPage() {
           atkMove = globalBeatCount % 2 === 0 ? 'strafe_left' : 'strafe_right'
         }
 
-        const defFoot = applyBoxerPose(defender, t, defMove, blendRate)
+        const defDynamics: BoxerPoseDynamics = {
+          staggerProgress: defenderDamage.staggerTimer / STAGGER_DURATION,
+          staggerSide: defenderDamage.staggerSide,
+          fatigue,
+        }
+        const defFoot = applyBoxerPose(defender, t, defMove, blendRate, undefined, undefined, defDynamics)
         pinStanceFootAndGround(
           defender,
           defFoot,
@@ -952,7 +971,13 @@ export default function UndergroundArenaPage() {
           0.12
         )
 
-        const atkFoot = applyBoxerPose(attacker, t, atkMove, blendRate)
+        const atkDamage = beat.attackerSide === 'hero' ? heroDamage : rivalDamage
+        const atkDynamics: BoxerPoseDynamics = {
+          staggerProgress: atkDamage.staggerTimer / STAGGER_DURATION,
+          staggerSide: atkDamage.staggerSide,
+          fatigue,
+        }
+        const atkFoot = applyBoxerPose(attacker, t, atkMove, blendRate, undefined, undefined, atkDynamics)
         pinStanceFootAndGround(
           attacker,
           atkFoot,
@@ -972,7 +997,20 @@ export default function UndergroundArenaPage() {
         isDefenderDown = Boolean(beat.isKnockdown && phaseTime >= 0.63)
 
         if (!isDefenderDown) {
-          const defFoot = applyBoxerPose(defender, t, 'idle_guard', blendRate)
+          const defDynamics: BoxerPoseDynamics = {
+            staggerProgress: defenderDamage.staggerTimer / STAGGER_DURATION,
+            staggerSide: defenderDamage.staggerSide,
+            fatigue,
+          }
+          const defFoot = applyBoxerPose(
+            defender,
+            t,
+            'idle_guard',
+            blendRate,
+            undefined,
+            undefined,
+            defDynamics
+          )
           pinStanceFootAndGround(
             defender,
             defFoot,
@@ -989,8 +1027,17 @@ export default function UndergroundArenaPage() {
             defenderPin.worldPos.z
           )
           defender.root.rotation.set(0, defenderYaw, 0)
-          const kdProgress = Math.min(1, (phaseTime - 0.63) / (beat.duration - 0.63))
-          applyTechnicalStandUpPose(defender, kdProgress)
+          const downElapsed = phaseTime - 0.63
+          const fallDuration = 0.55
+          if (downElapsed < fallDuration) {
+            applyKnockdownFallPose(defender, downElapsed / fallDuration)
+          } else {
+            const standProgress = Math.min(
+              1,
+              (downElapsed - fallDuration) / Math.max(0.01, beat.duration - 0.63 - fallDuration)
+            )
+            applyTechnicalStandUpPose(defender, standProgress)
+          }
           enforceFloorContact(defender, FLOOR_SURFACE_Y, true)
           defenderPin.hasLockedFoot = false
         }
@@ -1002,8 +1049,22 @@ export default function UndergroundArenaPage() {
         const atkMove: AnimState = attackerFinishedKO ? 'idle_guard' : beat.attackerMove
         const atkTime = attackerFinishedKO ? t : phaseTime
         const atkTarget = attackerFinishedKO ? undefined : tempTargetPos
+        const atkDamage = beat.attackerSide === 'hero' ? heroDamage : rivalDamage
+        const atkDynamics: BoxerPoseDynamics = {
+          staggerProgress: atkDamage.staggerTimer / STAGGER_DURATION,
+          staggerSide: atkDamage.staggerSide,
+          fatigue,
+        }
 
-        const atkFoot = applyBoxerPose(attacker, atkTime, atkMove, blendRate, undefined, atkTarget)
+        const atkFoot = applyBoxerPose(
+          attacker,
+          atkTime,
+          atkMove,
+          blendRate,
+          undefined,
+          atkTarget,
+          atkDynamics
+        )
         pinStanceFootAndGround(
           attacker,
           atkFoot,
@@ -1067,7 +1128,7 @@ export default function UndergroundArenaPage() {
 
             if (hw.severity === 'crushing') {
               if (!beat.isKnockdown && beat.targetPart === 'chin') {
-                defenderDamage.staggerTimer = 1.15
+                defenderDamage.staggerTimer = STAGGER_DURATION
                 defenderDamage.staggerSide = defenderDamage.staggerSide === 1 ? -1 : 1
               }
               if (beat.targetPart === 'chin') {
@@ -1117,16 +1178,8 @@ export default function UndergroundArenaPage() {
         }
       }
 
-      // Apply cumulative bruising, fatigue guard drop & stagger wobble
-      applyCumulativeBruising(hero, heroMats, heroBaseHeadColors, heroBaseBodyColors, heroDamage, t)
-      applyCumulativeBruising(
-        rival,
-        rivalMats,
-        rivalBaseHeadColors,
-        rivalBaseBodyColors,
-        rivalDamage,
-        t
-      )
+      applyCumulativeBruising(heroMats, heroBaseHeadColors, heroBaseBodyColors, heroDamage)
+      applyCumulativeBruising(rivalMats, rivalBaseHeadColors, rivalBaseBodyColors, rivalDamage)
 
       // Soft anti-clipping separation
       hero.root.updateMatrixWorld(true)
@@ -1137,7 +1190,7 @@ export default function UndergroundArenaPage() {
       const hdx = rivalWorldHip.x - heroWorldHip.x
       const hdz = rivalWorldHip.z - heroWorldHip.z
       const hipDist = Math.hypot(hdx, hdz)
-      const minHipDist = isDefenderDown ? 0.85 : 0.68
+      const minHipDist = isIntro ? 0.78 : isDefenderDown ? 0.85 : 0.68
       if (hipDist < minHipDist && hipDist > 0.001) {
         const push = (minHipDist - hipDist) * 0.5
         const nx = hdx / hipDist
@@ -1245,8 +1298,8 @@ export default function UndergroundArenaPage() {
         beatIndex: globalBeatCount,
         phaseTime,
         duration: beat.duration,
-        isExchange: fightPhase === 'exchange',
-        isKnockdown: Boolean(beat.isKnockdown && fightPhase === 'exchange'),
+        isExchange: !isIntro && fightPhase === 'exchange',
+        isKnockdown: Boolean(!isIntro && beat.isKnockdown && fightPhase === 'exchange'),
         attackerSide: beat.attackerSide,
         targetPart: beat.targetPart,
         hitWaves: beat.hitWaves,
@@ -1372,11 +1425,19 @@ export default function UndergroundArenaPage() {
         lastUiSync = now
         setCurrentTime(t)
         const statusPrefix = defenderDamage.staggerTimer > 0 ? 'ROCKED · ' : ''
-        setComboLabel(
-          fightPhase === 'footwork'
-            ? `${statusPrefix}FOOTWORK · ESTABLISHING RANGE`
-            : `${statusPrefix}${beat.label}`
-        )
+        if (isIntro) {
+          setComboLabel(
+            t >= TOUCH_GLOVES_START
+              ? 'PRE-BOUT · GLOVE TOUCH'
+              : 'PRE-BOUT · DOUBLE BICEP FLEX'
+          )
+        } else {
+          setComboLabel(
+            fightPhase === 'footwork'
+              ? `${statusPrefix}FOOTWORK · ESTABLISHING RANGE`
+              : `${statusPrefix}${beat.label}`
+          )
+        }
       }
 
       renderer.render(scene, camera)

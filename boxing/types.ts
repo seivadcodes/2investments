@@ -9,6 +9,20 @@ export type AnimState =
   | 'strafe_right'
   | 'sprint_burst'
   | 'slip_hook'
+  | 'check_hook'
+  | 'overhand_right'
+  | 'body_hook'
+  | 'uppercut'
+  | 'feint_step'
+  | 'high_guard_block'
+  | 'roll_under'
+  | 'pull_back'
+  | 'parry_deflect'
+  | 'clinch_tie'
+  | 'taunt_wave'
+  | 'touch_gloves'
+  | 'flex_biceps'
+  | 'victory_pose'
 
 export interface BoxerArchetype {
   id: string

@@ -10,6 +10,15 @@ export interface ManualJointParams {
   squatDepth: number
 }
 
+export interface BoxerPoseDynamics {
+  /** 0..1 where 1 = just rocked, 0 = recovered */
+  staggerProgress?: number
+  /** Direction of stagger wobble */
+  staggerSide?: 1 | -1
+  /** 0..1 cumulative fatigue lowering guard and adding slight heavy breathing */
+  fatigue?: number
+}
+
 export function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
   return t * t * (3 - 2 * t)
@@ -49,9 +58,7 @@ const smoothLerp = (cur: number, target: number, alpha: number) =>
   THREE.MathUtils.lerp(cur, target, alpha)
 
 /**
- * Proportion-Aware Boxing Animation & Locomotion Controller.
- * All states smoothly blend hips, spine, and legs (no early-return foot teleports)
- * before solving analytical pole-vector arm IK for punches.
+ * Proportion-Aware Combat, Defense, Showmanship & Locomotion Controller.
  */
 export function applyBoxerPose(
   b: BoxerRig,
@@ -59,7 +66,8 @@ export function applyBoxerPose(
   mode: AnimState,
   blendRate: number,
   manual?: { enabled: boolean; joints: ManualJointParams },
-  worldStrikeTarget?: THREE.Vector3
+  worldStrikeTarget?: THREE.Vector3,
+  dynamics?: BoxerPoseDynamics
 ): 'left' | 'right' | 'none' {
   const arch = b.archetype
   const standHipY = arch.thighLen + arch.shinLen + 0.035
@@ -67,22 +75,28 @@ export function applyBoxerPose(
   const reachScale = armReach / 0.53
   const shoulderHeight = standHipY + 0.56
 
-  const breath = Math.sin(t * 3.1) * 0.008
-  const pendulum = Math.sin(t * 5.6)
+  const fatigue = Math.max(0, Math.min(1, dynamics?.fatigue ?? 0))
+  const staggerP = Math.max(0, Math.min(1, dynamics?.staggerProgress ?? 0))
+  const staggerDir = dynamics?.staggerSide ?? 1
+
+  const breathRate = 3.1 + fatigue * 2.4
+  const breathAmp = 0.008 + fatigue * 0.01
+  const breath = Math.sin(t * breathRate) * breathAmp
+  const pendulum = Math.sin(t * (5.6 - fatigue * 1.4))
 
   // 1. BASE ORTHODOX BOXING STANCE
   let hipX = 0
-  let hipY = standHipY + Math.abs(pendulum) * 0.012
+  let hipY = standHipY + Math.abs(pendulum) * (0.012 * (1 - fatigue * 0.45))
   let hipZ = 0
-  let hipRotX = 0.02
+  let hipRotX = 0.02 + fatigue * 0.04
   let hipRotY = 0.34
   let hipRotZ = 0
 
-  let lSpineRotX = 0.03 + breath
+  let lSpineRotX = 0.03 + breath + fatigue * 0.05
   let lSpineRotY = -0.04
   let lSpineRotZ = 0
 
-  let chestRotX = 0.05 + breath
+  let chestRotX = 0.05 + breath + fatigue * 0.07
   let chestRotY = -0.08
   let chestRotZ = 0
 
@@ -91,29 +105,29 @@ export function applyBoxerPose(
   let neckRotZ = 0
 
   let lClavY = 0.06, lClavZ = -0.04
-  let lShX = -1.18 + pendulum * 0.025, lShY = 0.24, lShZ = 0.18
-  let lElbX = -2.02
+  let lShX = -1.18 + pendulum * 0.025 + fatigue * 0.16, lShY = 0.24, lShZ = 0.18
+  let lElbX = -2.02 + fatigue * 0.12
   let lWriX = 0.12, lWriY = -0.28, lWriZ = 0
 
   let rClavY = -0.06, rClavZ = 0.04
-  let rShX = -1.16 - pendulum * 0.02, rShY = -0.22, rShZ = -0.18
-  let rElbX = -2.22
+  let rShX = -1.16 - pendulum * 0.02 + fatigue * 0.18, rShY = -0.22, rShZ = -0.18
+  let rElbX = -2.22 + fatigue * 0.12
   let rWriX = 0.12, rWriY = 0.28, rWriZ = 0
 
   // 2. BASE STANCE LEGS (positive heelLift = heel UP, toe DOWN)
   let lHipX = -0.28, lHipY = -0.08, lHipZ = -0.06
-  let lKneeX = 0.38
+  let lKneeX = 0.38 + fatigue * 0.08
   let lHeelLift = 0.0
   let lAnkY = 0.0, lAnkZ = 0.03
 
   let rHipX = 0.26, rHipY = 0.24, rHipZ = 0.07
-  let rKneeX = 0.42
+  let rKneeX = 0.42 + fatigue * 0.08
   let rHeelLift = 0.08
   let rAnkY = 0.0, rAnkZ = -0.04
 
   let activeStanceFoot: 'left' | 'right' | 'none' = 'left'
 
-  // Deferred IK descriptors (applied cleanly after smooth lower-body/torso blend)
+  // Deferred IK descriptors
   let leftIkBlend = 0
   let leftIkTargetLocal: THREE.Vector3 | null = null
   let leftIkPoleLocal: THREE.Vector3 | null = null
@@ -409,13 +423,337 @@ export function applyBoxerPose(
       0.1 + Math.cos(arcAngle) * arcRadius
     )
     leftIkPoleLocal = new THREE.Vector3(-0.68 * reachScale, shoulderHeight - 0.1, 0.26)
+  } else if (mode === 'check_hook') {
+    // Lateral pivot check-hook catching an incoming rush to the side of the head
+    activeStanceFoot = 'left'
+    const u = (t % 1.15) / 1.15
+    const pivot = coilCurve(u, 0.0, 0.25)
+    const whip = kineticPhase(u, 0.18, 1.25)
+
+    hipX = -0.11 * pivot - 0.06 * whip
+    hipY = standHipY - 0.05 * pivot - 0.04 * whip
+    hipRotY = 0.34 + pivot * 0.34 - whip * 0.68
+    lSpineRotY = -0.04 + pivot * 0.1 - whip * 0.2
+    chestRotY = -0.08 + pivot * 0.12 - whip * 0.28
+    chestRotZ = -whip * 0.14
+    neckRotY = -(hipRotY + lSpineRotY + chestRotY) * 0.75
+
+    lKneeX = 0.38 + pivot * 0.24 + whip * 0.12
+    lHeelLift = whip * 0.18
+    rHipX = 0.26 - pivot * 0.18
+    rKneeX = 0.42 + pivot * 0.22
+
+    rShX = -1.28
+    rShY = -0.26
+    rShZ = -0.22
+    rElbX = -2.32
+
+    const sweep = THREE.MathUtils.lerp(-1.15, 0.38, whip)
+    const rad = 0.54 * reachScale
+    leftIkBlend = whip
+    leftIkUseWorldTarget = true
+    leftIkForearmExtra = 0.05
+    leftIkTargetLocal = new THREE.Vector3(
+      Math.sin(sweep) * rad,
+      shoulderHeight - 0.04,
+      0.12 + Math.cos(sweep) * rad
+    )
+    leftIkPoleLocal = new THREE.Vector3(-0.64 * reachScale, shoulderHeight - 0.05, 0.24)
+  } else if (mode === 'overhand_right') {
+    // Heavy rear overhand dipping level and arcing over high guard
+    activeStanceFoot = 'left'
+    const u = (t % 1.35) / 1.35
+    const dip = coilCurve(u, 0.0, 0.28)
+    const over = kineticPhase(u, 0.22, 1.25)
+
+    hipZ = dip * 0.06 + over * 0.22
+    hipY = standHipY - dip * 0.09 - over * 0.06
+    hipRotX = 0.02 + dip * 0.08 + over * 0.09
+    hipRotY = 0.34 + dip * 0.26 - over * 0.65
+    chestRotX = 0.05 + dip * 0.12 + over * 0.18
+    chestRotY = -0.08 + dip * 0.18 - over * 0.32
+    chestRotZ = -over * 0.18
+    neckRotX = -0.14 - over * 0.12
+    neckRotY = -(hipRotY + chestRotY) * 0.6
+
+    lKneeX = 0.38 + dip * 0.35 + over * 0.2
+    rHipX = 0.26 + over * 0.25
+    rHipY = 0.24 + over * 0.42
+    rHeelLift = 0.08 + over * 0.45
+
+    lShX = -1.24
+    lShY = 0.28
+    lShZ = 0.2
+    lElbX = -2.24
+
+    const arcP = Math.sin(Math.min(1, over) * Math.PI * 0.5)
+    const rad = 0.56 * reachScale
+    rightIkBlend = over
+    rightIkUseWorldTarget = true
+    rightIkForearmExtra = 0.06
+    rightIkTargetLocal = new THREE.Vector3(
+      THREE.MathUtils.lerp(0.36, -0.04, arcP),
+      THREE.MathUtils.lerp(shoulderHeight + 0.16, shoulderHeight - 0.05, arcP),
+      0.1 + arcP * (0.72 * reachScale)
+    )
+    rightIkPoleLocal = new THREE.Vector3(0.45 * reachScale, shoulderHeight + 0.28, 0.25)
+  } else if (mode === 'body_hook') {
+    // Low shovel/liver hook dropping hip and attacking torso/bodyTarget
+    activeStanceFoot = 'left'
+    const u = (t % 1.28) / 1.28
+    const drop = coilCurve(u, 0.0, 0.24)
+    const rip = kineticPhase(u, 0.2, 1.26)
+
+    hipX = -0.08 * drop + 0.07 * rip
+    hipY = standHipY - 0.16 * drop - 0.04 * rip
+    hipRotX = 0.02 + drop * 0.08 + rip * 0.06
+    hipRotY = 0.34 + drop * 0.18 - rip * 0.56
+    chestRotX = 0.05 + drop * 0.14 + rip * 0.12
+    chestRotY = -0.08 - rip * 0.26
+    chestRotZ = -drop * 0.14 + rip * 0.14
+    neckRotX = -0.14 - rip * 0.08
+
+    lKneeX = 0.38 + drop * 0.48 + rip * 0.15
+    rKneeX = 0.42 + drop * 0.38
+
+    rShX = -1.25
+    rShY = -0.26
+    rShZ = -0.22
+    rElbX = -2.26
+
+    const sweep = THREE.MathUtils.lerp(-0.95, 0.25, rip)
+    const rad = 0.5 * reachScale
+    leftIkBlend = rip
+    leftIkUseWorldTarget = true
+    leftIkForearmExtra = 0.05
+    leftIkTargetLocal = new THREE.Vector3(
+      Math.sin(sweep) * rad,
+      THREE.MathUtils.lerp(standHipY + 0.18, standHipY + 0.32, rip),
+      0.1 + Math.cos(sweep) * rad
+    )
+    leftIkPoleLocal = new THREE.Vector3(-0.62 * reachScale, standHipY + 0.1, 0.22)
+  } else if (mode === 'uppercut') {
+    // Rising uppercut from a dipped stance snapping upward under the chin
+    activeStanceFoot = 'left'
+    const u = (t % 1.2) / 1.2
+    const dip = coilCurve(u, 0.0, 0.24)
+    const rise = kineticPhase(u, 0.2, 1.28)
+
+    hipZ = dip * 0.05 + rise * 0.16
+    hipY = standHipY - dip * 0.17 + rise * 0.05
+    hipRotX = 0.02 + dip * 0.08 - rise * 0.06
+    hipRotY = 0.34 - rise * 0.54
+    chestRotX = 0.05 + dip * 0.16 - rise * 0.14
+    chestRotY = -0.08 - rise * 0.24
+    neckRotX = -0.14 - rise * 0.14
+
+    lKneeX = 0.38 + dip * 0.52 - rise * 0.12
+    rKneeX = 0.42 + dip * 0.42
+    rHeelLift = 0.08 + rise * 0.38
+
+    lShX = -1.24
+    lShY = 0.28
+    lShZ = 0.2
+    lElbX = -2.24
+
+    const rad = 0.48 * reachScale
+    rightIkBlend = rise
+    rightIkUseWorldTarget = true
+    rightIkForearmExtra = 0.05
+    rightIkTargetLocal = new THREE.Vector3(
+      THREE.MathUtils.lerp(0.28, -0.02, rise),
+      THREE.MathUtils.lerp(standHipY + 0.22, shoulderHeight + 0.02, rise),
+      THREE.MathUtils.lerp(0.22, 0.58 * reachScale, rise)
+    )
+    rightIkPoleLocal = new THREE.Vector3(0.32 * reachScale, standHipY + 0.05, 0.18)
+  } else if (mode === 'feint_step') {
+    // Quick shoulder/level fake to bait a reaction without full extension
+    activeStanceFoot = 'left'
+    const u = (t % 0.85) / 0.85
+    const fake = coilCurve(u, 0.05, 0.55)
+    hipZ = fake * 0.1
+    hipY = standHipY - fake * 0.05
+    hipRotY = 0.34 - fake * 0.22
+    chestRotX = 0.05 + fake * 0.12
+    chestRotY = -0.08 - fake * 0.18
+    lKneeX = 0.38 + fake * 0.24
+    rKneeX = 0.42 + fake * 0.2
+    lShX = -1.18 - fake * 0.28
+    lElbX = -2.02 + fake * 0.45
+  } else if (mode === 'high_guard_block') {
+    // Tight high shell absorbing impacts with forearm/glove brace & recoil
+    activeStanceFoot = 'left'
+    const pulse = Math.sin(t * 7.5) * 0.04
+    hipY = standHipY - 0.045 + pulse
+    hipRotX = 0.06
+    chestRotX = 0.16
+    neckRotX = -0.04
+    lKneeX = 0.5
+    rKneeX = 0.54
+    lShX = -1.48 + pulse
+    lShY = 0.36
+    lShZ = 0.32
+    lElbX = -2.42
+    rShX = -1.46 - pulse
+    rShY = -0.36
+    rShZ = -0.32
+    rElbX = -2.44
+  } else if (mode === 'roll_under') {
+    // Smooth U-shaped duck/weave beneath a wide hook
+    activeStanceFoot = 'left'
+    const u = (t % 1.1) / 1.1
+    const uCurve = Math.sin(u * Math.PI)
+    const sweepX = Math.cos(u * Math.PI) * 0.14
+    hipX = sweepX
+    hipY = standHipY - uCurve * 0.22
+    hipRotX = 0.02 + uCurve * 0.08
+    chestRotX = 0.05 + uCurve * 0.24
+    chestRotZ = -sweepX * 1.4
+    neckRotX = -0.14 - uCurve * 0.14
+    neckRotZ = sweepX * 1.2
+    lKneeX = 0.38 + uCurve * 0.62
+    rKneeX = 0.42 + uCurve * 0.54
+    lShX = -1.32
+    lElbX = -2.18
+    rShX = -1.3
+    rElbX = -2.2
+  } else if (mode === 'pull_back') {
+    // Leaning back/away from straight shots while keeping balance
+    activeStanceFoot = 'right'
+    const u = (t % 0.95) / 0.95
+    const pull = coilCurve(u, 0.05, 0.7)
+    hipZ = -pull * 0.14
+    hipY = standHipY - pull * 0.04
+    hipRotX = 0.02 - pull * 0.06
+    chestRotX = 0.05 - pull * 0.22
+    neckRotX = -0.14 + pull * 0.18
+    lKneeX = 0.38 + pull * 0.22
+    rKneeX = 0.42 + pull * 0.32
+    rHeelLift = 0.08 + pull * 0.22
+    lShX = -1.24 - pull * 0.14
+    rShX = -1.22 - pull * 0.14
+  } else if (mode === 'parry_deflect') {
+    // Lead hand parry/deflection snapping across to redirect incoming strike
+    activeStanceFoot = 'left'
+    const u = (t % 0.85) / 0.85
+    const parry = coilCurve(u, 0.08, 0.55)
+    hipRotY = 0.34 + parry * 0.2
+    chestRotY = -0.08 + parry * 0.22
+    lShX = -1.05 - parry * 0.25
+    lShY = 0.24 + parry * 0.45
+    lShZ = 0.18 + parry * 0.28
+    lElbX = -1.55 + parry * 0.45
+    lWriZ = parry * 0.35
+  } else if (mode === 'clinch_tie') {
+    // Close-range collar/shoulder tie-up with tight stance
+    activeStanceFoot = 'left'
+    const grapple = Math.sin(t * 4.2) * 0.04
+    hipZ = 0.12 + grapple
+    hipY = standHipY - 0.05
+    hipRotX = 0.08
+    chestRotX = 0.18
+    neckRotX = -0.08
+    lKneeX = 0.48
+    rKneeX = 0.5
+    lShX = -1.52 + grapple
+    lShY = 0.18
+    lShZ = 0.35
+    lElbX = -1.35
+    rShX = -1.56 - grapple
+    rShY = -0.18
+    rShZ = -0.35
+    rElbX = -1.35
+  } else if (mode === 'taunt_wave') {
+    // Confident chest-out wave-on beckoning opponent in
+    activeStanceFoot = 'left'
+    const wave = Math.sin(t * 8.5)
+    hipRotY = 0.24
+    chestRotX = -0.04
+    chestRotY = -0.05
+    neckRotX = -0.08
+    lShX = -1.12
+    lShY = 0.2
+    lShZ = 0.22
+    lElbX = -1.85
+    rShX = -1.25 + wave * 0.22
+    rShY = -0.35
+    rShZ = -0.55 - Math.max(0, wave) * 0.25
+    rElbX = -1.15 - wave * 0.35
+  } else if (mode === 'touch_gloves') {
+    // Fighter leans slightly forward extending lead glove for pre-bout touch
+    activeStanceFoot = 'left'
+    const reach = 0.5 + 0.5 * Math.sin(Math.min(1, (t % 1.4) / 0.7) * Math.PI)
+    hipZ = reach * 0.12
+    hipY = standHipY - reach * 0.03
+    hipRotX = 0.05 * reach
+    hipRotY = 0.25
+    chestRotX = 0.1 * reach
+    neckRotX = -0.1
+    lKneeX = 0.38 + reach * 0.16
+    rKneeX = 0.42 + reach * 0.12
+    lShX = -1.35 - reach * 0.25
+    lShY = 0.12
+    lShZ = 0.1
+    lElbX = -0.65 - reach * 0.35
+    rShX = -1.15
+    rElbX = -2.05
+  } else if (mode === 'flex_biceps') {
+    // Front double-bicep / chest-out showmanship flex before/after bout
+    activeStanceFoot = 'left'
+    const pulse = Math.sin(t * 3.4) * 0.04
+    hipRotY = 0.04 + pulse
+    chestRotX = -0.08 + pulse
+    chestRotY = 0
+    neckRotX = -0.12
+    neckRotY = 0
+    lKneeX = 0.32
+    rKneeX = 0.34
+    lShX = -1.38 + pulse
+    lShY = 0.15
+    lShZ = 1.15 + pulse
+    lElbX = -2.15 - pulse * 0.5
+    rShX = -1.38 + pulse
+    rShY = -0.15
+    rShZ = -1.15 - pulse
+    rElbX = -2.15 - pulse * 0.5
+  } else if (mode === 'victory_pose') {
+    // Raised arms / chest-up celebration after winning
+    activeStanceFoot = 'left'
+    const pump = Math.sin(t * 4.5) * 0.08
+    hipRotY = 0.08
+    chestRotX = -0.14 + pump * 0.4
+    neckRotX = -0.22
+    lKneeX = 0.24
+    rKneeX = 0.26
+    lShX = -2.45 + pump
+    lShY = 0.2
+    lShZ = 0.55 + pump * 0.5
+    lElbX = -0.65 - pump * 0.4
+    rShX = -2.45 - pump
+    rShY = -0.2
+    rShZ = -0.55 - pump * 0.5
+    rElbX = -0.65 + pump * 0.4
+  }
+
+  // 3. APPLY ROCKED STAGGER DYNAMICS (keeps stance/balance believable)
+  if (staggerP > 0.001) {
+    const phase = (1 - staggerP) * Math.PI * 5.5
+    const wobble = Math.sin(phase) * staggerP * staggerDir
+    hipY -= Math.abs(Math.sin(phase * 0.65)) * staggerP * 0.085
+    hipRotZ += wobble * 0.14
+    chestRotX += staggerP * 0.13
+    chestRotZ -= wobble * 0.11
+    neckRotX += staggerP * 0.18
+    neckRotY += wobble * 0.24
+    lElbX += staggerP * 0.22
+    rElbX += staggerP * 0.22
   }
 
   // Exact flat-sole ankle angles
   const lAnkX = -(hipRotX + lHipX + lKneeX) + lHeelLift
   const rAnkX = -(hipRotX + rHipX + rKneeX) + rHeelLift
 
-  // Unified smooth blend for hips, spine, clavicles, wrists, and legs (zero foot teleports)
+  // Unified smooth blend for hips, spine, clavicles, wrists, and legs
   b.hips.position.set(
     smoothLerp(b.hips.position.x, hipX, blendRate),
     smoothLerp(b.hips.position.y, hipY, blendRate),
@@ -488,7 +826,7 @@ export function applyBoxerPose(
     smoothLerp(b.rightAnkle.rotation.z, rAnkZ, blendRate)
   )
 
-  // Arms: reset base guard before active IK (prevents slerp drift); smooth-lerp when idle/moving
+  // Arms: IK when striking, smooth lerp otherwise
   if (leftIkBlend > 0.005 && leftIkTargetLocal && leftIkPoleLocal) {
     b.leftShoulder.rotation.set(lShX, lShY, lShZ)
     b.leftElbow.rotation.set(lElbX, 0, 0)
@@ -496,7 +834,7 @@ export function applyBoxerPose(
     const defaultWorld = b.root.localToWorld(leftIkTargetLocal.clone())
     const finalTarget =
       leftIkUseWorldTarget && worldStrikeTarget
-        ? mode === 'slip_hook'
+        ? mode === 'slip_hook' || mode === 'check_hook' || mode === 'body_hook'
           ? defaultWorld.lerp(worldStrikeTarget, Math.min(1, leftIkBlend * 1.15))
           : worldStrikeTarget.clone()
         : defaultWorld
@@ -546,6 +884,58 @@ export function applyBoxerPose(
   }
 
   return activeStanceFoot
+}
+
+/**
+ * Realistic Crumple & Canvas Drop (`dropProgress` from 0 = standing to 1 = down on canvas).
+ */
+export function applyKnockdownFallPose(f: BoxerRig, dropProgress: number): void {
+  const p = smoothstep(0, 1, Math.max(0, Math.min(1, dropProgress)))
+  const standHipY = f.archetype.thighLen + f.archetype.shinLen + 0.015
+  const buckle = smoothstep(0, 0.45, p)
+  const tip = smoothstep(0.35, 1.0, p)
+
+  f.lowerSpine.rotation.set(0.18 * buckle, 0, -0.14 * tip)
+  f.leftClavicle.rotation.set(0, 0, 0)
+  f.rightClavicle.rotation.set(0, 0, 0)
+  f.leftWrist.rotation.set(0, 0, 0)
+  f.rightWrist.rotation.set(0, 0, 0)
+
+  f.hips.position.set(
+    -0.14 * tip,
+    THREE.MathUtils.lerp(standHipY, 0.14, p),
+    -0.18 * buckle - 0.42 * tip
+  )
+  f.hips.rotation.set(
+    THREE.MathUtils.lerp(0.02, -Math.PI * 0.44, tip),
+    0.34 * (1 - tip * 0.75),
+    -0.28 * tip
+  )
+  f.chest.rotation.set(
+    THREE.MathUtils.lerp(0.05, 0.28, buckle) - 0.24 * tip,
+    -0.16 * tip,
+    0.18 * tip
+  )
+  f.neck.rotation.set(
+    THREE.MathUtils.lerp(-0.14, 0.32, buckle) - 0.18 * tip,
+    0.28 * tip,
+    -0.15 * tip
+  )
+
+  // Arms drop/flail outward as balance goes
+  f.leftShoulder.rotation.set(-1.2 + 0.95 * tip, 0.15, 0.22 + 0.75 * tip)
+  f.leftElbow.rotation.set(-2.0 + 1.45 * tip, 0, 0)
+  f.rightShoulder.rotation.set(-1.16 + 1.15 * tip, -0.15, -0.22 - 0.85 * tip)
+  f.rightElbow.rotation.set(-2.1 + 1.55 * tip, 0, 0)
+
+  // Legs buckle and fold naturally
+  f.leftHip.rotation.set(-0.28 - 0.95 * buckle, -0.15, -0.16 * tip)
+  f.leftKnee.rotation.set(0.38 + 1.45 * buckle, 0, 0)
+  f.leftAnkle.rotation.set(0.25 * tip, 0, 0)
+
+  f.rightHip.rotation.set(0.26 - 0.75 * buckle, 0.16, 0.22 * tip)
+  f.rightKnee.rotation.set(0.42 + 1.25 * buckle, 0, 0)
+  f.rightAnkle.rotation.set(0.32 * tip, 0, 0)
 }
 
 /**
