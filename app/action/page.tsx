@@ -20,6 +20,7 @@ import {
 import { ArenaRecorder } from '../../boxing/arenaRecorder'
 
 type CameraMode = 'auto' | 'free' | 'wide' | 'hero_ots' | 'rival_low' | 'top'
+type DefenseOutcome = 'clean_hit' | 'blocked' | 'rolled' | 'slipped_counter'
 
 interface Droplet {
   mesh: THREE.Mesh
@@ -42,24 +43,35 @@ interface FighterDamageState {
   staggerSide: 1 | -1
 }
 
-interface BoxingBeat {
+interface StrikeTemplate {
+  move: AnimState
   label: string
   duration: number
-  attackerSide: 'hero' | 'rival'
-  attackerMove: AnimState
   targetPart: 'chin' | 'body'
   hitWaves: { time: number; limb: 'left' | 'right'; severity: 'light' | 'heavy' | 'crushing' }[]
-  isKnockdown?: boolean
+  isCounter?: boolean
 }
 
-const INTRO_DURATION = 4.4
-const TOUCH_GLOVES_START = 2.2
+interface ActiveExchange {
+  label: string
+  duration: number
+  animDuration: number
+  attackerSide: 'hero' | 'rival'
+  attackerMove: AnimState
+  defenderMove: AnimState
+  defenseOutcome: DefenseOutcome
+  targetPart: 'chin' | 'body'
+  hitWaves: { time: number; limb: 'left' | 'right'; severity: 'light' | 'heavy' | 'crushing' }[]
+  isKnockdown: boolean
+}
+
+const INTRO_DURATION = 1.0
 const TOTAL_DURATION = 90
 const CANVAS_Y = 0.25
 const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
 const ARENA_RADIUS = 4.5
-const RING_WALK_LIMIT = 3.3
-const STAGGER_DURATION = 1.15
+const RING_WALK_LIMIT = 3.25
+const STAGGER_DURATION = 0.85
 
 const CAMERA_OPTIONS: { id: CameraMode; label: string; keyHint: string }[] = [
   { id: 'auto', label: 'Auto Cut', keyHint: '1' },
@@ -70,77 +82,129 @@ const CAMERA_OPTIONS: { id: CameraMode; label: string; keyHint: string }[] = [
   { id: 'top', label: 'Overhead', keyHint: '6' },
 ]
 
-// Impact timestamps (seconds) aligned to ballistic strike peaks in `applyBoxerPose`
-const BOXING_BEATS: BoxingBeat[] = [
+// Real-time fast boxing strike speeds
+const STRIKE_POOL: StrikeTemplate[] = [
   {
-    label: 'EXCHANGE 01 · VIPER STEP-IN RAMROD JAB',
-    duration: 1.05,
-    attackerSide: 'hero',
-    attackerMove: 'power_jab',
+    move: 'power_jab',
+    label: 'RAMROD JAB',
+    duration: 0.32,
     targetPart: 'chin',
-    hitWaves: [{ time: 0.23, limb: 'left', severity: 'light' }],
+    hitWaves: [{ time: 0.09, limb: 'left', severity: 'light' }],
   },
   {
-    label: 'EXCHANGE 02 · VIPER PIVOT CHECK HOOK',
-    duration: 1.15,
-    attackerSide: 'hero',
-    attackerMove: 'check_hook',
-    targetPart: 'chin',
-    hitWaves: [{ time: 0.34, limb: 'left', severity: 'heavy' }],
-  },
-  {
-    label: 'EXCHANGE 03 · SLUGGER OVERHAND RIGHT BOMB',
-    duration: 1.35,
-    attackerSide: 'rival',
-    attackerMove: 'overhand_right',
-    targetPart: 'chin',
-    hitWaves: [{ time: 0.42, limb: 'right', severity: 'crushing' }],
-  },
-  {
-    label: 'EXCHANGE 04 · VIPER LIVER / BODY HOOK',
-    duration: 1.28,
-    attackerSide: 'hero',
-    attackerMove: 'body_hook',
-    targetPart: 'body',
-    hitWaves: [{ time: 0.38, limb: 'left', severity: 'crushing' }],
-  },
-  {
-    label: 'EXCHANGE 05 · SLUGGER RISING UPPERCUT',
-    duration: 1.2,
-    attackerSide: 'rival',
-    attackerMove: 'uppercut',
-    targetPart: 'chin',
-    hitWaves: [{ time: 0.36, limb: 'right', severity: 'heavy' }],
-  },
-  {
-    label: 'EXCHANGE 06 · VIPER HEAVY 1–2 JAB → CROSS',
-    duration: 1.48,
-    attackerSide: 'hero',
-    attackerMove: 'jab_cross',
+    move: 'jab_cross',
+    label: '1-2 JAB -> CROSS',
+    duration: 0.46,
     targetPart: 'chin',
     hitWaves: [
-      { time: 0.16, limb: 'left', severity: 'light' },
-      { time: 0.63, limb: 'right', severity: 'heavy' },
+      { time: 0.08, limb: 'left', severity: 'light' },
+      { time: 0.22, limb: 'right', severity: 'heavy' },
     ],
   },
   {
-    label: 'EXCHANGE 07 · SLUGGER OUTSIDE SLIP → HOOK',
-    duration: 1.4,
-    attackerSide: 'rival',
-    attackerMove: 'slip_hook',
-    targetPart: 'body',
-    hitWaves: [{ time: 0.49, limb: 'left', severity: 'crushing' }],
+    move: 'check_hook',
+    label: 'CHECK HOOK',
+    duration: 0.36,
+    targetPart: 'chin',
+    hitWaves: [{ time: 0.13, limb: 'left', severity: 'heavy' }],
+    isCounter: true,
   },
   {
-    label: 'EXCHANGE 08 · KNOCKDOWN OVERHAND! RECOVERY',
-    duration: 3.1,
-    attackerSide: 'hero',
-    attackerMove: 'overhand_right',
+    move: 'overhand_right',
+    label: 'OVERHAND RIGHT BOMB',
+    duration: 0.44,
     targetPart: 'chin',
-    hitWaves: [{ time: 0.45, limb: 'right', severity: 'crushing' }],
-    isKnockdown: true,
+    hitWaves: [{ time: 0.16, limb: 'right', severity: 'crushing' }],
+  },
+  {
+    move: 'body_hook',
+    label: 'LIVER / BODY HOOK',
+    duration: 0.4,
+    targetPart: 'body',
+    hitWaves: [{ time: 0.14, limb: 'left', severity: 'crushing' }],
+  },
+  {
+    move: 'uppercut',
+    label: 'RISING UPPERCUT',
+    duration: 0.38,
+    targetPart: 'chin',
+    hitWaves: [{ time: 0.14, limb: 'right', severity: 'heavy' }],
+    isCounter: true,
+  },
+  {
+    move: 'slip_hook',
+    label: 'SLIP -> HOOK',
+    duration: 0.44,
+    targetPart: 'chin',
+    hitWaves: [{ time: 0.17, limb: 'left', severity: 'crushing' }],
+    isCounter: true,
   },
 ]
+
+function pickNextExchange(
+  attackerSide: 'hero' | 'rival',
+  defenderDamage: FighterDamageState,
+  forceCounter: boolean
+): ActiveExchange {
+  const candidates = forceCounter ? STRIKE_POOL.filter((s) => s.isCounter) : STRIKE_POOL
+  const chosen = candidates[Math.floor(Math.random() * candidates.length)]
+
+  let defenderMove: AnimState = 'idle_guard'
+  let defenseOutcome: DefenseOutcome = 'clean_hit'
+
+  if (forceCounter) {
+    defenderMove = Math.random() < 0.25 ? 'high_guard_block' : 'idle_guard'
+    defenseOutcome = defenderMove === 'high_guard_block' ? 'blocked' : 'clean_hit'
+  } else if (defenderDamage.staggerTimer > 0) {
+    defenderMove = Math.random() < 0.78 ? 'idle_guard' : 'high_guard_block'
+    defenseOutcome = defenderMove === 'high_guard_block' ? 'blocked' : 'clean_hit'
+  } else {
+    const r = Math.random()
+    if (r < 0.5) {
+      defenderMove = 'idle_guard'
+      defenseOutcome = 'clean_hit'
+    } else if (r < 0.7) {
+      defenderMove = 'high_guard_block'
+      defenseOutcome = 'blocked'
+    } else if (r < 0.85) {
+      defenderMove = chosen.targetPart === 'chin' ? 'roll_under' : 'pull_back'
+      defenseOutcome = 'rolled'
+    } else {
+      defenderMove = Math.random() < 0.5 ? 'pull_back' : 'parry_deflect'
+      defenseOutcome = 'slipped_counter'
+    }
+  }
+
+  const hasCrushing = chosen.hitWaves.some((w) => w.severity === 'crushing')
+  const isKnockdown =
+    defenseOutcome === 'clean_hit' &&
+    hasCrushing &&
+    (defenderDamage.staggerTimer > 0 || defenderDamage.headDamage > 0.58) &&
+    Math.random() < 0.55
+
+  const fighterTag = attackerSide === 'hero' ? 'VIPER' : 'SLUGGER'
+  const prefix = forceCounter ? 'COUNTER! ' : ''
+  const suffix = isKnockdown
+    ? ' · KNOCKDOWN!'
+    : defenseOutcome === 'blocked'
+      ? ' (BLOCKED)'
+      : defenseOutcome === 'rolled' || defenseOutcome === 'slipped_counter'
+        ? ' (EVADED!)'
+        : ''
+
+  return {
+    label: `${prefix}${fighterTag} ${chosen.label}${suffix}`,
+    duration: isKnockdown ? 1.85 : chosen.duration,
+    animDuration: chosen.duration,
+    attackerSide,
+    attackerMove: chosen.move,
+    defenderMove,
+    defenseOutcome,
+    targetPart: chosen.targetPart,
+    hitWaves: chosen.hitWaves,
+    isKnockdown,
+  }
+}
 
 function collectRigMaterials(rig: BoxerRig): {
   headMats: THREE.MeshStandardMaterial[]
@@ -221,7 +285,7 @@ export default function UndergroundArenaPage() {
   const [playing, setPlaying] = useState(true)
   const [currentTime, setCurrentTime] = useState(0)
   const [hudHidden, setHudHidden] = useState(false)
-  const [comboLabel, setComboLabel] = useState('PRE-BOUT · DOUBLE BICEP FLEX')
+  const [comboLabel, setComboLabel] = useState('FIGHTERS READY')
   const [audioEnabled, setAudioEnabled] = useState(true)
   const [audioUnlocked, setAudioUnlocked] = useState(false)
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1)
@@ -309,7 +373,9 @@ export default function UndergroundArenaPage() {
     window.addEventListener('pointerdown', unlockOnGesture)
     window.addEventListener('keydown', unlockOnGesture)
 
-    const playBrutalImpact = (severity: 'light' | 'heavy' | 'crushing' | 'mat_slam') => {
+    const playBrutalImpact = (
+      severity: 'light' | 'heavy' | 'crushing' | 'mat_slam' | 'blocked'
+    ) => {
       if (!audioEnabledRef.current) return
       ensureAudio()
       if (!audioCtx || audioCtx.state !== 'running') return
@@ -321,27 +387,33 @@ export default function UndergroundArenaPage() {
       osc.type = severity === 'crushing' || severity === 'mat_slam' ? 'triangle' : 'sine'
       const baseFreq =
         severity === 'mat_slam'
-          ? 92
-          : severity === 'crushing'
-            ? 125
-            : severity === 'heavy'
-              ? 155
-              : 195
+          ? 85
+          : severity === 'blocked'
+            ? 110
+            : severity === 'crushing'
+              ? 125
+              : severity === 'heavy'
+                ? 155
+                : 195
       const subDur =
         (severity === 'crushing' || severity === 'mat_slam'
-          ? 0.44
-          : severity === 'heavy'
-            ? 0.26
-            : 0.14) / Math.max(0.5, pitchScale)
+          ? 0.4
+          : severity === 'blocked'
+            ? 0.11
+            : severity === 'heavy'
+              ? 0.24
+              : 0.13) / Math.max(0.5, pitchScale)
 
       osc.frequency.setValueAtTime(baseFreq * pitchScale, now)
       osc.frequency.exponentialRampToValueAtTime(18 * pitchScale, now + subDur)
       g.gain.setValueAtTime(
         severity === 'crushing' || severity === 'mat_slam'
-          ? 0.65
-          : severity === 'heavy'
-            ? 0.45
-            : 0.28,
+          ? 0.68
+          : severity === 'blocked'
+            ? 0.24
+            : severity === 'heavy'
+              ? 0.48
+              : 0.28,
         now
       )
       g.gain.exponentialRampToValueAtTime(0.001, now + subDur)
@@ -351,7 +423,7 @@ export default function UndergroundArenaPage() {
       osc.start(now)
       osc.stop(now + subDur + 0.02)
 
-      const dur = severity === 'crushing' ? 0.22 : 0.12
+      const dur = severity === 'crushing' ? 0.18 : 0.1
       const buf = audioCtx.createBuffer(
         1,
         Math.floor(audioCtx.sampleRate * dur),
@@ -359,7 +431,7 @@ export default function UndergroundArenaPage() {
       )
       const data = buf.getChannelData(0)
       for (let i = 0; i < data.length; i++) {
-        const env = Math.exp(-i / (audioCtx.sampleRate * (severity === 'crushing' ? 0.038 : 0.02)))
+        const env = Math.exp(-i / (audioCtx.sampleRate * (severity === 'crushing' ? 0.034 : 0.018)))
         data[i] = (Math.random() * 2 - 1) * env
       }
       const noise = audioCtx.createBufferSource()
@@ -367,12 +439,19 @@ export default function UndergroundArenaPage() {
 
       const filter = audioCtx.createBiquadFilter()
       filter.type = 'bandpass'
-      filter.frequency.value = (severity === 'crushing' ? 680 : 1250) * pitchScale
+      filter.frequency.value =
+        (severity === 'blocked' ? 420 : severity === 'crushing' ? 680 : 1250) * pitchScale
       filter.Q.value = 1.5
 
       const nGain = audioCtx.createGain()
       nGain.gain.setValueAtTime(
-        severity === 'mat_slam' ? 0.16 : severity === 'crushing' ? 0.45 : 0.28,
+        severity === 'mat_slam'
+          ? 0.16
+          : severity === 'blocked'
+            ? 0.18
+            : severity === 'crushing'
+              ? 0.48
+              : 0.28,
         now
       )
       nGain.gain.exponentialRampToValueAtTime(0.001, now + dur)
@@ -587,11 +666,10 @@ export default function UndergroundArenaPage() {
     }
 
     // =========================================================
-    // BUILD FIGHTERS & REFEREE + ZERO-SLIDE FOOT PIN STATES
+    // BUILD FIGHTERS (NO REFEREE) + ZERO-SLIDE FOOT PIN STATES
     // =========================================================
     const hero: BoxerRig = buildBoxer(scene, CHARACTERS.agile)
     const rival: BoxerRig = buildBoxer(scene, CHARACTERS.slugger)
-    const referee: BoxerRig = buildBoxer(scene, CHARACTERS.referee)
 
     const heroMats = collectRigMaterials(hero)
     const rivalMats = collectRigMaterials(rival)
@@ -613,18 +691,15 @@ export default function UndergroundArenaPage() {
       staggerSide: -1,
     }
 
-    const heroPin = createFootPinState(FLOOR_SURFACE_Y, -0.49, 0, Math.PI * 0.5)
-    const rivalPin = createFootPinState(FLOOR_SURFACE_Y, 0.49, 0, -Math.PI * 0.5)
-    const refPin = createFootPinState(FLOOR_SURFACE_Y, 0, -1.85, 0)
+    const heroPin = createFootPinState(FLOOR_SURFACE_Y, -0.52, 0, Math.PI * 0.5)
+    const rivalPin = createFootPinState(FLOOR_SURFACE_Y, 0.52, 0, -Math.PI * 0.5)
 
     let fightPhase: 'exchange' | 'footwork' = 'exchange'
     let phaseTime = 0
-    let beatIdx = 0
+    let footworkDuration = 0.35
+    let circleDir: 1 | -1 = 1
     let globalBeatCount = 0
-
-    let refSideSign: 1 | -1 = 1
-    let refMoveState: AnimState = 'idle_guard'
-    let refStateTimer = 0
+    let activeExchange: ActiveExchange = pickNextExchange('hero', rivalDamage, false)
 
     const mouthguardGeo = new THREE.TorusGeometry(0.032, 0.011, 8, 14, Math.PI * 1.15)
     const mouthguardMat = new THREE.MeshStandardMaterial({
@@ -658,20 +733,15 @@ export default function UndergroundArenaPage() {
     }
 
     const resetBout = () => {
-      heroPin.worldPos.set(-0.49, FLOOR_SURFACE_Y, 0)
+      heroPin.worldPos.set(-0.52, FLOOR_SURFACE_Y, 0)
       heroPin.facingYaw = Math.PI * 0.5
       heroPin.hasLockedFoot = false
       heroPin.plantedFoot = 'none'
 
-      rivalPin.worldPos.set(0.49, FLOOR_SURFACE_Y, 0)
+      rivalPin.worldPos.set(0.52, FLOOR_SURFACE_Y, 0)
       rivalPin.facingYaw = -Math.PI * 0.5
       rivalPin.hasLockedFoot = false
       rivalPin.plantedFoot = 'none'
-
-      refPin.worldPos.set(0, FLOOR_SURFACE_Y, -1.85)
-      refPin.facingYaw = 0
-      refPin.hasLockedFoot = false
-      refPin.plantedFoot = 'none'
 
       heroDamage.headDamage = 0
       heroDamage.bodyDamage = 0
@@ -687,11 +757,10 @@ export default function UndergroundArenaPage() {
 
       fightPhase = 'exchange'
       phaseTime = 0
-      beatIdx = 0
+      footworkDuration = 0.35
+      circleDir = 1
       globalBeatCount = 0
-      refSideSign = 1
-      refMoveState = 'idle_guard'
-      refStateTimer = 0
+      activeExchange = pickNextExchange('hero', rivalDamage, false)
       triggeredWavesRef.current.clear()
     }
 
@@ -747,16 +816,16 @@ export default function UndergroundArenaPage() {
       impulseDir: THREE.Vector3,
       severity: 'light' | 'heavy' | 'crushing'
     ) => {
-      const count = severity === 'crushing' ? 32 : severity === 'heavy' ? 18 : 10
+      const count = severity === 'crushing' ? 34 : severity === 'heavy' ? 18 : 10
       for (let i = 0; i < count; i++) {
         const isCrimson = i % 3 !== 0
         const mesh = new THREE.Mesh(dropGeo, isCrimson ? crimsonMat : sweatMat)
         mesh.position.copy(worldHitPos)
 
-        const spread = severity === 'crushing' ? 4.2 : 2.6
+        const spread = severity === 'crushing' ? 4.4 : 2.6
         const vel = impulseDir
           .clone()
-          .multiplyScalar((severity === 'crushing' ? 5.6 : 3.5) + Math.random() * 2.5)
+          .multiplyScalar((severity === 'crushing' ? 5.8 : 3.6) + Math.random() * 2.5)
           .add(
             new THREE.Vector3(
               (Math.random() - 0.5) * spread,
@@ -784,8 +853,6 @@ export default function UndergroundArenaPage() {
     // =========================================================
     let lastFrame = performance.now()
     let lastUiSync = 0
-    let hitStopTimer = 0
-    let microSlowMoTimer = 0
     let camShake = 0
     let camPunchZoom = 0
     let prevCamMode: CameraMode = cameraModeRef.current
@@ -818,19 +885,11 @@ export default function UndergroundArenaPage() {
       }
 
       let simDt = 0
-      if (hitStopTimer > 0) {
-        hitStopTimer -= rawDt
-      } else if (playingRef.current) {
-        let effectiveSpeed = speedRef.current
-        if (microSlowMoTimer > 0) {
-          microSlowMoTimer = Math.max(0, microSlowMoTimer - rawDt)
-          effectiveSpeed = Math.min(effectiveSpeed, 0.35)
-        }
-        simDt = rawDt * effectiveSpeed
+      if (playingRef.current) {
+        simDt = rawDt * speedRef.current
         timeRef.current += simDt
         if (timeRef.current >= INTRO_DURATION) {
           phaseTime += simDt
-          refStateTimer += simDt
         }
         if (timeRef.current >= TOTAL_DURATION) {
           timeRef.current = 0
@@ -887,9 +946,11 @@ export default function UndergroundArenaPage() {
         }
       }
 
-      const beat = BOXING_BEATS[beatIdx]
+      const beat = activeExchange
       const attacker: BoxerRig = beat.attackerSide === 'hero' ? hero : rival
       const defender: BoxerRig = beat.attackerSide === 'hero' ? rival : hero
+      const attackerDamage: FighterDamageState =
+        beat.attackerSide === 'hero' ? heroDamage : rivalDamage
       const defenderDamage: FighterDamageState =
         beat.attackerSide === 'hero' ? rivalDamage : heroDamage
       const attackerPin = beat.attackerSide === 'hero' ? heroPin : rivalPin
@@ -897,8 +958,12 @@ export default function UndergroundArenaPage() {
       const targetMarker =
         beat.targetPart === 'body' ? defender.bodyTarget : defender.chinTarget
 
-      const blendRate = Math.min(1, Math.max(simDt, 0.016) * 16)
-      const fatigue = Math.min(1, Math.max(0, t - INTRO_DURATION) / Math.max(1, TOTAL_DURATION - INTRO_DURATION))
+      // Snappy, responsive pose blending
+      const blendRate = 1 - Math.exp(-34 * Math.max(simDt, 0.008))
+      const fatigue = Math.min(
+        1,
+        Math.max(0, t - INTRO_DURATION) / Math.max(1, TOTAL_DURATION - INTRO_DURATION)
+      )
 
       const sepDx = rivalPin.worldPos.x - heroPin.worldPos.x
       const sepDz = rivalPin.worldPos.z - heroPin.worldPos.z
@@ -912,16 +977,9 @@ export default function UndergroundArenaPage() {
       let isDefenderDown = false
 
       if (isIntro) {
-        const isGloveTouch = t >= TOUCH_GLOVES_START
-        const introMove: AnimState = isGloveTouch ? 'touch_gloves' : 'flex_biceps'
-        const touchProgress = isGloveTouch
-          ? Math.sin(Math.min(1, (t - TOUCH_GLOVES_START) / (INTRO_DURATION - TOUCH_GLOVES_START)) * Math.PI)
-          : 0
-
-        heroPin.worldPos.x = -0.49 + touchProgress * 0.14
-        rivalPin.worldPos.x = 0.49 - touchProgress * 0.14
-
-        const heroFoot = applyBoxerPose(hero, t, introMove, blendRate)
+        const heroFoot = applyBoxerPose(hero, t, 'idle_guard', blendRate, undefined, undefined, {
+          stanceSign: 1,
+        })
         pinStanceFootAndGround(
           hero,
           heroFoot,
@@ -929,10 +987,12 @@ export default function UndergroundArenaPage() {
           FLOOR_SURFACE_Y,
           RING_WALK_LIMIT,
           heroToRivalYaw,
-          0.14
+          0.18
         )
 
-        const rivalFoot = applyBoxerPose(rival, t, introMove, blendRate)
+        const rivalFoot = applyBoxerPose(rival, t, 'idle_guard', blendRate, undefined, undefined, {
+          stanceSign: -1,
+        })
         pinStanceFootAndGround(
           rival,
           rivalFoot,
@@ -940,27 +1000,56 @@ export default function UndergroundArenaPage() {
           FLOOR_SURFACE_Y,
           RING_WALK_LIMIT,
           rivalToHeroYaw,
-          0.14
+          0.18
         )
       } else if (fightPhase === 'footwork') {
-        let atkMove: AnimState = 'idle_guard'
-        let defMove: AnimState = 'idle_guard'
+        const invDist = fighterDist > 0.001 ? 1 / fighterDist : 1
+        const dirX = sepDx * invDist
+        const dirZ = sepDz * invDist
+        const perpX = -dirZ * circleDir
+        const perpZ = dirX * circleDir
 
-        if (fighterDist > 1.04) {
-          atkMove = 'walk_natural'
-          if (fighterDist > 1.38) defMove = 'walk_natural'
-        } else if (fighterDist < 0.84) {
-          defMove = globalBeatCount % 2 === 0 ? 'strafe_right' : 'strafe_left'
-        } else {
-          atkMove = globalBeatCount % 2 === 0 ? 'strafe_left' : 'strafe_right'
-        }
+        const orbitSpeed = 2.4 * simDt
+        const closeSpeed = (fighterDist > 1.02 ? 2.6 : fighterDist < 0.84 ? -1.4 : 0.2) * simDt
+
+        attackerPin.worldPos.x +=
+          perpX * orbitSpeed + (beat.attackerSide === 'hero' ? dirX : -dirX) * closeSpeed
+        attackerPin.worldPos.z +=
+          perpZ * orbitSpeed + (beat.attackerSide === 'hero' ? dirZ : -dirZ) * closeSpeed
+        attackerPin.hasLockedFoot = false
+
+        defenderPin.worldPos.x += perpX * orbitSpeed * 1.05
+        defenderPin.worldPos.z += perpZ * orbitSpeed * 1.05
+        defenderPin.hasLockedFoot = false
+
+        const atkMove: AnimState =
+          fighterDist > 1.12
+            ? 'walk_natural'
+            : circleDir === 1
+              ? 'strafe_left'
+              : 'strafe_right'
+        const defMove: AnimState =
+          fighterDist > 1.35
+            ? 'walk_natural'
+            : circleDir === 1
+              ? 'strafe_right'
+              : 'strafe_left'
 
         const defDynamics: BoxerPoseDynamics = {
           staggerProgress: defenderDamage.staggerTimer / STAGGER_DURATION,
           staggerSide: defenderDamage.staggerSide,
           fatigue,
+          stanceSign: beat.attackerSide === 'hero' ? -1 : 1,
         }
-        const defFoot = applyBoxerPose(defender, t, defMove, blendRate, undefined, undefined, defDynamics)
+        const defFoot = applyBoxerPose(
+          defender,
+          t,
+          defMove,
+          blendRate,
+          undefined,
+          undefined,
+          defDynamics
+        )
         pinStanceFootAndGround(
           defender,
           defFoot,
@@ -968,16 +1057,24 @@ export default function UndergroundArenaPage() {
           FLOOR_SURFACE_Y,
           RING_WALK_LIMIT,
           defenderYaw,
-          0.12
+          0.2
         )
 
-        const atkDamage = beat.attackerSide === 'hero' ? heroDamage : rivalDamage
         const atkDynamics: BoxerPoseDynamics = {
-          staggerProgress: atkDamage.staggerTimer / STAGGER_DURATION,
-          staggerSide: atkDamage.staggerSide,
+          staggerProgress: attackerDamage.staggerTimer / STAGGER_DURATION,
+          staggerSide: attackerDamage.staggerSide,
           fatigue,
+          stanceSign: beat.attackerSide === 'hero' ? 1 : -1,
         }
-        const atkFoot = applyBoxerPose(attacker, t, atkMove, blendRate, undefined, undefined, atkDynamics)
+        const atkFoot = applyBoxerPose(
+          attacker,
+          t,
+          atkMove,
+          blendRate,
+          undefined,
+          undefined,
+          atkDynamics
+        )
         pinStanceFootAndGround(
           attacker,
           atkFoot,
@@ -985,27 +1082,30 @@ export default function UndergroundArenaPage() {
           FLOOR_SURFACE_Y,
           RING_WALK_LIMIT,
           attackerYaw,
-          0.12
+          0.2
         )
 
         const inPocket = fighterDist >= 0.82 && fighterDist <= 1.08
-        if ((phaseTime >= 0.65 && inPocket) || phaseTime >= 2.2) {
+        if ((phaseTime >= footworkDuration && inPocket) || phaseTime >= 0.95) {
           fightPhase = 'exchange'
           phaseTime = 0
         }
       } else {
-        isDefenderDown = Boolean(beat.isKnockdown && phaseTime >= 0.63)
+        const kdStart = beat.hitWaves[beat.hitWaves.length - 1].time + 0.05
+        isDefenderDown = Boolean(beat.isKnockdown && phaseTime >= kdStart)
 
         if (!isDefenderDown) {
           const defDynamics: BoxerPoseDynamics = {
             staggerProgress: defenderDamage.staggerTimer / STAGGER_DURATION,
             staggerSide: defenderDamage.staggerSide,
             fatigue,
+            stanceSign: beat.attackerSide === 'hero' ? -1 : 1,
+            animDuration: beat.animDuration,
           }
           const defFoot = applyBoxerPose(
             defender,
-            t,
-            'idle_guard',
+            phaseTime,
+            beat.defenderMove,
             blendRate,
             undefined,
             undefined,
@@ -1018,7 +1118,7 @@ export default function UndergroundArenaPage() {
             FLOOR_SURFACE_Y,
             RING_WALK_LIMIT,
             defenderYaw,
-            0.14
+            0.2
           )
         } else {
           defender.root.position.set(
@@ -1027,14 +1127,14 @@ export default function UndergroundArenaPage() {
             defenderPin.worldPos.z
           )
           defender.root.rotation.set(0, defenderYaw, 0)
-          const downElapsed = phaseTime - 0.63
-          const fallDuration = 0.55
+          const downElapsed = phaseTime - kdStart
+          const fallDuration = 0.28
           if (downElapsed < fallDuration) {
             applyKnockdownFallPose(defender, downElapsed / fallDuration)
           } else {
             const standProgress = Math.min(
               1,
-              (downElapsed - fallDuration) / Math.max(0.01, beat.duration - 0.63 - fallDuration)
+              (downElapsed - fallDuration) / Math.max(0.01, beat.duration - kdStart - fallDuration)
             )
             applyTechnicalStandUpPose(defender, standProgress)
           }
@@ -1045,15 +1145,27 @@ export default function UndergroundArenaPage() {
         defender.root.updateMatrixWorld(true)
         targetMarker.getWorldPosition(tempTargetPos)
 
-        const attackerFinishedKO = Boolean(beat.isKnockdown && phaseTime >= 1.48)
+        // Step into punching range so blows land flush
+        if (phaseTime < 0.14 && fighterDist > 0.88) {
+          const stepRate = 1.8 * simDt
+          const invDist = fighterDist > 0.001 ? 1 / fighterDist : 1
+          const fwdX = (beat.attackerSide === 'hero' ? sepDx : -sepDx) * invDist
+          const fwdZ = (beat.attackerSide === 'hero' ? sepDz : -sepDz) * invDist
+          attackerPin.worldPos.x += fwdX * stepRate
+          attackerPin.worldPos.z += fwdZ * stepRate
+          attackerPin.hasLockedFoot = false
+        }
+
+        const attackerFinishedKO = Boolean(beat.isKnockdown && phaseTime >= beat.animDuration)
         const atkMove: AnimState = attackerFinishedKO ? 'idle_guard' : beat.attackerMove
         const atkTime = attackerFinishedKO ? t : phaseTime
         const atkTarget = attackerFinishedKO ? undefined : tempTargetPos
-        const atkDamage = beat.attackerSide === 'hero' ? heroDamage : rivalDamage
         const atkDynamics: BoxerPoseDynamics = {
-          staggerProgress: atkDamage.staggerTimer / STAGGER_DURATION,
-          staggerSide: atkDamage.staggerSide,
+          staggerProgress: attackerDamage.staggerTimer / STAGGER_DURATION,
+          staggerSide: attackerDamage.staggerSide,
           fatigue,
+          stanceSign: beat.attackerSide === 'hero' ? 1 : -1,
+          animDuration: beat.animDuration,
         }
 
         const atkFoot = applyBoxerPose(
@@ -1072,17 +1184,20 @@ export default function UndergroundArenaPage() {
           FLOOR_SURFACE_Y,
           RING_WALK_LIMIT,
           attackerYaw,
-          0.14
+          0.2
         )
 
-        if (!isDefenderDown) {
+        const isEvaded =
+          beat.defenseOutcome === 'rolled' || beat.defenseOutcome === 'slipped_counter'
+
+        if (!isDefenderDown && !isEvaded) {
           let totalHit = 0
           let activeWaveIdx = 0
           let maxSeverity: 'light' | 'heavy' | 'crushing' = 'light'
 
           for (let idx = 0; idx < beat.hitWaves.length; idx++) {
             const hw = beat.hitWaves[idx]
-            const w = whiplashCurve(phaseTime / beat.duration, hw.time / beat.duration)
+            const w = whiplashCurve(phaseTime / beat.animDuration, hw.time / beat.animDuration)
             if (w > totalHit) {
               totalHit = w
               activeWaveIdx = idx
@@ -1091,25 +1206,38 @@ export default function UndergroundArenaPage() {
           }
 
           if (totalHit > 0.001) {
+            const blockScale = beat.defenseOutcome === 'blocked' ? 0.25 : 1.0
             const knock =
-              maxSeverity === 'crushing' ? 0.14 : maxSeverity === 'heavy' ? 0.1 : 0.06
+              (maxSeverity === 'crushing' ? 0.14 : maxSeverity === 'heavy' ? 0.1 : 0.06) *
+              blockScale
             defender.hips.position.z -= totalHit * knock
-            defender.hips.rotation.z += totalHit * (activeWaveIdx === 0 ? -0.14 : 0.16)
-            defender.chest.rotation.x -= totalHit * (maxSeverity === 'crushing' ? 0.42 : 0.26)
-            defender.neck.rotation.x -= totalHit * (maxSeverity === 'crushing' ? 0.65 : 0.38)
-            defender.neck.rotation.y += totalHit * (activeWaveIdx === 0 ? -0.48 : 0.52)
+            defender.hips.rotation.z +=
+              totalHit * (activeWaveIdx === 0 ? -0.14 : 0.16) * blockScale
+            defender.chest.rotation.x -=
+              totalHit * (maxSeverity === 'crushing' ? 0.42 : 0.26) * blockScale
+            defender.neck.rotation.x -=
+              totalHit * (maxSeverity === 'crushing' ? 0.65 : 0.38) * blockScale
+            defender.neck.rotation.y +=
+              totalHit * (activeWaveIdx === 0 ? -0.48 : 0.52) * blockScale
           }
         }
 
+        // Impact triggers
         for (let idx = 0; idx < beat.hitWaves.length; idx++) {
           const hw = beat.hitWaves[idx]
           const waveKey = `${globalBeatCount}_${idx}`
-          if (phaseTime >= hw.time && !triggeredWavesRef.current.has(waveKey) && playingRef.current) {
+          if (
+            phaseTime >= hw.time &&
+            !triggeredWavesRef.current.has(waveKey) &&
+            playingRef.current
+          ) {
             triggeredWavesRef.current.add(waveKey)
+            if (isEvaded) continue
+
             const strikeLimb = hw.limb === 'left' ? attacker.leftFist : attacker.rightFist
             strikeLimb.getWorldPosition(tempStrikePos)
             targetMarker.getWorldPosition(tempTargetPos)
-            tempContactPos.copy(tempStrikePos).lerp(tempTargetPos, 0.55)
+            tempContactPos.copy(tempStrikePos).lerp(tempTargetPos, 0.5)
 
             hero.hips.getWorldPosition(heroWorldHip)
             rival.hips.getWorldPosition(rivalWorldHip)
@@ -1118,49 +1246,66 @@ export default function UndergroundArenaPage() {
             tempStrikeDir.normalize()
             tempStrikeDir.y = 0.28
 
+            const isBlocked = beat.defenseOutcome === 'blocked'
+
+            // World-space knockback
+            const knockDist = isBlocked
+              ? 0.12
+              : hw.severity === 'crushing'
+                ? 0.52
+                : hw.severity === 'heavy'
+                  ? 0.26
+                  : 0.1
+            defenderPin.worldPos.x += tempStrikeDir.x * knockDist
+            defenderPin.worldPos.z += tempStrikeDir.z * knockDist
+            defenderPin.hasLockedFoot = false
+
+            const dmgMult = isBlocked ? 0.2 : 1.0
             const dmgGain =
-              hw.severity === 'crushing' ? 0.24 : hw.severity === 'heavy' ? 0.13 : 0.06
+              (hw.severity === 'crushing' ? 0.24 : hw.severity === 'heavy' ? 0.13 : 0.06) *
+              dmgMult
             if (beat.targetPart === 'chin') {
               defenderDamage.headDamage = Math.min(1, defenderDamage.headDamage + dmgGain)
             } else {
               defenderDamage.bodyDamage = Math.min(1, defenderDamage.bodyDamage + dmgGain * 1.15)
             }
 
-            if (hw.severity === 'crushing') {
+            if (!isBlocked && hw.severity === 'crushing') {
               if (!beat.isKnockdown && beat.targetPart === 'chin') {
                 defenderDamage.staggerTimer = STAGGER_DURATION
                 defenderDamage.staggerSide = defenderDamage.staggerSide === 1 ? -1 : 1
               }
-              if (beat.targetPart === 'chin') {
+              if (beat.targetPart === 'chin' && Math.random() < 0.55) {
                 spawnFlyingMouthguard(tempContactPos, tempStrikeDir)
-              }
-              if (beat.isKnockdown) {
-                microSlowMoTimer = 0.45
               }
             }
 
-            spawnVisceralSpray(tempContactPos, tempStrikeDir, hw.severity)
-            playBrutalImpact(hw.severity)
-
-            camShake =
-              hw.severity === 'crushing' ? 0.14 : hw.severity === 'heavy' ? 0.075 : 0.038
-            camPunchZoom = hw.severity === 'crushing' ? 4.8 : 2.1
-            if (hw.severity === 'crushing') hitStopTimer = 0.055
+            if (!isBlocked) {
+              spawnVisceralSpray(tempContactPos, tempStrikeDir, hw.severity)
+              playBrutalImpact(hw.severity)
+              camShake =
+                hw.severity === 'crushing' ? 0.14 : hw.severity === 'heavy' ? 0.075 : 0.038
+              camPunchZoom = hw.severity === 'crushing' ? 4.6 : 2.1
+            } else {
+              playBrutalImpact('blocked')
+              camShake = 0.03
+            }
           }
         }
 
         const slamKey = `${globalBeatCount}_slam`
         if (
           beat.isKnockdown &&
-          phaseTime >= 1.18 &&
+          phaseTime >= kdStart + 0.26 &&
           !triggeredWavesRef.current.has(slamKey) &&
           playingRef.current
         ) {
           triggeredWavesRef.current.add(slamKey)
           playBrutalImpact('mat_slam')
-          camShake = 0.11
+          camShake = 0.12
         }
 
+        // End of exchange
         if (phaseTime >= beat.duration) {
           if (beat.isKnockdown) {
             defenderPin.worldPos.set(
@@ -1170,18 +1315,46 @@ export default function UndergroundArenaPage() {
             )
             defenderPin.hasLockedFoot = false
             defenderPin.plantedFoot = 'none'
+            defenderDamage.headDamage = Math.max(0.35, defenderDamage.headDamage - 0.25)
+            defenderDamage.staggerTimer = 0
           }
-          beatIdx = (beatIdx + 1) % BOXING_BEATS.length
+
           globalBeatCount++
-          fightPhase = 'footwork'
-          phaseTime = 0
+          const shouldInstantCounter =
+            (beat.defenseOutcome === 'slipped_counter' || beat.defenseOutcome === 'rolled') &&
+            Math.random() < 0.8
+
+          if (shouldInstantCounter) {
+            const nextAttacker = beat.attackerSide === 'hero' ? 'rival' : 'hero'
+            const nextDefDmg = nextAttacker === 'hero' ? rivalDamage : heroDamage
+            activeExchange = pickNextExchange(nextAttacker, nextDefDmg, true)
+            fightPhase = 'exchange'
+            phaseTime = 0
+          } else {
+            const nextAttacker: 'hero' | 'rival' =
+              heroDamage.staggerTimer > 0
+                ? 'rival'
+                : rivalDamage.staggerTimer > 0
+                  ? 'hero'
+                  : Math.random() < 0.55
+                    ? beat.attackerSide === 'hero'
+                      ? 'rival'
+                      : 'hero'
+                    : beat.attackerSide
+            const nextDefDmg = nextAttacker === 'hero' ? rivalDamage : heroDamage
+            activeExchange = pickNextExchange(nextAttacker, nextDefDmg, false)
+            circleDir = Math.random() < 0.5 ? 1 : -1
+            footworkDuration = 0.24 + Math.random() * 0.26
+            fightPhase = 'footwork'
+            phaseTime = 0
+          }
         }
       }
 
       applyCumulativeBruising(heroMats, heroBaseHeadColors, heroBaseBodyColors, heroDamage)
       applyCumulativeBruising(rivalMats, rivalBaseHeadColors, rivalBaseBodyColors, rivalDamage)
 
-      // Soft anti-clipping separation
+      // Anti-clipping separation (tight enough for clean punches, wide enough to prevent body overlap)
       hero.root.updateMatrixWorld(true)
       rival.root.updateMatrixWorld(true)
       hero.hips.getWorldPosition(heroWorldHip)
@@ -1190,9 +1363,9 @@ export default function UndergroundArenaPage() {
       const hdx = rivalWorldHip.x - heroWorldHip.x
       const hdz = rivalWorldHip.z - heroWorldHip.z
       const hipDist = Math.hypot(hdx, hdz)
-      const minHipDist = isIntro ? 0.78 : isDefenderDown ? 0.85 : 0.68
+      const minHipDist = isDefenderDown ? 1.25 : 0.82
       if (hipDist < minHipDist && hipDist > 0.001) {
-        const push = (minHipDist - hipDist) * 0.5
+        const push = (minHipDist - hipDist) * 0.52
         const nx = hdx / hipDist
         const nz = hdz / hipDist
         heroPin.worldPos.x -= nx * push
@@ -1209,87 +1382,7 @@ export default function UndergroundArenaPage() {
         rival.root.position.copy(rivalPin.worldPos)
       }
 
-      // =========================================================
-      // CALM, ZERO-SPINNING REFEREE AI (WITH HYSTERESIS)
-      // =========================================================
       const midPoint = hero.root.position.clone().add(rival.root.position).multiplyScalar(0.5)
-      const fightAxis = rival.root.position.clone().sub(hero.root.position).setY(0)
-      if (fightAxis.lengthSq() < 1e-5) fightAxis.set(1, 0, 0)
-      fightAxis.normalize()
-
-      const perpPos = new THREE.Vector3(-fightAxis.z, 0, fightAxis.x)
-      const candPos = midPoint.clone().addScaledVector(perpPos, 1.85)
-      const candNeg = midPoint.clone().addScaledVector(perpPos, -1.85)
-
-      const currentCand = refSideSign === 1 ? candPos : candNeg
-      const otherCand = refSideSign === 1 ? candNeg : candPos
-      if (currentCand.length() > 3.1 && otherCand.length() < 2.2) {
-        refSideSign = refSideSign === 1 ? -1 : 1
-      }
-
-      const chosenPerp = perpPos.clone().multiplyScalar(refSideSign)
-      const focusPt = isDefenderDown ? defender.root.position : midPoint
-      const vantageDist = isDefenderDown ? 1.25 : 1.85
-      const desiredRefPos = focusPt.clone().addScaledVector(chosenPerp, vantageDist)
-
-      const refDesiredLen = Math.hypot(desiredRefPos.x, desiredRefPos.z)
-      if (refDesiredLen > RING_WALK_LIMIT) {
-        desiredRefPos.x = (desiredRefPos.x / refDesiredLen) * RING_WALK_LIMIT
-        desiredRefPos.z = (desiredRefPos.z / refDesiredLen) * RING_WALK_LIMIT
-      }
-
-      const toVantageX = desiredRefPos.x - refPin.worldPos.x
-      const toVantageZ = desiredRefPos.z - refPin.worldPos.z
-      const distToVantage = Math.hypot(toVantageX, toVantageZ)
-
-      const yawToFighters = Math.atan2(
-        focusPt.x - refPin.worldPos.x,
-        focusPt.z - refPin.worldPos.z
-      )
-      const yawToVantage = Math.atan2(toVantageX, toVantageZ)
-
-      if (refMoveState === 'idle_guard') {
-        if (distToVantage > 1.85) {
-          refMoveState = 'sprint_burst'
-          refStateTimer = 0
-        } else if (distToVantage > 0.95 && refStateTimer > 0.4) {
-          refMoveState = 'walk_natural'
-          refStateTimer = 0
-        }
-      } else {
-        if (distToVantage < 0.42 && refStateTimer > 0.35) {
-          refMoveState = 'idle_guard'
-          refStateTimer = 0
-        } else if (refMoveState === 'sprint_burst' && distToVantage < 1.15 && refStateTimer > 0.35) {
-          refMoveState = 'walk_natural'
-          refStateTimer = 0
-        }
-      }
-
-      const refTargetYaw = refMoveState === 'idle_guard' ? yawToFighters : yawToVantage
-      const refStanceFoot = applyBoxerPose(referee, t, refMoveState, blendRate)
-
-      if (refMoveState === 'idle_guard') {
-        const countWave = isDefenderDown && phaseTime > 1.0 ? Math.sin(t * 9.5) * 0.35 : 0
-        referee.leftShoulder.rotation.set(-0.46, 0.18, 0.22)
-        referee.leftElbow.rotation.set(-1.12, 0, 0)
-        referee.rightShoulder.rotation.set(
-          -0.46 - Math.max(0, countWave),
-          -0.18,
-          -0.22 - countWave * 0.4
-        )
-        referee.rightElbow.rotation.set(-1.12 + countWave * 0.5, 0, 0)
-      }
-
-      pinStanceFootAndGround(
-        referee,
-        refStanceFoot,
-        refPin,
-        FLOOR_SURFACE_Y,
-        RING_WALK_LIMIT,
-        refTargetYaw,
-        0.09
-      )
 
       // =========================================================
       // SMART RECORDER ANGLE DIRECTOR UPDATE
@@ -1348,8 +1441,8 @@ export default function UndergroundArenaPage() {
           camera.fov = 36 - camPunchZoom
           camera.position
             .copy(hero.root.position)
-            .addScaledVector(dir, -1.15)
-            .addScaledVector(right, 0.56 + swayX)
+            .addScaledVector(dir, -1.25)
+            .addScaledVector(right, 0.58 + swayX)
             .setY(FLOOR_SURFACE_Y + 1.42 + swayY)
           camera.lookAt(rival.root.position.x, FLOOR_SURFACE_Y + 1.15, rival.root.position.z)
         } else if (activeMode === 'rival_low') {
@@ -1358,7 +1451,7 @@ export default function UndergroundArenaPage() {
           camera.fov = 40 - camPunchZoom
           camera.position
             .copy(rival.root.position)
-            .addScaledVector(dir, -0.75)
+            .addScaledVector(dir, -0.85)
             .addScaledVector(right, 1.05 + swayX)
             .setY(FLOOR_SURFACE_Y + 0.88 + swayY)
           camera.lookAt(hero.root.position.x, FLOOR_SURFACE_Y + 1.15, hero.root.position.z)
@@ -1372,18 +1465,18 @@ export default function UndergroundArenaPage() {
             const kdAngle = ringAngle + 1.15
             camera.fov = 42 - camPunchZoom * 0.5
             camera.position.set(
-              midPoint.x + Math.cos(kdAngle) * 2.55 + swayX,
-              FLOOR_SURFACE_Y + 0.85 + swayY,
-              midPoint.z + Math.sin(kdAngle) * 2.55
+              midPoint.x + Math.cos(kdAngle) * 2.6 + swayX,
+              FLOOR_SURFACE_Y + 0.9 + swayY,
+              midPoint.z + Math.sin(kdAngle) * 2.6
             )
             camera.lookAt(midPoint.x, FLOOR_SURFACE_Y + 0.65, midPoint.z)
           } else if (camCut === 0) {
             const a = ringAngle + 1.15
             camera.fov = 38 - camPunchZoom
             camera.position.set(
-              midPoint.x + Math.cos(a) * 2.4 + swayX,
-              FLOOR_SURFACE_Y + 0.98 + swayY,
-              midPoint.z + Math.sin(a) * 2.4
+              midPoint.x + Math.cos(a) * 2.45 + swayX,
+              FLOOR_SURFACE_Y + 1.0 + swayY,
+              midPoint.z + Math.sin(a) * 2.45
             )
             camera.lookAt(midPoint.x, FLOOR_SURFACE_Y + 1.18, midPoint.z)
           } else if (camCut === 1) {
@@ -1392,7 +1485,7 @@ export default function UndergroundArenaPage() {
             camera.fov = 35 - camPunchZoom
             camera.position
               .copy(hero.root.position)
-              .addScaledVector(dir, -1.15)
+              .addScaledVector(dir, -1.2)
               .addScaledVector(right, 0.56 + swayX)
               .setY(FLOOR_SURFACE_Y + 1.38 + swayY)
             camera.lookAt(rival.root.position.x, FLOOR_SURFACE_Y + 1.25, rival.root.position.z)
@@ -1400,9 +1493,9 @@ export default function UndergroundArenaPage() {
             const orbit = ringAngle - 1.2
             camera.fov = 42 - camPunchZoom
             camera.position.set(
-              midPoint.x + Math.cos(orbit) * 2.5 + swayX,
+              midPoint.x + Math.cos(orbit) * 2.55 + swayX,
               FLOOR_SURFACE_Y + 1.22 + Math.sin(t * 3.4) * 0.12,
-              midPoint.z + Math.sin(orbit) * 2.5
+              midPoint.z + Math.sin(orbit) * 2.55
             )
             camera.lookAt(midPoint.x, FLOOR_SURFACE_Y + 1.12, midPoint.z)
           }
@@ -1424,17 +1517,13 @@ export default function UndergroundArenaPage() {
       if (now - lastUiSync > 70) {
         lastUiSync = now
         setCurrentTime(t)
-        const statusPrefix = defenderDamage.staggerTimer > 0 ? 'ROCKED · ' : ''
         if (isIntro) {
-          setComboLabel(
-            t >= TOUCH_GLOVES_START
-              ? 'PRE-BOUT · GLOVE TOUCH'
-              : 'PRE-BOUT · DOUBLE BICEP FLEX'
-          )
+          setComboLabel('FIGHTERS READY')
         } else {
+          const statusPrefix = defenderDamage.staggerTimer > 0 ? 'ROCKED · ' : ''
           setComboLabel(
             fightPhase === 'footwork'
-              ? `${statusPrefix}FOOTWORK · ESTABLISHING RANGE`
+              ? `${statusPrefix}FOOTWORK · CUTTING OFF THE RING`
               : `${statusPrefix}${beat.label}`
           )
         }
@@ -1530,7 +1619,7 @@ export default function UndergroundArenaPage() {
         }}
       />
 
-      {/* Director HUD (Press H to Hide Completely; Canvas Recording Stays Clean Either Way) */}
+      {/* Director HUD */}
       {!hudHidden && (
         <>
           <div
@@ -1568,7 +1657,6 @@ export default function UndergroundArenaPage() {
                 {playing ? 'Pause' : 'Play'}
               </button>
 
-              {/* Built-in Smart Multi-Angle 1080p 60fps MP4 + Audio Recorder */}
               <button
                 onClick={toggleRecording}
                 title="Smart multi-angle 1920x1080 60fps recording with foley audio (Key: R)"
@@ -1687,7 +1775,7 @@ export default function UndergroundArenaPage() {
 
             <div style={{ flex: 1, minWidth: 160, display: 'flex', alignItems: 'center', gap: 10 }}>
               <span style={{ fontFamily: 'monospace', fontSize: 13, color: '#94a3b8' }}>
-                {formatClock(currentTime)} / 1:30
+                {formatClock(currentTime)}
               </span>
               <div
                 style={{
@@ -1700,7 +1788,7 @@ export default function UndergroundArenaPage() {
               >
                 <div
                   style={{
-                    width: `${(currentTime / TOTAL_DURATION) * 100}%`,
+                    width: `${Math.min(100, (currentTime / TOTAL_DURATION) * 100)}%`,
                     height: '100%',
                     background: '#ef4444',
                   }}

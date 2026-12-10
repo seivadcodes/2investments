@@ -5,6 +5,8 @@ export type AnimState =
   | 'walk_natural'
   | 'power_jab'
   | 'jab_cross'
+  | 'combo_123'
+  | 'combo_body_head'
   | 'strafe_left'
   | 'strafe_right'
   | 'sprint_burst'

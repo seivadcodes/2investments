@@ -24,8 +24,22 @@ export function createFootPinState(
   }
 }
 
+// Scratch objects for zero-allocation IK
+const _ikLocalTarget = new THREE.Vector3()
+const _ikLocalPole = new THREE.Vector3()
+const _ikToTarget = new THREE.Vector3()
+const _ikTargetDir = new THREE.Vector3()
+const _ikToPole = new THREE.Vector3()
+const _ikBendDir = new THREE.Vector3()
+const _ikUpperDir = new THREE.Vector3()
+const _ikYAxis = new THREE.Vector3()
+const _ikXAxis = new THREE.Vector3()
+const _ikZAxis = new THREE.Vector3()
+const _ikRotMat = new THREE.Matrix4()
+const _ikQuat = new THREE.Quaternion()
+
 /**
- * Exact Analytical Pole-Vector 2-Bone IK Solver (for Arms).
+ * Twist-Stabilized Analytical Pole-Vector 2-Bone IK Solver (for Arms).
  */
 export function solveArmPoleIK(
   shoulder: THREE.Object3D,
@@ -39,19 +53,22 @@ export function solveArmPoleIK(
   if (blend <= 0.001 || !shoulder.parent) return
   shoulder.parent.updateMatrixWorld(true)
 
-  const localTarget = shoulder.parent.worldToLocal(worldTarget.clone())
-  const localPole = shoulder.parent.worldToLocal(worldPoleTarget.clone())
+  _ikLocalTarget.copy(worldTarget)
+  shoulder.parent.worldToLocal(_ikLocalTarget)
+
+  _ikLocalPole.copy(worldPoleTarget)
+  shoulder.parent.worldToLocal(_ikLocalPole)
 
   const rootPos = shoulder.position
-  const toTarget = localTarget.sub(rootPos)
-  const rawDist = toTarget.length()
+  _ikToTarget.subVectors(_ikLocalTarget, rootPos)
+  const rawDist = _ikToTarget.length()
   if (rawDist < 0.0001) return
 
   const maxReach = (len1 + len2) * 0.992
   const minReach = Math.abs(len1 - len2) + 0.02
   const d = THREE.MathUtils.clamp(rawDist, minReach, maxReach)
 
-  const targetDir = toTarget.clone().normalize()
+  _ikTargetDir.copy(_ikToTarget).divideScalar(rawDist)
 
   const cosAlpha = THREE.MathUtils.clamp(
     (len1 * len1 + d * d - len2 * len2) / (2 * len1 * d),
@@ -67,38 +84,47 @@ export function solveArmPoleIK(
   )
   const beta = Math.acos(cosBeta)
 
-  const toPole = localPole.sub(rootPos)
-  const bendDir = toPole.sub(targetDir.clone().multiplyScalar(toPole.dot(targetDir)))
-  if (bendDir.lengthSq() < 1e-6) {
-    bendDir.set(0, -1, 0)
-  } else {
-    bendDir.normalize()
-  }
+  // Project pole onto plane perpendicular to targetDir with collinearity guard
+  _ikToPole.subVectors(_ikLocalPole, rootPos)
+  _ikBendDir
+    .copy(_ikToPole)
+    .addScaledVector(_ikTargetDir, -_ikToPole.dot(_ikTargetDir))
 
-  const upperDir = targetDir
-    .clone()
+  if (_ikBendDir.lengthSq() < 1e-4) {
+    // Fallback strictly downward/back to prevent 180-degree elbow flips on hooks/uppercuts
+    _ikBendDir.set(0, -1, -0.25)
+    _ikBendDir.addScaledVector(_ikTargetDir, -_ikBendDir.dot(_ikTargetDir))
+  }
+  _ikBendDir.normalize()
+
+  _ikUpperDir
+    .copy(_ikTargetDir)
     .multiplyScalar(cosAlpha)
-    .add(bendDir.clone().multiplyScalar(sinAlpha))
+    .addScaledVector(_ikBendDir, sinAlpha)
     .normalize()
 
-  const yAxis = upperDir.clone().negate()
-  const xAxis = new THREE.Vector3().crossVectors(upperDir, bendDir)
-  if (xAxis.lengthSq() < 1e-6) {
-    xAxis.set(1, 0, 0)
+  // Strictly orthonormal right-handed basis: -Y along upper arm, +Z bends back toward target
+  _ikYAxis.copy(_ikUpperDir).negate()
+  _ikXAxis.crossVectors(_ikUpperDir, _ikBendDir)
+  if (_ikXAxis.lengthSq() < 1e-6) {
+    _ikXAxis.set(1, 0, 0)
   } else {
-    xAxis.normalize()
+    _ikXAxis.normalize()
   }
-  const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize()
+  _ikZAxis.crossVectors(_ikXAxis, _ikYAxis).normalize()
 
-  const rotMatrix = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis)
-  const ikQuat = new THREE.Quaternion().setFromRotationMatrix(rotMatrix)
+  _ikRotMat.makeBasis(_ikXAxis, _ikYAxis, _ikZAxis)
+  _ikQuat.setFromRotationMatrix(_ikRotMat)
 
-  shoulder.quaternion.slerp(ikQuat, blend)
+  shoulder.quaternion.slerp(_ikQuat, blend)
 
+  // Strictly hinge elbow on X axis only (zero Y/Z forearm twist)
   const targetElbowX = -(Math.PI - beta)
-  elbow.rotation.x = THREE.MathUtils.lerp(elbow.rotation.x, targetElbowX, blend)
-  elbow.rotation.y = THREE.MathUtils.lerp(elbow.rotation.y, 0, blend)
-  elbow.rotation.z = THREE.MathUtils.lerp(elbow.rotation.z, 0, blend)
+  elbow.rotation.set(
+    THREE.MathUtils.lerp(elbow.rotation.x, targetElbowX, blend),
+    0,
+    0
+  )
 }
 
 /**
