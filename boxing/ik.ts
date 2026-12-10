@@ -9,7 +9,12 @@ export interface FootPinState {
   hasLockedFoot: boolean
 }
 
-export function createFootPinState(floorY = 0.02, startX = 0, startZ = 0, startYaw = 0): FootPinState {
+export function createFootPinState(
+  floorY = 0.02,
+  startX = 0,
+  startZ = 0,
+  startYaw = 0
+): FootPinState {
   return {
     worldPos: new THREE.Vector3(startX, floorY, startZ),
     facingYaw: startYaw,
@@ -192,20 +197,18 @@ export function enforceFloorContact(
 }
 
 /**
- * Zero-Slide World-Space Stance-Foot Pinning & Grounding Solver.
- * Translates and rotates the character strictly around the planted ball-of-foot
- * so feet never skate across the floor.
+ * Zero-Slide, Zero-Jitter World-Space Stance-Foot Pinning & Grounding Solver.
  */
 export function pinStanceFootAndGround(
   rig: BoxerRig,
   stanceFoot: 'left' | 'right' | 'none',
   pinState: FootPinState,
   floorY = 0.02,
-  arenaLimit = 3.1,
+  arenaLimit = 3.4,
   desiredFacingYaw?: number,
-  turnRate = 0.14
+  turnRate = 0.12
 ) {
-  // 1. Smoothly pivot facingYaw BEFORE pinning so rotation occurs around the planted foot
+  // 1. Smoothly pivot facingYaw BEFORE pinning so turns happen around the planted ball of foot
   if (desiredFacingYaw !== undefined) {
     let angleDiff = desiredFacingYaw - pinState.facingYaw
     while (angleDiff > Math.PI) angleDiff -= Math.PI * 2
@@ -213,21 +216,11 @@ export function pinStanceFootAndGround(
     pinState.facingYaw += angleDiff * turnRate
   }
 
-  // Keep steering back toward center if approaching the ring boundary
-  const distFromCenter = Math.hypot(pinState.worldPos.x, pinState.worldPos.z)
-  if (distFromCenter > arenaLimit) {
-    const toCenterYaw = Math.atan2(-pinState.worldPos.x, -pinState.worldPos.z)
-    let centerDiff = toCenterYaw - pinState.facingYaw
-    while (centerDiff > Math.PI) centerDiff -= Math.PI * 2
-    while (centerDiff < -Math.PI) centerDiff += Math.PI * 2
-    pinState.facingYaw += centerDiff * 0.08
-  }
-
   rig.root.position.copy(pinState.worldPos)
   rig.root.rotation.set(0, pinState.facingYaw, 0)
   rig.root.updateMatrixWorld(true)
 
-  // 2. Pin planted ball-of-foot in world (X, Z) so all translation comes from real steps
+  // 2. Pin planted ball-of-foot in world (X, Z) so translation comes strictly from real strides
   if (stanceFoot === 'none') {
     pinState.hasLockedFoot = false
     pinState.plantedFoot = 'none'
@@ -245,11 +238,23 @@ export function pinStanceFootAndGround(
     }
   }
 
+  // Soft boundary clamp only if physically hitting the cage fence
+  const distFromCenter = Math.hypot(pinState.worldPos.x, pinState.worldPos.z)
+  if (distFromCenter > arenaLimit) {
+    const scale = arenaLimit / distFromCenter
+    const newX = pinState.worldPos.x * scale
+    const newZ = pinState.worldPos.z * scale
+    pinState.lockedFootWorldPos.x += newX - pinState.worldPos.x
+    pinState.lockedFootWorldPos.z += newZ - pinState.worldPos.z
+    pinState.worldPos.x = newX
+    pinState.worldPos.z = newZ
+  }
+
   rig.root.position.copy(pinState.worldPos)
   rig.root.rotation.set(0, pinState.facingYaw, 0)
   rig.root.updateMatrixWorld(true)
 
-  // 3. Snap lowest foot contact marker cleanly to floorY
+  // 3. Delta-adjust Y cleanly to floorY (fixes the 60Hz vertical oscillation)
   let lowestY = Infinity
   ;[
     rig.leftHeel,
@@ -264,8 +269,8 @@ export function pinStanceFootAndGround(
   })
 
   if (Number.isFinite(lowestY)) {
-    pinState.worldPos.y = floorY + (floorY - lowestY)
-    rig.root.position.copy(pinState.worldPos)
+    pinState.worldPos.y += floorY - lowestY
+    rig.root.position.y = pinState.worldPos.y
     rig.root.updateMatrixWorld(true)
   }
 }
