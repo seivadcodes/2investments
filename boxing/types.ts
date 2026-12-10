@@ -13,12 +13,6 @@ export type AnimState =
 export interface BoxerArchetype {
   id: string
   name: string
-  skinHex: number
-  trunksHex: number
-  trimHex: number
-  gloveHex: number
-  bootHex: number
-  hairStyle: 'fade' | 'cornrows' | 'bald'
   shoulderSpan: number
   torsoScale: number
   limbThickness: number
@@ -26,6 +20,7 @@ export interface BoxerArchetype {
   forearmLen: number
   thighLen: number
   shinLen: number
+  buildBody: (rig: BoxerRig) => void
 }
 
 export interface BoxerRig {
@@ -41,28 +36,28 @@ export interface BoxerRig {
   leftShoulder: THREE.Group
   leftElbow: THREE.Group
   leftWrist: THREE.Group
-  leftFist: THREE.Object3D
+  leftFist: THREE.Group
   rightClavicle: THREE.Group
   rightShoulder: THREE.Group
   rightElbow: THREE.Group
   rightWrist: THREE.Group
-  rightFist: THREE.Object3D
+  rightFist: THREE.Group
   // Legs & Ground Contact Markers
   leftHip: THREE.Group
   leftKnee: THREE.Group
   leftAnkle: THREE.Group
-  leftFoot: THREE.Group // Alias to leftAnkle for 90s arena compatibility
+  leftFoot: THREE.Group
   leftHeel: THREE.Object3D
   leftBall: THREE.Object3D
   leftToe: THREE.Object3D
   rightHip: THREE.Group
   rightKnee: THREE.Group
   rightAnkle: THREE.Group
-  rightFoot: THREE.Group // Alias to rightAnkle for 90s arena compatibility
+  rightFoot: THREE.Group
   rightHeel: THREE.Object3D
   rightBall: THREE.Object3D
   rightToe: THREE.Object3D
-  // Combat Hit Targets (for 2-fighter arena IK)
+  // Combat Hit Targets
   chinTarget: THREE.Object3D
   templeTarget: THREE.Object3D
   bodyTarget: THREE.Object3D

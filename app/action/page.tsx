@@ -2,33 +2,17 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { AnimState, BoxerRig } from '../../boxing/types'
+import { CHARACTERS } from '../../boxing/characters'
+import { buildBoxer } from '../../boxing/buildBoxer'
+import { enforceFloorContact } from '../../boxing/ik'
+import {
+  applyBoxerPose,
+  applyTechnicalStandUpPose,
+  whiplashCurve,
+} from '../../boxing/animations'
 
 type CameraMode = 'auto' | 'free' | 'wide' | 'hero_ots' | 'rival_low' | 'top'
-
-interface FighterRig {
-  root: THREE.Group
-  hips: THREE.Group
-  chest: THREE.Group
-  neck: THREE.Group
-  headTop: THREE.Object3D
-  leftShoulder: THREE.Group
-  leftElbow: THREE.Group
-  leftFist: THREE.Object3D
-  rightShoulder: THREE.Group
-  rightElbow: THREE.Group
-  rightFist: THREE.Object3D
-  leftHip: THREE.Group
-  leftKnee: THREE.Group
-  leftFoot: THREE.Group
-  leftToe: THREE.Object3D
-  rightHip: THREE.Group
-  rightKnee: THREE.Group
-  rightFoot: THREE.Group
-  rightToe: THREE.Object3D
-  chinTarget: THREE.Object3D
-  templeTarget: THREE.Object3D
-  bodyTarget: THREE.Object3D
-}
 
 interface Droplet {
   mesh: THREE.Mesh
@@ -37,116 +21,112 @@ interface Droplet {
   isCrimson: boolean
 }
 
+interface BoxingBeat {
+  label: string
+  duration: number
+  attackerSide: 'hero' | 'rival'
+  attackerMove: AnimState
+  defenderMove: AnimState
+  targetPart: 'chin' | 'body'
+  hitWaves: { u: number; limb: 'left' | 'right'; severity: 'light' | 'heavy' | 'crushing' }[]
+  isKnockdown?: boolean
+}
+
 const TOTAL_DURATION = 90
 const CANVAS_Y = 0.25
 const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
 
-// Exact segment lengths matching the mesh geometry
-const UPPER_ARM_LEN = 0.27
-const FOREARM_LEN = 0.29
-const THIGH_LEN = 0.41
-const SHIN_LEN = 0.42
-
 const CAMERA_OPTIONS: { id: CameraMode; label: string; keyHint: string }[] = [
   { id: 'auto', label: 'Auto Cut', keyHint: '1' },
   { id: 'free', label: 'Free Orbit (Mouse)', keyHint: '2' },
-  { id: 'wide', label: 'Cage Wide', keyHint: '3' },
+  { id: 'wide', label: 'Ring Wide', keyHint: '3' },
   { id: 'hero_ots', label: 'Hero OTS', keyHint: '4' },
   { id: 'rival_low', label: 'Rival Low', keyHint: '5' },
   { id: 'top', label: 'Overhead', keyHint: '6' },
 ]
 
-const COMBO_NAMES = [
-  'EXCHANGE 01 · SNAP JAB → OVERHAND CROSS',
-  'EXCHANGE 02 · WHIPPING HIGH HEAD KICK TO TEMPLE',
-  'EXCHANGE 03 · RIVAL SPINNING ELBOW SLASH',
-  'EXCHANGE 04 · LIVER HOOK → UPPERCUT LAUNCH',
-  'EXCHANGE 05 · RIVAL SWITCH HEAD KICK AMBUSH',
-  'EXCHANGE 06 · MUAY THAI CLINCH KNEE TO RIBS',
-  'EXCHANGE 07 · HEAVY KNOCKDOWN! TECHNICAL STAND-UP RECOVERY',
-  'EXCHANGE 08 · SPINNING WHEEL HEAD KICK FINISHER',
+// Pure boxing choreography using the exact cycle durations from `applyBoxerPose`
+const BOXING_BEATS: BoxingBeat[] = [
+  {
+    label: 'EXCHANGE 01 · VIPER STEP-IN RAMROD JAB',
+    duration: 1.05,
+    attackerSide: 'hero',
+    attackerMove: 'power_jab',
+    defenderMove: 'idle_guard',
+    targetPart: 'chin',
+    hitWaves: [{ u: 0.21, limb: 'left', severity: 'light' }],
+  },
+  {
+    label: 'EXCHANGE 02 · VIPER HEAVY 1–2 JAB → CROSS',
+    duration: 1.48,
+    attackerSide: 'hero',
+    attackerMove: 'jab_cross',
+    defenderMove: 'strafe_right',
+    targetPart: 'chin',
+    hitWaves: [
+      { u: 0.11, limb: 'left', severity: 'light' },
+      { u: 0.43, limb: 'right', severity: 'heavy' },
+    ],
+  },
+  {
+    label: 'EXCHANGE 03 · SLUGGER COUNTER JAB → CROSS',
+    duration: 1.48,
+    attackerSide: 'rival',
+    attackerMove: 'jab_cross',
+    defenderMove: 'strafe_left',
+    targetPart: 'chin',
+    hitWaves: [
+      { u: 0.11, limb: 'left', severity: 'light' },
+      { u: 0.43, limb: 'right', severity: 'heavy' },
+    ],
+  },
+  {
+    label: 'EXCHANGE 04 · VIPER OUTSIDE SLIP → LIVER HOOK',
+    duration: 1.4,
+    attackerSide: 'hero',
+    attackerMove: 'slip_hook',
+    defenderMove: 'idle_guard',
+    targetPart: 'body',
+    hitWaves: [{ u: 0.35, limb: 'left', severity: 'crushing' }],
+  },
+  {
+    label: 'EXCHANGE 05 · SLUGGER STEP-IN POWER JAB',
+    duration: 1.05,
+    attackerSide: 'rival',
+    attackerMove: 'power_jab',
+    defenderMove: 'strafe_left',
+    targetPart: 'chin',
+    hitWaves: [{ u: 0.21, limb: 'left', severity: 'heavy' }],
+  },
+  {
+    label: 'EXCHANGE 06 · SLUGGER OUTSIDE SLIP → BODY HOOK',
+    duration: 1.4,
+    attackerSide: 'rival',
+    attackerMove: 'slip_hook',
+    defenderMove: 'idle_guard',
+    targetPart: 'body',
+    hitWaves: [{ u: 0.35, limb: 'left', severity: 'crushing' }],
+  },
+  {
+    label: 'EXCHANGE 07 · KNOCKDOWN 1–2 CROSS! RECOVERY',
+    duration: 2.8,
+    attackerSide: 'hero',
+    attackerMove: 'jab_cross',
+    defenderMove: 'idle_guard',
+    targetPart: 'chin',
+    hitWaves: [{ u: 0.22, limb: 'right', severity: 'crushing' }],
+    isKnockdown: true,
+  },
 ]
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
-  return t * t * (3 - 2 * t)
-}
-
-/**
- * Staggered Kinetic Chain Curve:
- * Delays start time from Ground (0.00) -> Hips (0.04) -> Ribs (0.08) -> Fist/Foot (0.11)
- * while locking peak extension at u = 0.34 for explosive whip acceleration.
- */
-function chainCurve(u: number, delay = 0): number {
-  if (u <= 0) return 0
-  const start = 0.13 + delay
-  if (u < start) return -0.14 * Math.sin((u / start) * Math.PI)
-  if (u < 0.34) return Math.pow((u - start) / (0.34 - start), 0.38)
-  if (u < 0.5) return 1.0
-  return Math.max(0, 1 - Math.pow((u - 0.5) / 0.5, 1.3))
-}
-
-function whiplashCurve(u: number, triggerPoint = 0.33): number {
-  if (u < triggerPoint) return 0
-  const p = (u - triggerPoint) / (1 - triggerPoint)
-  return Math.sin(Math.min(1, p * 1.9) * Math.PI) * Math.exp(-p * 1.15)
-}
-
-/**
- * Analytic Two-Bone IK Solver (Law of Cosines)
- * Orients a 2-segment limb (shoulder->elbow->fist or hip->knee->foot)
- * so the end-effector lands accurately on `worldTarget`.
- */
-function solveTwoBoneLimbIK(
-  rootJoint: THREE.Group,
-  midJoint: THREE.Group,
-  worldTarget: THREE.Vector3,
-  len1: number,
-  len2: number,
-  bendSign: 1 | -1,
-  blend: number,
-  poleOffset = new THREE.Vector3(0, 0, 0)
-) {
-  if (blend <= 0.001) return
-  rootJoint.parent?.updateMatrixWorld(true)
-
-  const localTarget = rootJoint.parent!.worldToLocal(worldTarget.clone())
-  const toTarget = localTarget.sub(rootJoint.position)
-  const rawDist = toTarget.length()
-  if (rawDist < 0.0001) return
-
-  const maxReach = (len1 + len2) * 0.985
-  const minReach = Math.abs(len1 - len2) + 0.04
-  const d = THREE.MathUtils.clamp(rawDist, minReach, maxReach)
-
-  const alpha = Math.acos(
-    THREE.MathUtils.clamp((len1 * len1 + d * d - len2 * len2) / (2 * len1 * d), -1, 1)
-  )
-  const beta = Math.acos(
-    THREE.MathUtils.clamp((len1 * len1 + len2 * len2 - d * d) / (2 * len1 * len2), -1, 1)
-  )
-  const targetMidX = bendSign * (Math.PI - beta)
-
-  const baseQuat = new THREE.Quaternion().setFromUnitVectors(
-    new THREE.Vector3(0, -1, 0),
-    toTarget.normalize()
-  )
-  const offsetQuat = new THREE.Quaternion().setFromEuler(
-    new THREE.Euler(-bendSign * alpha + poleOffset.x, poleOffset.y, poleOffset.z, 'XYZ')
-  )
-
-  rootJoint.quaternion.slerp(baseQuat.multiply(offsetQuat), blend)
-  midJoint.rotation.x = THREE.MathUtils.lerp(midJoint.rotation.x, targetMidX, blend)
-  midJoint.rotation.y = THREE.MathUtils.lerp(midJoint.rotation.y, 0, blend)
-  midJoint.rotation.z = THREE.MathUtils.lerp(midJoint.rotation.z, 0, blend)
-}
+const CYCLE_DURATION = BOXING_BEATS.reduce((acc, b) => acc + b.duration, 0)
 
 export default function UndergroundArenaPage() {
   const mountRef = useRef<HTMLDivElement>(null)
   const [playing, setPlaying] = useState(true)
   const [currentTime, setCurrentTime] = useState(0)
   const [hudHidden, setHudHidden] = useState(false)
-  const [comboLabel, setComboLabel] = useState(COMBO_NAMES[0])
+  const [comboLabel, setComboLabel] = useState(BOXING_BEATS[0].label)
   const [audioEnabled, setAudioEnabled] = useState(true)
   const [audioUnlocked, setAudioUnlocked] = useState(false)
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1)
@@ -183,7 +163,7 @@ export default function UndergroundArenaPage() {
     let raf = 0
 
     // =========================================================
-    // GUARANTEED-TRIGGER COMBAT FOLEY ENGINE (SPEED-ADAPTIVE)
+    // COMBAT FOLEY ENGINE
     // =========================================================
     let audioCtx: AudioContext | null = null
     const triggeredWaves = triggeredWavesRef.current
@@ -229,13 +209,20 @@ export default function UndergroundArenaPage() {
               ? 155
               : 195
       const subDur =
-        (severity === 'crushing' || severity === 'mat_slam' ? 0.44 : severity === 'heavy' ? 0.26 : 0.14) /
-        Math.max(0.5, pitchScale)
+        (severity === 'crushing' || severity === 'mat_slam'
+          ? 0.44
+          : severity === 'heavy'
+            ? 0.26
+            : 0.14) / Math.max(0.5, pitchScale)
 
       osc.frequency.setValueAtTime(baseFreq * pitchScale, now)
       osc.frequency.exponentialRampToValueAtTime(18 * pitchScale, now + subDur)
       g.gain.setValueAtTime(
-        severity === 'crushing' || severity === 'mat_slam' ? 0.65 : severity === 'heavy' ? 0.45 : 0.28,
+        severity === 'crushing' || severity === 'mat_slam'
+          ? 0.65
+          : severity === 'heavy'
+            ? 0.45
+            : 0.28,
         now
       )
       g.gain.exponentialRampToValueAtTime(0.001, now + subDur)
@@ -245,7 +232,11 @@ export default function UndergroundArenaPage() {
       osc.stop(now + subDur + 0.02)
 
       const dur = severity === 'crushing' ? 0.22 : 0.12
-      const buf = audioCtx.createBuffer(1, Math.floor(audioCtx.sampleRate * dur), audioCtx.sampleRate)
+      const buf = audioCtx.createBuffer(
+        1,
+        Math.floor(audioCtx.sampleRate * dur),
+        audioCtx.sampleRate
+      )
       const data = buf.getChannelData(0)
       for (let i = 0; i < data.length; i++) {
         const env = Math.exp(-i / (audioCtx.sampleRate * (severity === 'crushing' ? 0.038 : 0.02)))
@@ -260,7 +251,10 @@ export default function UndergroundArenaPage() {
       filter.Q.value = 1.5
 
       const nGain = audioCtx.createGain()
-      nGain.gain.setValueAtTime(severity === 'mat_slam' ? 0.16 : severity === 'crushing' ? 0.45 : 0.28, now)
+      nGain.gain.setValueAtTime(
+        severity === 'mat_slam' ? 0.16 : severity === 'crushing' ? 0.45 : 0.28,
+        now
+      )
       nGain.gain.exponentialRampToValueAtTime(0.001, now + dur)
       noise.connect(filter)
       filter.connect(nGain)
@@ -325,9 +319,6 @@ export default function UndergroundArenaPage() {
     camera.position.set(0, 2.2, 3.8)
     scene.add(camera)
 
-    // =========================================================
-    // INTERACTIVE MOUSE ORBIT CONTROLS
-    // =========================================================
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
     controls.dampingFactor = 0.07
@@ -338,7 +329,7 @@ export default function UndergroundArenaPage() {
     controls.enabled = false
 
     // =========================================================
-    // UNDERGROUND FIGHT ARENA & OCTAGON CAGE
+    // FIGHT ARENA & CAGE
     // =========================================================
     scene.add(new THREE.HemisphereLight(0x334155, 0x05070a, 0.65))
 
@@ -375,14 +366,13 @@ export default function UndergroundArenaPage() {
     arenaBase.receiveShadow = true
     scene.add(arenaBase)
 
-    const canvasMat = new THREE.MeshStandardMaterial({
-      color: 0x1c2029,
-      roughness: 0.78,
-      metalness: 0.08,
-    })
     const fightCanvas = new THREE.Mesh(
       new THREE.CylinderGeometry(ARENA_RADIUS, ARENA_RADIUS, 0.02, 8),
-      canvasMat
+      new THREE.MeshStandardMaterial({
+        color: 0x1c2029,
+        roughness: 0.78,
+        metalness: 0.08,
+      })
     )
     fightCanvas.position.y = CANVAS_Y + 0.01
     fightCanvas.receiveShadow = true
@@ -454,271 +444,11 @@ export default function UndergroundArenaPage() {
       scene.add(fence)
     }
 
-    const truss = new THREE.Mesh(
-      new THREE.RingGeometry(3.2, 3.45, 8),
-      new THREE.MeshBasicMaterial({ color: 0x1e293b, side: THREE.DoubleSide })
-    )
-    truss.rotation.x = Math.PI / 2
-    truss.position.y = 7.8
-    scene.add(truss)
-
     // =========================================================
-    // HIGH-DETAIL ANATOMICAL FIGHTER RIG
+    // BUILD FIGHTERS FROM SHARED BOXING MODULE
     // =========================================================
-    const createFighter = (
-      skinHex: number,
-      shortsHex: number,
-      trimHex: number,
-      gloveHex: number
-    ): FighterRig => {
-      const root = new THREE.Group()
-      scene.add(root)
-
-      const skinMat = new THREE.MeshStandardMaterial({
-        color: skinHex,
-        roughness: 0.3,
-        metalness: 0.08,
-      })
-      const shortsMat = new THREE.MeshStandardMaterial({
-        color: shortsHex,
-        roughness: 0.55,
-        metalness: 0.12,
-      })
-      const trimMat = new THREE.MeshStandardMaterial({ color: trimHex, roughness: 0.45 })
-      const gloveMat = new THREE.MeshStandardMaterial({
-        color: gloveHex,
-        roughness: 0.35,
-        metalness: 0.15,
-      })
-      const wrapMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.8 })
-      const hairMat = new THREE.MeshStandardMaterial({ color: 0x090a0f, roughness: 0.9 })
-
-      const hips = new THREE.Group()
-      hips.position.y = 0.86
-      root.add(hips)
-
-      const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.175, 0.22, 16), shortsMat)
-      pelvis.scale.set(1.16, 1, 0.76)
-      pelvis.castShadow = true
-      hips.add(pelvis)
-
-      const waistband = new THREE.Mesh(new THREE.CylinderGeometry(0.168, 0.168, 0.055, 16), trimMat)
-      waistband.scale.set(1.17, 1, 0.77)
-      waistband.position.y = 0.09
-      hips.add(waistband)
-
-      const chest = new THREE.Group()
-      chest.position.y = 0.11
-      hips.add(chest)
-
-      const abdomen = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.155, 0.24, 16), skinMat)
-      abdomen.scale.set(1.08, 1, 0.68)
-      abdomen.position.y = 0.11
-      abdomen.castShadow = true
-      chest.add(abdomen)
-
-      const upperTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.225, 0.175, 0.28, 18), skinMat)
-      upperTorso.scale.set(1.16, 1, 0.7)
-      upperTorso.position.y = 0.34
-      upperTorso.castShadow = true
-      chest.add(upperTorso)
-
-      ;[-1, 1].forEach((side) => {
-        const pec = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 12), skinMat)
-        pec.scale.set(1.15, 0.85, 0.55)
-        pec.position.set(side * 0.095, 0.36, 0.115)
-        chest.add(pec)
-      })
-
-      const bodyTarget = new THREE.Object3D()
-      bodyTarget.position.set(0, 0.22, 0.15)
-      chest.add(bodyTarget)
-
-      const neck = new THREE.Group()
-      neck.position.y = 0.49
-      chest.add(neck)
-
-      const neckCyl = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.072, 0.11, 14), skinMat)
-      neckCyl.position.y = 0.045
-      neck.add(neckCyl)
-
-      const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.11, 18, 18), skinMat)
-      cranium.scale.set(0.86, 1.12, 0.98)
-      cranium.position.y = 0.185
-      cranium.castShadow = true
-      neck.add(cranium)
-
-      const headTop = new THREE.Object3D()
-      headTop.position.set(0, 0.29, -0.04)
-      neck.add(headTop)
-
-      const jaw = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.052, 0.09, 12), skinMat)
-      jaw.scale.set(1.05, 1, 1.15)
-      jaw.position.set(0, 0.118, 0.025)
-      neck.add(jaw)
-
-      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.022, 0.04), skinMat)
-      brow.position.set(0, 0.195, 0.095)
-      neck.add(brow)
-
-      const nose = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.045, 6), skinMat)
-      nose.rotation.x = 0.35
-      nose.position.set(0, 0.165, 0.112)
-      neck.add(nose)
-
-      ;[-1, 1].forEach((side) => {
-        const ear = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), skinMat)
-        ear.scale.set(0.45, 1.1, 0.75)
-        ear.position.set(side * 0.094, 0.175, -0.005)
-        neck.add(ear)
-      })
-
-      const hair = new THREE.Mesh(new THREE.SphereGeometry(0.113, 16, 14), hairMat)
-      hair.scale.set(0.88, 0.88, 1.02)
-      hair.position.set(0, 0.215, -0.012)
-      neck.add(hair)
-
-      const chinTarget = new THREE.Object3D()
-      chinTarget.position.set(0, 0.12, 0.12)
-      neck.add(chinTarget)
-
-      const templeTarget = new THREE.Object3D()
-      templeTarget.position.set(0.09, 0.19, 0.04)
-      neck.add(templeTarget)
-
-      const buildArm = (side: -1 | 1) => {
-        const shoulder = new THREE.Group()
-        shoulder.position.set(side * 0.26, 0.43, 0)
-        chest.add(shoulder)
-
-        const delt = new THREE.Mesh(new THREE.SphereGeometry(0.076, 14, 14), skinMat)
-        delt.scale.set(1.05, 1.15, 1.05)
-        shoulder.add(delt)
-
-        const upper = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.066, 0.052, UPPER_ARM_LEN, 14),
-          skinMat
-        )
-        upper.position.y = -UPPER_ARM_LEN * 0.5
-        upper.castShadow = true
-        shoulder.add(upper)
-
-        const elbow = new THREE.Group()
-        elbow.position.y = -UPPER_ARM_LEN
-        shoulder.add(elbow)
-
-        const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.048, 12, 12), skinMat)
-        elbow.add(elbowJoint)
-
-        const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.036, 0.25, 14), skinMat)
-        forearm.position.y = -0.125
-        forearm.castShadow = true
-        elbow.add(forearm)
-
-        const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.04, 0.055, 12), wrapMat)
-        wrist.position.y = -0.24
-        elbow.add(wrist)
-
-        const fist = new THREE.Mesh(new THREE.SphereGeometry(0.062, 12, 12), gloveMat)
-        fist.scale.set(0.95, 1.1, 1.15)
-        fist.position.y = -FOREARM_LEN
-        fist.castShadow = true
-        elbow.add(fist)
-
-        return { shoulder, elbow, fist }
-      }
-
-      const lArm = buildArm(-1)
-      const rArm = buildArm(1)
-
-      const buildLeg = (side: -1 | 1) => {
-        const hip = new THREE.Group()
-        hip.position.set(side * 0.115, -0.05, 0)
-        hips.add(hip)
-
-        const shortLeg = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.098, 0.105, 0.22, 14),
-          shortsMat
-        )
-        shortLeg.position.y = -0.1
-        shortLeg.castShadow = true
-        hip.add(shortLeg)
-
-        const thigh = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.09, 0.066, THIGH_LEN, 14),
-          skinMat
-        )
-        thigh.position.y = -THIGH_LEN * 0.5
-        thigh.castShadow = true
-        hip.add(thigh)
-
-        const knee = new THREE.Group()
-        knee.position.y = -THIGH_LEN
-        hip.add(knee)
-
-        const kneeCap = new THREE.Mesh(new THREE.SphereGeometry(0.06, 12, 12), skinMat)
-        knee.add(kneeCap)
-
-        const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.044, 0.41, 14), skinMat)
-        shin.position.y = -0.205
-        shin.castShadow = true
-        knee.add(shin)
-
-        const ankleWrap = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.048, 0.052, 0.09, 12),
-          wrapMat
-        )
-        ankleWrap.position.y = -0.37
-        knee.add(ankleWrap)
-
-        // Dedicated ankle pivot group so foot/toe rotations stay exact
-        const foot = new THREE.Group()
-        foot.position.set(0, -SHIN_LEN + 0.028, 0)
-        knee.add(foot)
-
-        const footMesh = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.055, 0.23), skinMat)
-        footMesh.position.set(0, 0, 0.055)
-        footMesh.castShadow = true
-        foot.add(footMesh)
-
-        const toe = new THREE.Object3D()
-        toe.position.set(0, -0.0275, 0.165)
-        foot.add(toe)
-
-        return { hip, knee, foot, toe }
-      }
-
-      const lLeg = buildLeg(-1)
-      const rLeg = buildLeg(1)
-
-      return {
-        root,
-        hips,
-        chest,
-        neck,
-        headTop,
-        leftShoulder: lArm.shoulder,
-        leftElbow: lArm.elbow,
-        leftFist: lArm.fist,
-        rightShoulder: rArm.shoulder,
-        rightElbow: rArm.elbow,
-        rightFist: rArm.fist,
-        leftHip: lLeg.hip,
-        leftKnee: lLeg.knee,
-        leftFoot: lLeg.foot,
-        leftToe: lLeg.toe,
-        rightHip: rLeg.hip,
-        rightKnee: rLeg.knee,
-        rightFoot: rLeg.foot,
-        rightToe: rLeg.toe,
-        chinTarget,
-        templeTarget,
-        bodyTarget,
-      }
-    }
-
-    const hero = createFighter(0x633b24, 0xf1f5f9, 0xd97706, 0x0f172a)
-    const rival = createFighter(0x3b2113, 0x090d16, 0x991b1b, 0x7f1d1d)
+    const hero: BoxerRig = buildBoxer(scene, CHARACTERS.agile)
+    const rival: BoxerRig = buildBoxer(scene, CHARACTERS.slugger)
 
     // =========================================================
     // SWEAT/CRIMSON SPRAY & PERSISTENT CANVAS SPLATTERS
@@ -804,232 +534,8 @@ export default function UndergroundArenaPage() {
       }
     }
 
-    const applyCombatGuard = (f: FighterRig, bounce: number) => {
-      f.root.rotation.set(0, 0, 0)
-      f.hips.position.set(0, 0.84 + bounce, 0)
-      f.hips.rotation.set(0, 0.42, 0)
-      f.chest.rotation.set(0.14, -0.2, 0)
-      f.neck.rotation.set(-0.1, -0.22, 0)
-
-      f.leftShoulder.rotation.set(-1.28, 0.2, 0.26)
-      f.leftElbow.rotation.set(-1.88, 0, 0)
-
-      f.rightShoulder.rotation.set(-1.22, -0.2, -0.26)
-      f.rightElbow.rotation.set(-1.98, 0, 0)
-
-      f.leftHip.rotation.set(-0.36, -0.22, -0.09)
-      f.leftKnee.rotation.set(0.48, 0, 0)
-      f.leftFoot.rotation.set(-0.12, 0, 0)
-
-      f.rightHip.rotation.set(0.36, -0.22, 0.09)
-      f.rightKnee.rotation.set(0.52, 0, 0)
-      f.rightFoot.rotation.set(-0.88, 0, 0)
-    }
-
-    /**
-     * SMOOTH 5-STAGE BIOMECHANICAL KNOCKDOWN & TECHNICAL STAND-UP (ZERO SEIZURE / ZERO SINKING)
-     * Stage 1 (0.00..0.10): Chin snap & knees buckling downward
-     * Stage 2 (0.10..0.26): Heavy gravity fall onto back + single damped mat settle
-     * Stage 3 (0.26..0.46): Momentary stun stillness -> rolling onto right hip & bracing base hand
-     * Stage 4 (0.46..0.74): Planting left foot flat & pushing hips up via base hand + lead leg
-     * Stage 5 (0.74..1.00): Threading rear leg back into balanced combat guard
-     */
-    const applyTechnicalStandUpPose = (f: FighterRig, kd: number) => {
-      if (kd < 0.1) {
-        // Stage 1: Chin snap & knees buckling downward
-        const p = smoothstep(0.0, 0.1, kd)
-        f.hips.position.set(0, THREE.MathUtils.lerp(0.84, 0.62, p), -0.14 * p)
-        f.hips.rotation.set(-0.22 * p, 0.42 * (1 - p * 0.5), 0.08 * p)
-        f.chest.rotation.set(0.14 - 0.38 * p, -0.2 * (1 - p), 0)
-        f.neck.rotation.set(-0.48 * p, 0.35 * p, 0)
-
-        f.leftShoulder.rotation.set(-1.28 + 0.6 * p, 0.2, 0.26 + 0.35 * p)
-        f.leftElbow.rotation.set(-1.88 + 0.9 * p, 0, 0)
-        f.rightShoulder.rotation.set(-1.22 + 0.65 * p, -0.2, -0.26 - 0.4 * p)
-        f.rightElbow.rotation.set(-1.98 + 1.0 * p, 0, 0)
-
-        f.leftHip.rotation.set(-0.36 - 0.55 * p, -0.15, -0.09)
-        f.leftKnee.rotation.set(0.48 + 0.85 * p, 0, 0)
-        f.leftFoot.rotation.set(-0.3 * p, 0, 0)
-        f.rightHip.rotation.set(0.36 - 0.65 * p, -0.15, 0.09)
-        f.rightKnee.rotation.set(0.52 + 0.8 * p, 0, 0)
-        f.rightFoot.rotation.set(-0.5 * p, 0, 0)
-      } else if (kd < 0.26) {
-        // Stage 2: Smooth gravity fall onto canvas + heavy damped mat settle
-        const raw = (kd - 0.1) / 0.16
-        const p = smoothstep(0, 1, Math.min(1, raw * 1.15))
-        const settle = raw > 0.78 ? Math.sin(((raw - 0.78) / 0.22) * Math.PI) * 0.025 : 0
-
-        f.hips.position.set(
-          0,
-          THREE.MathUtils.lerp(0.62, 0.14, p) + settle,
-          THREE.MathUtils.lerp(-0.14, -0.62, p)
-        )
-        f.hips.rotation.set(
-          THREE.MathUtils.lerp(-0.22, -Math.PI * 0.46, p),
-          0.21 * (1 - p),
-          0.08 * (1 - p)
-        )
-        f.chest.rotation.set(THREE.MathUtils.lerp(-0.24, 0.06, p) - settle * 1.8, 0, 0)
-        f.neck.rotation.set(
-          THREE.MathUtils.lerp(-0.48, 0.14, p) - settle * 2.2,
-          0.35 * (1 - p * 0.5),
-          0
-        )
-
-        f.leftShoulder.rotation.set(
-          THREE.MathUtils.lerp(-0.68, -0.15, p),
-          0,
-          THREE.MathUtils.lerp(0.61, 0.95, p)
-        )
-        f.leftElbow.rotation.set(THREE.MathUtils.lerp(-0.98, -0.35, p), 0, 0)
-        f.rightShoulder.rotation.set(
-          THREE.MathUtils.lerp(-0.57, -0.1, p),
-          0,
-          THREE.MathUtils.lerp(-0.66, -1.05, p)
-        )
-        f.rightElbow.rotation.set(THREE.MathUtils.lerp(-0.98, -0.3, p), 0, 0)
-
-        f.leftHip.rotation.set(THREE.MathUtils.lerp(-0.91, -0.22, p), -0.15, -0.18)
-        f.leftKnee.rotation.set(THREE.MathUtils.lerp(1.33, 0.38, p), 0, 0)
-        f.leftFoot.rotation.set(0.35 * p, 0, 0)
-        f.rightHip.rotation.set(THREE.MathUtils.lerp(-0.29, -0.18, p), 0.15, 0.22)
-        f.rightKnee.rotation.set(THREE.MathUtils.lerp(1.32, 0.32, p), 0, 0)
-        f.rightFoot.rotation.set(0.35 * p, 0, 0)
-      } else if (kd < 0.46) {
-        // Stage 3: Rolling onto right hip, posting right base hand behind, planting left foot
-        const p = smoothstep(0.26, 0.46, kd)
-        f.hips.position.set(-0.08 * p, THREE.MathUtils.lerp(0.14, 0.21, p), -0.62)
-        f.hips.rotation.set(
-          THREE.MathUtils.lerp(-Math.PI * 0.46, -0.38, p),
-          0.34 * p,
-          -0.3 * p
-        )
-        f.chest.rotation.set(THREE.MathUtils.lerp(0.06, 0.26, p), -0.24 * p, 0.2 * p)
-        f.neck.rotation.set(THREE.MathUtils.lerp(0.14, -0.16, p), 0.16 * (1 - p), 0)
-
-        f.rightShoulder.rotation.set(
-          THREE.MathUtils.lerp(-0.1, 0.66, p),
-          -0.2 * p,
-          THREE.MathUtils.lerp(-1.05, -0.42, p)
-        )
-        f.rightElbow.rotation.set(THREE.MathUtils.lerp(-0.3, -0.16, p), 0, 0)
-
-        f.leftShoulder.rotation.set(
-          THREE.MathUtils.lerp(-0.15, -1.32, p),
-          0.22 * p,
-          THREE.MathUtils.lerp(0.95, 0.24, p)
-        )
-        f.leftElbow.rotation.set(THREE.MathUtils.lerp(-0.35, -1.92, p), 0, 0)
-
-        f.leftHip.rotation.set(THREE.MathUtils.lerp(-0.22, -1.42, p), -0.18, -0.1)
-        f.leftKnee.rotation.set(THREE.MathUtils.lerp(0.38, 1.82, p), 0, 0)
-        f.leftFoot.rotation.set(THREE.MathUtils.lerp(0.35, -0.4, p), 0, 0)
-
-        f.rightHip.rotation.set(
-          THREE.MathUtils.lerp(-0.18, -0.72, p),
-          0.28 * p,
-          THREE.MathUtils.lerp(0.22, 0.52, p)
-        )
-        f.rightKnee.rotation.set(THREE.MathUtils.lerp(0.32, 1.42, p), 0, 0)
-        f.rightFoot.rotation.set(0.2 * (1 - p), 0, 0)
-      } else if (kd < 0.74) {
-        // Stage 4: Technical hip lift off canvas, threading right leg back into stance
-        const p = smoothstep(0.46, 0.74, kd)
-        f.hips.position.set(
-          THREE.MathUtils.lerp(-0.08, 0, p),
-          THREE.MathUtils.lerp(0.21, 0.56, p),
-          THREE.MathUtils.lerp(-0.62, -0.28, p)
-        )
-        f.hips.rotation.set(
-          THREE.MathUtils.lerp(-0.38, -0.2, p),
-          THREE.MathUtils.lerp(0.34, 0.42, p),
-          THREE.MathUtils.lerp(-0.3, 0, p)
-        )
-        f.chest.rotation.set(THREE.MathUtils.lerp(0.26, 0.3, p), -0.2, THREE.MathUtils.lerp(0.2, 0, p))
-        f.neck.rotation.set(-0.2, -0.18, 0)
-
-        f.rightShoulder.rotation.set(
-          THREE.MathUtils.lerp(0.66, -0.88, p),
-          -0.2,
-          THREE.MathUtils.lerp(-0.42, -0.26, p)
-        )
-        f.rightElbow.rotation.set(THREE.MathUtils.lerp(-0.16, -1.68, p), 0, 0)
-        f.leftShoulder.rotation.set(-1.3, 0.2, 0.26)
-        f.leftElbow.rotation.set(-1.9, 0, 0)
-
-        f.leftHip.rotation.set(THREE.MathUtils.lerp(-1.42, -0.82, p), -0.22, -0.09)
-        f.leftKnee.rotation.set(THREE.MathUtils.lerp(1.82, 1.15, p), 0, 0)
-        f.leftFoot.rotation.set(THREE.MathUtils.lerp(-0.4, -0.32, p), 0, 0)
-
-        f.rightHip.rotation.set(THREE.MathUtils.lerp(-0.72, 0.46, p), -0.22, 0.09)
-        f.rightKnee.rotation.set(THREE.MathUtils.lerp(1.42, 0.76, p), 0, 0)
-        f.rightFoot.rotation.set(THREE.MathUtils.lerp(0, -1.0, p), 0, 0)
-      } else {
-        // Stage 5: Rising cleanly into standing combat guard
-        const p = smoothstep(0.74, 1.0, kd)
-        f.hips.position.set(
-          0,
-          THREE.MathUtils.lerp(0.56, 0.84, p),
-          THREE.MathUtils.lerp(-0.28, 0, p)
-        )
-        f.hips.rotation.set(THREE.MathUtils.lerp(-0.2, 0, p), 0.42, 0)
-        f.chest.rotation.set(THREE.MathUtils.lerp(0.3, 0.14, p), -0.2, 0)
-        f.neck.rotation.set(THREE.MathUtils.lerp(-0.2, -0.1, p), -0.22, 0)
-
-        f.rightShoulder.rotation.set(THREE.MathUtils.lerp(-0.88, -1.22, p), -0.2, -0.26)
-        f.rightElbow.rotation.set(THREE.MathUtils.lerp(-1.68, -1.98, p), 0, 0)
-        f.leftShoulder.rotation.set(-1.28, 0.2, 0.26)
-        f.leftElbow.rotation.set(-1.88, 0, 0)
-
-        f.leftHip.rotation.set(THREE.MathUtils.lerp(-0.82, -0.36, p), -0.22, -0.09)
-        f.leftKnee.rotation.set(THREE.MathUtils.lerp(1.15, 0.48, p), 0, 0)
-        f.leftFoot.rotation.set(THREE.MathUtils.lerp(-0.32, -0.12, p), 0, 0)
-
-        f.rightHip.rotation.set(THREE.MathUtils.lerp(0.46, 0.36, p), -0.22, 0.09)
-        f.rightKnee.rotation.set(THREE.MathUtils.lerp(0.76, 0.52, p), 0, 0)
-        f.rightFoot.rotation.set(THREE.MathUtils.lerp(-1.0, -0.88, p), 0, 0)
-      }
-    }
-
-    /**
-     * FULL-BODY WORLD-SPACE GROUND CONTACT SOLVER:
-     * Checks heels, toe tips, knees, pelvis, chest, elbows, and crown of head so NO part
-     * of either fighter can ever sink beneath FLOOR_SURFACE_Y or float above it.
-     */
-    const samplePt = new THREE.Vector3()
-    const enforceFloorContact = (f: FighterRig, isGroundedMotion: boolean) => {
-      f.root.position.y = FLOOR_SURFACE_Y
-      f.root.updateMatrixWorld(true)
-
-      let lowestY = Infinity
-      const check = (obj: THREE.Object3D, radiusOffset: number) => {
-        obj.getWorldPosition(samplePt)
-        if (samplePt.y - radiusOffset < lowestY) lowestY = samplePt.y - radiusOffset
-      }
-
-      check(f.leftFoot, 0.028)
-      check(f.leftToe, 0.002)
-      check(f.rightFoot, 0.028)
-      check(f.rightToe, 0.002)
-
-      if (isGroundedMotion) {
-        check(f.hips, 0.125)
-        check(f.chest, 0.13)
-        check(f.headTop, 0.095)
-        check(f.leftKnee, 0.062)
-        check(f.rightKnee, 0.062)
-        check(f.leftElbow, 0.05)
-        check(f.rightElbow, 0.05)
-        check(f.rightFist, 0.062)
-      }
-
-      f.root.position.y += FLOOR_SURFACE_Y - lowestY
-      f.root.updateMatrixWorld(true)
-    }
-
     // =========================================================
-    // 90-SECOND ARENA FIGHT + KINETIC CHAIN + GROUNDING SOLVER
+    // 90-SECOND BOXING BOUT DRIVEN BY `applyBoxerPose`
     // =========================================================
     let lastFrame = performance.now()
     let lastUiSync = 0
@@ -1086,367 +592,101 @@ export default function UndergroundArenaPage() {
         }
       }
 
-      const cycleDuration = 6 * 0.96 + 2.5 + 0.96
-      const cycleIndex = Math.floor(t / cycleDuration)
-      const cycleTime = t % cycleDuration
-
-      let comboType = 0
-      let u = 0
-      let beatIndex = cycleIndex * 8
-
-      if (cycleTime < 6 * 0.96) {
-        comboType = Math.floor(cycleTime / 0.96)
-        u = (cycleTime % 0.96) / 0.96
-        beatIndex += comboType
-      } else if (cycleTime < 6 * 0.96 + 2.5) {
-        comboType = 6
-        u = (cycleTime - 6 * 0.96) / 2.5
-        beatIndex += 6
-      } else {
-        comboType = 7
-        u = (cycleTime - (6 * 0.96 + 2.5)) / 0.96
-        beatIndex += 7
+      // Find active boxing beat & exact local elapsed time inside this beat
+      const cycleIndex = Math.floor(t / CYCLE_DURATION)
+      let rem = t % CYCLE_DURATION
+      let beatIdxInCycle = 0
+      for (let i = 0; i < BOXING_BEATS.length; i++) {
+        if (rem < BOXING_BEATS[i].duration || i === BOXING_BEATS.length - 1) {
+          beatIdxInCycle = i
+          break
+        }
+        rem -= BOXING_BEATS[i].duration
       }
 
-      const bounce = Math.abs(Math.sin(t * 10.5)) * 0.025
-      applyCombatGuard(hero, bounce)
-      applyCombatGuard(rival, bounce)
+      const beat = BOXING_BEATS[beatIdxInCycle]
+      const globalBeatIndex = cycleIndex * BOXING_BEATS.length + beatIdxInCycle
+      const localT = rem
+      const u = Math.min(1, localT / beat.duration)
 
-      const isKickExchange = comboType === 1 || comboType === 4 || comboType === 7
-      const isClinch = comboType === 5
-      const isKnockdownBeat = comboType === 6
-
-      const baseSpacing = isKnockdownBeat
-        ? 1.18
-        : isKickExchange
-          ? 1.12
-          : isClinch
-            ? 0.72
-            : 0.88
-      const activeExtend = Math.max(0, chainCurve(u, 0.04), chainCurve(u - 0.34, 0.04))
-      const desiredDist = isKnockdownBeat
-        ? baseSpacing
-        : baseSpacing - activeExtend * (isKickExchange ? 0.14 : 0.16)
-
-      const ringAngle = t * 0.42 + Math.sin(t * 0.85) * 0.35
-      const arenaOffsetX = Math.cos(t * 0.22) * 1.1
-      const arenaOffsetZ = Math.sin(t * 0.27) * 1.1
+      // Ring positioning & facing
+      const ringAngle = t * 0.36 + Math.sin(t * 0.75) * 0.3
+      const arenaOffsetX = Math.cos(t * 0.2) * 1.05
+      const arenaOffsetZ = Math.sin(t * 0.25) * 1.05
+      const baseSpacing = beat.isKnockdown ? 1.15 : 1.04
 
       hero.root.position.set(
-        arenaOffsetX + Math.cos(ringAngle) * (desiredDist * 0.5),
+        arenaOffsetX + Math.cos(ringAngle) * (baseSpacing * 0.5),
         FLOOR_SURFACE_Y,
-        arenaOffsetZ + Math.sin(ringAngle) * (desiredDist * 0.5)
+        arenaOffsetZ + Math.sin(ringAngle) * (baseSpacing * 0.5)
       )
       rival.root.position.set(
-        arenaOffsetX - Math.cos(ringAngle) * (desiredDist * 0.5),
+        arenaOffsetX - Math.cos(ringAngle) * (baseSpacing * 0.5),
         FLOOR_SURFACE_Y,
-        arenaOffsetZ - Math.sin(ringAngle) * (desiredDist * 0.5)
+        arenaOffsetZ - Math.sin(ringAngle) * (baseSpacing * 0.5)
       )
       hero.root.lookAt(rival.root.position)
       rival.root.lookAt(hero.root.position)
-
       hero.root.updateMatrixWorld(true)
       rival.root.updateMatrixWorld(true)
 
-      let attacker = hero
-      let defender = rival
-      let strikeLimb: THREE.Object3D = hero.leftFist
-      let targetMarker: THREE.Object3D = rival.chinTarget
-      let severity: 'light' | 'heavy' | 'crushing' = 'heavy'
-      let activeHitWave = 1
+      const attacker: BoxerRig = beat.attackerSide === 'hero' ? hero : rival
+      const defender: BoxerRig = beat.attackerSide === 'hero' ? rival : hero
+      const targetMarker =
+        beat.targetPart === 'body' ? defender.bodyTarget : defender.chinTarget
 
-      if (comboType === 0) {
-        // 1. Snap Jab -> Overhand Cross with Full Kinetic Chain & Rear-Heel Pivot
-        const foot1 = chainCurve(u, 0.0), hip1 = chainCurve(u, 0.04), rib1 = chainCurve(u, 0.08), fist1 = chainCurve(u, 0.11)
-        const foot2 = chainCurve(u - 0.34, 0.0), hip2 = chainCurve(u - 0.34, 0.04), rib2 = chainCurve(u - 0.34, 0.08), fist2 = chainCurve(u - 0.34, 0.11)
+      const blendRate = Math.min(1, Math.max(rawDt, 0.016) * 18)
 
-        hero.hips.position.set(-0.08 * hip2 + 0.04 * hip1, 0.84 - 0.045 * Math.max(hip1, hip2) + bounce, Math.max(hip1, hip2) * 0.14)
-        hero.hips.rotation.y = 0.42 + hip1 * 0.22 - hip2 * 0.88
-        hero.chest.rotation.set(0.14 + rib2 * 0.12, -0.2 - rib1 * 0.42 + rib2 * 0.96, -rib2 * 0.14)
+      // 1. Drive Defender with `applyBoxerPose` first so `defender.root` world matrices are updated
+      const isDefenderDown = Boolean(beat.isKnockdown && u >= 0.22)
+      if (!isDefenderDown) {
+        applyBoxerPose(defender, t, beat.defenderMove, blendRate)
+      }
 
-        // Rear foot pivots onto ball of foot as hip drives forward
-        hero.rightHip.rotation.y = -0.22 + foot2 * 0.62
-        hero.rightFoot.rotation.x = -0.88 - foot2 * 0.42
-        hero.leftFoot.rotation.x = -0.12 - foot1 * 0.18
+      // 2. Compute Defender's exact world target marker, then drive Attacker with `applyBoxerPose`
+      defender.root.updateMatrixWorld(true)
+      targetMarker.getWorldPosition(tempTargetPos)
 
-        rival.chinTarget.getWorldPosition(tempTargetPos)
+      const attackerTime = beat.isKnockdown ? Math.min(localT, 1.48) : localT
+      applyBoxerPose(
+        attacker,
+        attackerTime,
+        beat.attackerMove,
+        blendRate,
+        undefined,
+        tempTargetPos
+      )
 
-        if (fist1 > 0.01) {
-          solveTwoBoneLimbIK(
-            hero.leftShoulder,
-            hero.leftElbow,
-            tempTargetPos,
-            UPPER_ARM_LEN,
-            FOREARM_LEN,
-            -1,
-            fist1,
-            new THREE.Vector3(0, 0, -0.2)
-          )
-        }
-        if (fist2 > 0.01) {
-          // Non-punching left hand recoils tight to jaw for rotational counter-torque
-          hero.leftShoulder.rotation.set(-1.38, 0.35, 0.32)
-          hero.leftElbow.rotation.x = -2.15
-          solveTwoBoneLimbIK(
-            hero.rightShoulder,
-            hero.rightElbow,
-            tempTargetPos,
-            UPPER_ARM_LEN,
-            FOREARM_LEN,
-            -1,
-            fist2,
-            new THREE.Vector3(0, 0, 0.25)
-          )
-        }
-
-        if (u < 0.48) {
-          strikeLimb = hero.leftFist
-          targetMarker = rival.chinTarget
-          severity = 'light'
-          activeHitWave = 1
-        } else {
-          strikeLimb = hero.rightFist
-          targetMarker = rival.chinTarget
-          severity = 'heavy'
-          activeHitWave = 2
-        }
-      } else if (comboType === 1) {
-        // 2. Whipping High Head Kick with Standing-Foot Pivot & Hip Chamber
-        const pivot = chainCurve(u, 0.0), hipTurn = chainCurve(u, 0.04), lean = chainCurve(u, 0.07), kickSnap = chainCurve(u, 0.11)
-        strikeLimb = hero.rightFoot
-        targetMarker = rival.templeTarget
-        severity = 'crushing'
-
-        hero.hips.position.set(-0.11 * pivot, 0.84 - 0.03 * pivot + bounce, 0.06 * hipTurn)
-        hero.hips.rotation.y = 0.42 - hipTurn * 1.22
-        hero.chest.rotation.set(-0.18 * lean, 0.32 * lean, 0.52 * lean)
-        hero.leftHip.rotation.y = -0.22 - pivot * 0.75
-        hero.leftFoot.rotation.x = -0.12 - pivot * 0.25
-
-        rival.templeTarget.getWorldPosition(tempTargetPos)
-        solveTwoBoneLimbIK(
-          hero.rightHip,
-          hero.rightKnee,
-          tempTargetPos,
-          THIGH_LEN,
-          SHIN_LEN,
-          1,
-          Math.max(0, kickSnap),
-          new THREE.Vector3(0, 0, -0.45)
-        )
-      } else if (comboType === 2) {
-        // 3. Rival Spinning Elbow Slash
-        attacker = rival
-        defender = hero
-        strikeLimb = rival.rightElbow
-        targetMarker = hero.chinTarget
-        severity = 'crushing'
-
-        const hipDrive = chainCurve(u, 0.02), elbowWhip = chainCurve(u, 0.09)
-        const spin = smoothstep(0.0, 0.42, u) * Math.PI * 2
-        rival.root.rotation.y += spin
-        rival.hips.position.set(0, 0.84 - 0.04 * hipDrive + bounce, Math.max(0, hipDrive) * 0.14)
-        rival.root.updateMatrixWorld(true)
-
-        hero.chinTarget.getWorldPosition(tempTargetPos)
-        solveTwoBoneLimbIK(
-          rival.rightShoulder,
-          rival.rightElbow,
-          tempTargetPos.clone().add(new THREE.Vector3(0, -0.05, 0)),
-          UPPER_ARM_LEN,
-          FOREARM_LEN * 0.45,
-          -1,
-          Math.max(0, elbowWhip),
-          new THREE.Vector3(0, 0, 0.5)
-        )
-        rival.rightElbow.rotation.x = -2.35
-      } else if (comboType === 3) {
-        // 4. Level-Change Liver Hook -> Rising Chin Uppercut
-        const h1 = chainCurve(u, 0.03), r1 = chainCurve(u, 0.07), f1 = chainCurve(u, 0.1)
-        const h2 = chainCurve(u - 0.34, 0.03), r2 = chainCurve(u - 0.34, 0.07), f2 = chainCurve(u - 0.34, 0.1)
-
-        hero.hips.position.set(
-          0.08 * h1 - 0.07 * h2,
-          0.84 - 0.13 * Math.max(0, h1) + 0.09 * Math.max(0, h2) + bounce,
-          Math.max(h1, h2) * 0.14
-        )
-        hero.hips.rotation.y = 0.42 + h1 * 0.52 - h2 * 0.82
-        hero.chest.rotation.set(0.2 * h1 - 0.16 * h2, -0.58 * h1 + 0.76 * h2, -0.2 * h1 + 0.14 * h2)
-        hero.rightHip.rotation.y = -0.22 + Math.max(0, h2) * 0.58
-        hero.rightFoot.rotation.x = -0.88 - Math.max(0, h2) * 0.4
-
-        if (f1 > 0.01) {
-          rival.bodyTarget.getWorldPosition(tempTargetPos)
-          solveTwoBoneLimbIK(
-            hero.leftShoulder,
-            hero.leftElbow,
-            tempTargetPos,
-            UPPER_ARM_LEN,
-            FOREARM_LEN,
-            -1,
-            f1,
-            new THREE.Vector3(0, 0, -0.55)
-          )
-        }
-        if (f2 > 0.01) {
-          rival.chinTarget.getWorldPosition(tempTargetPos)
-          solveTwoBoneLimbIK(
-            hero.rightShoulder,
-            hero.rightElbow,
-            tempTargetPos,
-            UPPER_ARM_LEN,
-            FOREARM_LEN,
-            -1,
-            f2,
-            new THREE.Vector3(0, 0, 0.1)
-          )
-        }
-
-        if (u < 0.48) {
-          strikeLimb = hero.leftFist
-          targetMarker = rival.bodyTarget
-          severity = 'heavy'
-          activeHitWave = 1
-        } else {
-          strikeLimb = hero.rightFist
-          targetMarker = rival.chinTarget
-          severity = 'crushing'
-          activeHitWave = 2
-        }
-      } else if (comboType === 4) {
-        // 5. Rival Switch Head Kick Ambush
-        attacker = rival
-        defender = hero
-        strikeLimb = rival.leftFoot
-        targetMarker = hero.templeTarget
-        severity = 'crushing'
-
-        const pivot = chainCurve(u, 0.0), hipTurn = chainCurve(u, 0.04), kickSnap = chainCurve(u, 0.1)
-        rival.hips.position.set(0.11 * pivot, 0.84 - 0.03 * pivot + bounce, 0.06 * hipTurn)
-        rival.hips.rotation.y = 0.42 + hipTurn * 1.15
-        rival.chest.rotation.set(-0.16 * hipTurn, -0.3 * hipTurn, -0.5 * hipTurn)
-
-        hero.templeTarget.getWorldPosition(tempTargetPos)
-        solveTwoBoneLimbIK(
-          rival.leftHip,
-          rival.leftKnee,
-          tempTargetPos,
-          THIGH_LEN,
-          SHIN_LEN,
-          1,
-          Math.max(0, kickSnap),
-          new THREE.Vector3(0, 0, 0.45)
-        )
-      } else if (comboType === 5) {
-        // 6. Muay Thai Clinch Knee to Ribs
-        strikeLimb = hero.rightKnee
-        targetMarker = rival.bodyTarget
-        severity = 'crushing'
-
-        const pull = chainCurve(u, 0.02), kneeThrust = chainCurve(u, 0.08)
-        hero.hips.position.z = Math.max(0, kneeThrust) * 0.12
-        hero.chest.rotation.x = 0.14 - Math.max(0, pull) * 0.24
-        hero.leftShoulder.rotation.set(-1.58 * Math.max(0, pull), 0.28, 0.1)
-        hero.leftElbow.rotation.x = -0.75
-        hero.rightShoulder.rotation.set(-1.58 * Math.max(0, pull), -0.28, -0.1)
-        hero.rightElbow.rotation.x = -0.75
-
-        rival.bodyTarget.getWorldPosition(tempTargetPos)
-        solveTwoBoneLimbIK(
-          hero.rightHip,
-          hero.rightKnee,
-          tempTargetPos,
-          THIGH_LEN,
-          SHIN_LEN * 0.25,
-          1,
-          Math.max(0, kneeThrust)
-        )
-        hero.rightKnee.rotation.x = 0.52 + Math.max(0, kneeThrust) * 1.45
-        rival.chest.rotation.x = 0.14 + Math.max(0, kneeThrust) * 0.42
-        rival.neck.rotation.x = 0.3 * Math.max(0, kneeThrust)
-      } else if (comboType === 6) {
-        // 7. Heavy Overhand Knockdown + Smooth Technical Stand-Up
-        const heroDropsRival = cycleIndex % 2 === 0
-        attacker = heroDropsRival ? hero : rival
-        defender = heroDropsRival ? rival : hero
-        strikeLimb = attacker.rightFist
-        targetMarker = defender.chinTarget
-        severity = 'crushing'
-
-        const punchU = Math.min(1, u / 0.24)
-        const hipDrive = chainCurve(punchU, 0.02), ribWhip = chainCurve(punchU, 0.06), fistSnap = chainCurve(punchU, 0.09)
-        attacker.hips.position.set(
-          -0.09 * Math.max(0, hipDrive),
-          0.84 - 0.05 * Math.max(0, hipDrive) + bounce,
-          Math.max(0, hipDrive) * 0.24
-        )
-        attacker.hips.rotation.y = 0.42 - Math.max(0, hipDrive) * 0.88
-        attacker.chest.rotation.y = -0.2 + Math.max(0, ribWhip) * 0.98
-        attacker.rightFoot.rotation.x = -0.88 - Math.max(0, hipDrive) * 0.45
-
-        if (fistSnap > 0.01) {
-          defender.chinTarget.getWorldPosition(tempTargetPos)
-          solveTwoBoneLimbIK(
-            attacker.rightShoulder,
-            attacker.rightElbow,
-            tempTargetPos,
-            UPPER_ARM_LEN,
-            FOREARM_LEN,
-            -1,
-            fistSnap,
-            new THREE.Vector3(0, 0, 0.35)
-          )
-        }
-
-        if (u >= 0.08) {
-          applyTechnicalStandUpPose(defender, (u - 0.08) / 0.92)
-        }
+      // 3. Apply Knockdown or Visceral Whiplash on Defender
+      if (isDefenderDown) {
+        applyTechnicalStandUpPose(defender, (u - 0.22) / 0.78)
       } else {
-        // 8. Spinning Wheel Head Kick Finisher
-        strikeLimb = hero.rightFoot
-        targetMarker = rival.chinTarget
-        severity = 'crushing'
+        let totalHit = 0
+        let activeWaveIdx = 0
+        let maxSeverity: 'light' | 'heavy' | 'crushing' = 'light'
 
-        const spin = smoothstep(0.0, 0.48, u) * Math.PI * 2
-        hero.root.rotation.y += spin
-        const kBlend = Math.max(0, chainCurve(u, 0.08))
-        hero.chest.rotation.set(-0.24 * kBlend, 0, 0.52 * kBlend)
-        hero.root.updateMatrixWorld(true)
+        for (let idx = 0; idx < beat.hitWaves.length; idx++) {
+          const hw = beat.hitWaves[idx]
+          const w = whiplashCurve(u, hw.u)
+          if (w > totalHit) {
+            totalHit = w
+            activeWaveIdx = idx
+            maxSeverity = hw.severity
+          }
+        }
 
-        rival.chinTarget.getWorldPosition(tempTargetPos)
-        solveTwoBoneLimbIK(
-          hero.rightHip,
-          hero.rightKnee,
-          tempTargetPos,
-          THIGH_LEN,
-          SHIN_LEN,
-          1,
-          kBlend,
-          new THREE.Vector3(0, 0, -0.45)
-        )
-      }
-
-      // Apply Visceral Whiplash & Knockback on standing exchanges
-      if (!isKnockdownBeat) {
-        const hit1 = whiplashCurve(u, 0.32)
-        const hit2 = comboType === 0 || comboType === 3 ? whiplashCurve(u, 0.66) : 0
-        const totalHit = Math.max(hit1, hit2)
-
-        if (totalHit > 0) {
-          const knock = severity === 'crushing' ? 0.3 : severity === 'heavy' ? 0.2 : 0.12
+        if (totalHit > 0.001) {
+          const knock =
+            maxSeverity === 'crushing' ? 0.22 : maxSeverity === 'heavy' ? 0.15 : 0.09
           defender.hips.position.z -= totalHit * knock
-          defender.hips.rotation.z = totalHit * (comboType % 2 === 0 ? -0.2 : 0.2)
-          defender.chest.rotation.x = -totalHit * (severity === 'crushing' ? 0.62 : 0.38)
-          defender.neck.rotation.x = -totalHit * (severity === 'crushing' ? 0.8 : 0.45)
-          defender.neck.rotation.y += totalHit * (activeHitWave === 1 ? -0.58 : 0.62)
-          defender.leftShoulder.rotation.x += totalHit * 0.45
-          defender.rightShoulder.rotation.x += totalHit * 0.45
+          defender.hips.rotation.z += totalHit * (activeWaveIdx === 0 ? -0.14 : 0.16)
+          defender.chest.rotation.x -= totalHit * (maxSeverity === 'crushing' ? 0.42 : 0.26)
+          defender.neck.rotation.x -= totalHit * (maxSeverity === 'crushing' ? 0.65 : 0.38)
+          defender.neck.rotation.y += totalHit * (activeWaveIdx === 0 ? -0.48 : 0.52)
         }
       }
 
-      // =========================================================
-      // HARD BODY CAPSULE COLLISION SOLVER (ZERO PASS-THROUGH)
-      // =========================================================
+      // 4. Hard Capsule Collision Solver
       hero.root.updateMatrixWorld(true)
       rival.root.updateMatrixWorld(true)
       hero.hips.getWorldPosition(heroWorldHip)
@@ -1455,7 +695,7 @@ export default function UndergroundArenaPage() {
       const dx = rivalWorldHip.x - heroWorldHip.x
       const dz = rivalWorldHip.z - heroWorldHip.z
       const currentBodyDist = Math.hypot(dx, dz)
-      const minAllowedBodyDist = comboType === 5 ? 0.56 : isKnockdownBeat ? 0.88 : 0.68
+      const minAllowedBodyDist = beat.isKnockdown ? 0.85 : 0.66
 
       if (currentBodyDist < minAllowedBodyDist && currentBodyDist > 0.001) {
         const overlap = (minAllowedBodyDist - currentBodyDist) * 0.5
@@ -1467,75 +707,51 @@ export default function UndergroundArenaPage() {
         rival.root.position.z += nz * overlap
       }
 
-      // =========================================================
-      // FULL-BODY FLOOR CONTACT & TOE/LIMB ANTI-SINK LOCK
-      // =========================================================
-      const heroGrounded = isKnockdownBeat && cycleIndex % 2 === 1 && u >= 0.08
-      const rivalGrounded = isKnockdownBeat && cycleIndex % 2 === 0 && u >= 0.08
-      enforceFloorContact(hero, heroGrounded)
-      enforceFloorContact(rival, rivalGrounded)
+      // 5. Full-Body Floor Contact Solver
+      const heroGrounded = Boolean(isDefenderDown && defender === hero)
+      const rivalGrounded = Boolean(isDefenderDown && defender === rival)
+      enforceFloorContact(hero, FLOOR_SURFACE_Y, heroGrounded)
+      enforceFloorContact(rival, FLOOR_SURFACE_Y, rivalGrounded)
 
-      // =========================================================
-      // DETERMINISTIC THRESHOLD AUDIO & IMPACT SPAWN
-      // =========================================================
-      const wave1Key = `${beatIndex}_1`
-      const wave2Key = `${beatIndex}_2`
-      const slamKey = `${beatIndex}_slam`
+      // 6. Trigger Hit Effects & Audio at Exact Ballistic Peak Frames
+      for (let idx = 0; idx < beat.hitWaves.length; idx++) {
+        const hw = beat.hitWaves[idx]
+        const waveKey = `${globalBeatIndex}_${idx}`
+        if (u >= hw.u && !triggeredWavesRef.current.has(waveKey) && playingRef.current) {
+          triggeredWavesRef.current.add(waveKey)
+          const strikeLimb = hw.limb === 'left' ? attacker.leftFist : attacker.rightFist
+          strikeLimb.getWorldPosition(tempStrikePos)
+          targetMarker.getWorldPosition(tempTargetPos)
+          tempContactPos.copy(tempStrikePos).lerp(tempTargetPos, 0.55)
 
-      const triggerU1 = isKnockdownBeat ? 0.085 : 0.32
-      if (u >= triggerU1 && !triggeredWavesRef.current.has(wave1Key) && playingRef.current) {
-        triggeredWavesRef.current.add(wave1Key)
-        strikeLimb.getWorldPosition(tempStrikePos)
-        targetMarker.getWorldPosition(tempTargetPos)
-        tempContactPos.copy(tempStrikePos).lerp(tempTargetPos, 0.55)
+          tempStrikeDir.copy(rivalWorldHip).sub(heroWorldHip)
+          if (attacker === rival) tempStrikeDir.negate()
+          tempStrikeDir.normalize()
+          tempStrikeDir.y = 0.28
 
-        tempStrikeDir.copy(rivalWorldHip).sub(heroWorldHip)
-        if (attacker === rival) tempStrikeDir.negate()
-        tempStrikeDir.normalize()
-        tempStrikeDir.y = 0.28
+          spawnVisceralSpray(tempContactPos, tempStrikeDir, hw.severity)
+          playBrutalImpact(hw.severity)
 
-        spawnVisceralSpray(tempContactPos, tempStrikeDir, severity)
-        playBrutalImpact(severity)
-
-        camShake = severity === 'crushing' ? 0.14 : severity === 'heavy' ? 0.075 : 0.038
-        camPunchZoom = severity === 'crushing' ? 4.8 : 2.1
-        if (severity === 'crushing') hitStopTimer = 0.055
+          camShake =
+            hw.severity === 'crushing' ? 0.14 : hw.severity === 'heavy' ? 0.075 : 0.038
+          camPunchZoom = hw.severity === 'crushing' ? 4.8 : 2.1
+          if (hw.severity === 'crushing') hitStopTimer = 0.055
+        }
       }
 
-      // Heavy body-slam thud when the knocked-down fighter hits the canvas mat
-      if (isKnockdownBeat && u >= 0.26 && !triggeredWavesRef.current.has(slamKey) && playingRef.current) {
+      const slamKey = `${globalBeatIndex}_slam`
+      if (
+        beat.isKnockdown &&
+        u >= 0.42 &&
+        !triggeredWavesRef.current.has(slamKey) &&
+        playingRef.current
+      ) {
         triggeredWavesRef.current.add(slamKey)
         playBrutalImpact('mat_slam')
         camShake = 0.11
       }
 
-      if (
-        (comboType === 0 || comboType === 3) &&
-        u >= 0.66 &&
-        !triggeredWavesRef.current.has(wave2Key) &&
-        playingRef.current
-      ) {
-        triggeredWavesRef.current.add(wave2Key)
-        strikeLimb.getWorldPosition(tempStrikePos)
-        targetMarker.getWorldPosition(tempTargetPos)
-        tempContactPos.copy(tempStrikePos).lerp(tempTargetPos, 0.55)
-
-        tempStrikeDir.copy(rivalWorldHip).sub(heroWorldHip)
-        if (attacker === rival) tempStrikeDir.negate()
-        tempStrikeDir.normalize()
-        tempStrikeDir.y = 0.28
-
-        spawnVisceralSpray(tempContactPos, tempStrikeDir, severity)
-        playBrutalImpact(severity)
-
-        camShake = severity === 'crushing' ? 0.13 : 0.08
-        camPunchZoom = severity === 'crushing' ? 4.4 : 2.2
-        if (severity === 'crushing') hitStopTimer = 0.052
-      }
-
-      // =========================================================
-      // MULTI-CAMERA DIRECTOR + FREE-ROAM MOUSE ORBIT CONTROLS
-      // =========================================================
+      // 7. Multi-Camera Director
       const activeMode = cameraModeRef.current
       const midPoint = hero.root.position.clone().add(rival.root.position).multiplyScalar(0.5)
 
@@ -1592,8 +808,8 @@ export default function UndergroundArenaPage() {
           camera.position.set(midPoint.x, FLOOR_SURFACE_Y + 5.6, midPoint.z + 0.35)
           camera.lookAt(midPoint.x, FLOOR_SURFACE_Y + 0.9, midPoint.z)
         } else {
-          const camCut = Math.floor(beatIndex / 3) % 4
-          if (isKnockdownBeat) {
+          const camCut = Math.floor(globalBeatIndex / 2) % 4
+          if (beat.isKnockdown) {
             const kdAngle = ringAngle + 1.15
             camera.fov = 42 - camPunchZoom * 0.5
             camera.position.set(
@@ -1659,7 +875,7 @@ export default function UndergroundArenaPage() {
       if (now - lastUiSync > 70) {
         lastUiSync = now
         setCurrentTime(t)
-        setComboLabel(COMBO_NAMES[comboType])
+        setComboLabel(beat.label)
       }
 
       renderer.render(scene, camera)
@@ -1754,7 +970,6 @@ export default function UndergroundArenaPage() {
       {/* Director HUD (Press H to Hide Completely for Clean Screen Recording) */}
       {!hudHidden && (
         <>
-          {/* Top Playback, Speed Slider & Timeline Bar */}
           <div
             style={{
               position: 'absolute',
@@ -1790,7 +1005,6 @@ export default function UndergroundArenaPage() {
                 {playing ? 'Pause' : 'Play'}
               </button>
 
-              {/* Continuous Slow-Mo / Speed Slider (0.1x to 2.0x) */}
               <div
                 style={{
                   display: 'flex',

@@ -45,38 +45,28 @@ export function kineticPhase(u: number, delay: number, scale = 1): number {
   return ballisticPunchCurve(Math.max(0, (u - delay) * scale))
 }
 
-/**
- * Staggered Kinetic Chain Curve (used in the 90-second fight arena):
- * Delays start time from Ground (0.00) -> Hips (0.04) -> Ribs (0.08) -> Fist/Foot (0.11).
- */
-export function chainCurve(u: number, delay = 0): number {
-  if (u <= 0) return 0
-  const start = 0.13 + delay
-  if (u < start) return -0.14 * Math.sin((u / start) * Math.PI)
-  if (u < 0.34) return Math.pow((u - start) / (0.34 - start), 0.38)
-  if (u < 0.5) return 1.0
-  return Math.max(0, 1 - Math.pow((u - 0.5) / 0.5, 1.3))
-}
-
-export function whiplashCurve(u: number, triggerPoint = 0.33): number {
+export function whiplashCurve(u: number, triggerPoint = 0.21): number {
   if (u < triggerPoint) return 0
   const p = (u - triggerPoint) / (1 - triggerPoint)
-  return Math.sin(Math.min(1, p * 1.9) * Math.PI) * Math.exp(-p * 1.15)
+  return Math.sin(Math.min(1, p * 2.1) * Math.PI) * Math.exp(-p * 1.35)
 }
 
 const smoothLerp = (cur: number, target: number, alpha: number) =>
   THREE.MathUtils.lerp(cur, target, alpha)
 
 /**
- * Proportion-Aware Single-Fighter Animation & Locomotion Controller.
- * Scales hip height and punch reach automatically from `rig.archetype`.
+ * Proportion-Aware Boxing Animation & Locomotion Controller.
+ * Used by both `app/testbed/page.tsx` and `app/arena/page.tsx`.
+ * When `worldStrikeTarget` is passed (2-fighter arena), punches lock directly
+ * onto the opponent's chin/body marker; otherwise they aim downrange in local space.
  */
 export function applyBoxerPose(
   b: BoxerRig,
   t: number,
   mode: AnimState,
   blendRate: number,
-  manual?: { enabled: boolean; joints: ManualJointParams }
+  manual?: { enabled: boolean; joints: ManualJointParams },
+  worldStrikeTarget?: THREE.Vector3
 ): 'left' | 'right' | 'none' {
   const arch = b.archetype
   const standHipY = arch.thighLen + arch.shinLen + 0.035
@@ -254,9 +244,11 @@ export function applyBoxerPose(
 
     if (fistSnap > 0.005) {
       b.root.updateMatrixWorld(true)
-      const jabTarget = b.root.localToWorld(
-        new THREE.Vector3(-0.04, shoulderHeight - 0.01, 0.8 * reachScale + drive * 0.24)
-      )
+      const jabTarget = worldStrikeTarget
+        ? worldStrikeTarget.clone()
+        : b.root.localToWorld(
+            new THREE.Vector3(-0.04, shoulderHeight - 0.01, 0.8 * reachScale + drive * 0.24)
+          )
       const jabPole = b.root.localToWorld(
         new THREE.Vector3(-0.36, standHipY + 0.03, 0.32 + drive * 0.2)
       )
@@ -336,9 +328,9 @@ export function applyBoxerPose(
 
     b.root.updateMatrixWorld(true)
     const targetZ = 0.8 * reachScale + hipZ
-    const target = b.root.localToWorld(
-      new THREE.Vector3(-0.01, shoulderHeight - 0.03, targetZ)
-    )
+    const target = worldStrikeTarget
+      ? worldStrikeTarget.clone()
+      : b.root.localToWorld(new THREE.Vector3(-0.01, shoulderHeight - 0.03, targetZ))
 
     if (jab > 0.005) {
       const jabPole = b.root.localToWorld(new THREE.Vector3(-0.36, standHipY + 0.03, 0.3))
@@ -501,15 +493,16 @@ export function applyBoxerPose(
       b.root.updateMatrixWorld(true)
       const arcAngle = THREE.MathUtils.lerp(-1.05, 0.22, hookTorso)
       const arcRadius = 0.53 * reachScale
-      const targetX = Math.sin(arcAngle) * arcRadius
-      const targetZ = 0.1 + Math.cos(arcAngle) * arcRadius
-      const targetY = THREE.MathUtils.lerp(
-        shoulderHeight - 0.28,
-        shoulderHeight - 0.1,
-        hookTorso
+      const defaultLocal = new THREE.Vector3(
+        Math.sin(arcAngle) * arcRadius,
+        THREE.MathUtils.lerp(shoulderHeight - 0.28, shoulderHeight - 0.1, hookTorso),
+        0.1 + Math.cos(arcAngle) * arcRadius
       )
+      const defaultWorld = b.root.localToWorld(defaultLocal)
+      const target = worldStrikeTarget
+        ? defaultWorld.lerp(worldStrikeTarget, Math.min(1, hookTorso * 1.15))
+        : defaultWorld
 
-      const target = b.root.localToWorld(new THREE.Vector3(targetX, targetY, targetZ))
       const hookPole = b.root.localToWorld(
         new THREE.Vector3(-0.68 * reachScale, shoulderHeight - 0.1, 0.26)
       )
@@ -617,40 +610,7 @@ export function applyBoxerPose(
 }
 
 /**
- * Resets all articulated joints on `BoxerRig` to a clean combat guard
- * for the 90-second 2-fighter arena before each frame's exchange overrides.
- */
-export function applyCombatGuard(f: BoxerRig, bounce: number) {
-  const standHipY = f.archetype.thighLen + f.archetype.shinLen + 0.015
-  f.root.rotation.set(0, 0, 0)
-  f.hips.position.set(0, standHipY + bounce, 0)
-  f.hips.rotation.set(0, 0.36, 0)
-  f.lowerSpine.rotation.set(0.03, -0.04, 0)
-  f.chest.rotation.set(0.08, -0.1, 0)
-  f.neck.rotation.set(-0.12, -0.22, 0)
-
-  f.leftClavicle.rotation.set(0, 0.06, -0.04)
-  f.leftShoulder.rotation.set(-1.24, 0.22, 0.22)
-  f.leftElbow.rotation.set(-1.98, 0, 0)
-  f.leftWrist.rotation.set(0.12, -0.28, 0)
-
-  f.rightClavicle.rotation.set(0, -0.06, 0.04)
-  f.rightShoulder.rotation.set(-1.2, -0.22, -0.22)
-  f.rightElbow.rotation.set(-2.14, 0, 0)
-  f.rightWrist.rotation.set(0.12, 0.28, 0)
-
-  f.leftHip.rotation.set(-0.32, -0.14, -0.07)
-  f.leftKnee.rotation.set(0.44, 0, 0)
-  f.leftAnkle.rotation.set(-0.12, 0, 0.02)
-
-  f.rightHip.rotation.set(0.3, 0.16, 0.08)
-  f.rightKnee.rotation.set(0.48, 0, 0)
-  f.rightAnkle.rotation.set(-0.68, 0, -0.03)
-}
-
-/**
- * 5-Stage Knockdown & Technical Stand-Up updated for the articulated `BoxerRig`
- * (`lowerSpine`, `clavicle`, `wrist`, and `leftAnkle`/`rightAnkle`).
+ * 5-Stage Knockdown & Technical Stand-Up for `BoxerRig`.
  */
 export function applyTechnicalStandUpPose(f: BoxerRig, kd: number) {
   const standHipY = f.archetype.thighLen + f.archetype.shinLen + 0.015
