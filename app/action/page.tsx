@@ -82,7 +82,21 @@ const CAMERA_OPTIONS: { id: CameraMode; label: string; keyHint: string }[] = [
   { id: 'top', label: 'Overhead', keyHint: '6' },
 ]
 
-// Real-time fast boxing strike speeds
+// Escalating rant / taunt script for "Settling Scores" Story Mode
+const STORY_LINES: string[] = [
+  'YOU STOLE MY WIFE!',
+  'YOU LOOKED ME IN THE EYE AND SMILED!',
+  'TEN YEARS — THROWN IN THE DIRT!',
+  'KEEP YOUR HANDS UP! YOU WANTED THIS!',
+  'EVERY NIGHT I WAITED FOR THIS MOMENT!',
+  'NO APOLOGY. NO MERCY.',
+  'GET BACK UP! WE ARE NOT DONE!',
+  'TELL HER WHO OWNS THIS RING!',
+  'THAT WAS FOR EVERY LIE YOU TOLD!',
+  'STAY DOWN — THE SCORE IS SETTLED.',
+]
+
+// Real-time fast boxing strike speeds + 3- and 4-punch flurries
 const STRIKE_POOL: StrikeTemplate[] = [
   {
     move: 'power_jab',
@@ -99,6 +113,29 @@ const STRIKE_POOL: StrikeTemplate[] = [
     hitWaves: [
       { time: 0.08, limb: 'left', severity: 'light' },
       { time: 0.22, limb: 'right', severity: 'heavy' },
+    ],
+  },
+  {
+    move: 'combo_123',
+    label: '3-PUNCH 1-2-HOOK COMBO',
+    duration: 0.64,
+    targetPart: 'chin',
+    hitWaves: [
+      { time: 0.08, limb: 'left', severity: 'light' },
+      { time: 0.24, limb: 'right', severity: 'heavy' },
+      { time: 0.44, limb: 'left', severity: 'crushing' },
+    ],
+  },
+  {
+    move: 'combo_body_head',
+    label: '4-PUNCH BODY-HEAD FLURRY',
+    duration: 0.86,
+    targetPart: 'chin',
+    hitWaves: [
+      { time: 0.07, limb: 'left', severity: 'light' },
+      { time: 0.24, limb: 'right', severity: 'heavy' },
+      { time: 0.44, limb: 'left', severity: 'heavy' },
+      { time: 0.66, limb: 'right', severity: 'crushing' },
     ],
   },
   {
@@ -144,15 +181,43 @@ const STRIKE_POOL: StrikeTemplate[] = [
 function pickNextExchange(
   attackerSide: 'hero' | 'rival',
   defenderDamage: FighterDamageState,
-  forceCounter: boolean
+  forceCounter: boolean,
+  isStoryMode: boolean
 ): ActiveExchange {
-  const candidates = forceCounter ? STRIKE_POOL.filter((s) => s.isCounter) : STRIKE_POOL
+  let candidates = forceCounter ? STRIKE_POOL.filter((s) => s.isCounter) : STRIKE_POOL
+
+  // In Story Mode, Viper throws brutal heavy/combo strikes relentlessly
+  if (isStoryMode && attackerSide === 'hero' && !forceCounter) {
+    candidates = STRIKE_POOL.filter(
+      (s) =>
+        s.move === 'combo_123' ||
+        s.move === 'combo_body_head' ||
+        s.move === 'overhand_right' ||
+        s.move === 'body_hook' ||
+        s.move === 'uppercut'
+    )
+  }
+
   const chosen = candidates[Math.floor(Math.random() * candidates.length)]
 
   let defenderMove: AnimState = 'idle_guard'
   let defenseOutcome: DefenseOutcome = 'clean_hit'
 
-  if (forceCounter) {
+  if (isStoryMode && attackerSide === 'hero') {
+    // Opponent is overwhelmed: mostly eats clean shots or shells up desperately
+    const r = Math.random()
+    if (r < 0.78) {
+      defenderMove = 'idle_guard'
+      defenseOutcome = 'clean_hit'
+    } else {
+      defenderMove = 'high_guard_block'
+      defenseOutcome = 'blocked'
+    }
+  } else if (isStoryMode && attackerSide === 'rival') {
+    // Viper slips/parries almost every desperate swing to counter immediately
+    defenderMove = Math.random() < 0.5 ? 'roll_under' : 'pull_back'
+    defenseOutcome = 'slipped_counter'
+  } else if (forceCounter) {
     defenderMove = Math.random() < 0.25 ? 'high_guard_block' : 'idle_guard'
     defenseOutcome = defenderMove === 'high_guard_block' ? 'blocked' : 'clean_hit'
   } else if (defenderDamage.staggerTimer > 0) {
@@ -176,11 +241,13 @@ function pickNextExchange(
   }
 
   const hasCrushing = chosen.hitWaves.some((w) => w.severity === 'crushing')
+  const kdThreshold = isStoryMode && attackerSide === 'hero' ? 0.42 : 0.58
+  const kdChance = isStoryMode && attackerSide === 'hero' ? 0.65 : 0.55
   const isKnockdown =
     defenseOutcome === 'clean_hit' &&
     hasCrushing &&
-    (defenderDamage.staggerTimer > 0 || defenderDamage.headDamage > 0.58) &&
-    Math.random() < 0.55
+    (defenderDamage.staggerTimer > 0 || defenderDamage.headDamage > kdThreshold) &&
+    Math.random() < kdChance
 
   const fighterTag = attackerSide === 'hero' ? 'VIPER' : 'SLUGGER'
   const prefix = forceCounter ? 'COUNTER! ' : ''
@@ -194,7 +261,7 @@ function pickNextExchange(
 
   return {
     label: `${prefix}${fighterTag} ${chosen.label}${suffix}`,
-    duration: isKnockdown ? 1.85 : chosen.duration,
+    duration: isKnockdown ? 2.15 : chosen.duration,
     animDuration: chosen.duration,
     attackerSide,
     attackerMove: chosen.move,
@@ -293,11 +360,16 @@ export default function UndergroundArenaPage() {
   const [isRecording, setIsRecording] = useState(false)
   const [recSeconds, setRecSeconds] = useState(0)
 
+  // "Settling Scores" Story Mode state
+  const [storyMode, setStoryMode] = useState(false)
+  const [storySubtitle, setStorySubtitle] = useState('')
+
   const playingRef = useRef(true)
   const timeRef = useRef(0)
   const audioEnabledRef = useRef(true)
   const speedRef = useRef<number>(1)
   const cameraModeRef = useRef<CameraMode>('auto')
+  const storyModeRef = useRef(false)
   const triggeredWavesRef = useRef<Set<string>>(new Set())
   const resetBoutRef = useRef(false)
   const recorderRef = useRef<ArenaRecorder | null>(null)
@@ -317,6 +389,15 @@ export default function UndergroundArenaPage() {
   useEffect(() => {
     cameraModeRef.current = cameraMode
   }, [cameraMode])
+
+  useEffect(() => {
+    storyModeRef.current = storyMode
+    if (!storyMode) {
+      setStorySubtitle('')
+    } else {
+      setStorySubtitle(STORY_LINES[0])
+    }
+  }, [storyMode])
 
   const toggleRecording = () => {
     const recorder = recorderRef.current
@@ -523,6 +604,7 @@ export default function UndergroundArenaPage() {
         setPlaying((p) => !p)
       }
       if (e.code === 'KeyH') setHudHidden((h) => !h)
+      if (e.code === 'KeyT') setStoryMode((s) => !s)
       if (e.code === 'KeyR') {
         if (recorder.isRecording) {
           recorder.stop()
@@ -699,7 +781,13 @@ export default function UndergroundArenaPage() {
     let footworkDuration = 0.35
     let circleDir: 1 | -1 = 1
     let globalBeatCount = 0
-    let activeExchange: ActiveExchange = pickNextExchange('hero', rivalDamage, false)
+    let storyLineIdx = 0
+    let activeExchange: ActiveExchange = pickNextExchange(
+      'hero',
+      rivalDamage,
+      false,
+      storyModeRef.current
+    )
 
     const mouthguardGeo = new THREE.TorusGeometry(0.032, 0.011, 8, 14, Math.PI * 1.15)
     const mouthguardMat = new THREE.MeshStandardMaterial({
@@ -760,7 +848,11 @@ export default function UndergroundArenaPage() {
       footworkDuration = 0.35
       circleDir = 1
       globalBeatCount = 0
-      activeExchange = pickNextExchange('hero', rivalDamage, false)
+      storyLineIdx = 0
+      if (storyModeRef.current) {
+        setStorySubtitle(STORY_LINES[0])
+      }
+      activeExchange = pickNextExchange('hero', rivalDamage, false, storyModeRef.current)
       triggeredWavesRef.current.clear()
     }
 
@@ -862,6 +954,8 @@ export default function UndergroundArenaPage() {
     const tempTargetPos = new THREE.Vector3()
     const tempContactPos = new THREE.Vector3()
     const tempStrikeDir = new THREE.Vector3()
+    const tempGuardA = new THREE.Vector3()
+    const tempGuardB = new THREE.Vector3()
     const heroWorldHip = new THREE.Vector3()
     const rivalWorldHip = new THREE.Vector3()
 
@@ -899,6 +993,7 @@ export default function UndergroundArenaPage() {
 
       const t = timeRef.current
       const isIntro = t < INTRO_DURATION
+      const isStory = storyModeRef.current
 
       // Update sweat/crimson droplets
       for (let i = droplets.length - 1; i >= 0; i--) {
@@ -958,7 +1053,6 @@ export default function UndergroundArenaPage() {
       const targetMarker =
         beat.targetPart === 'body' ? defender.bodyTarget : defender.chinTarget
 
-      // Snappy, responsive pose blending
       const blendRate = 1 - Math.exp(-34 * Math.max(simDt, 0.008))
       const fatigue = Math.min(
         1,
@@ -1222,74 +1316,103 @@ export default function UndergroundArenaPage() {
           }
         }
 
-        // Impact triggers
+        // Real 3D Hitbox / Hurtbox Contact Detection
+        attacker.root.updateMatrixWorld(true)
+        defender.root.updateMatrixWorld(true)
+
         for (let idx = 0; idx < beat.hitWaves.length; idx++) {
           const hw = beat.hitWaves[idx]
           const waveKey = `${globalBeatCount}_${idx}`
-          if (
-            phaseTime >= hw.time &&
-            !triggeredWavesRef.current.has(waveKey) &&
-            playingRef.current
-          ) {
-            triggeredWavesRef.current.add(waveKey)
-            if (isEvaded) continue
+          if (triggeredWavesRef.current.has(waveKey) || !playingRef.current) continue
 
-            const strikeLimb = hw.limb === 'left' ? attacker.leftFist : attacker.rightFist
-            strikeLimb.getWorldPosition(tempStrikePos)
-            targetMarker.getWorldPosition(tempTargetPos)
-            tempContactPos.copy(tempStrikePos).lerp(tempTargetPos, 0.5)
+          const windowStart = Math.max(0, hw.time - 0.06)
+          const windowEnd = hw.time + 0.14
+          if (phaseTime < windowStart || phaseTime > windowEnd) continue
 
-            hero.hips.getWorldPosition(heroWorldHip)
-            rival.hips.getWorldPosition(rivalWorldHip)
-            tempStrikeDir.copy(rivalWorldHip).sub(heroWorldHip)
-            if (attacker === rival) tempStrikeDir.negate()
-            tempStrikeDir.normalize()
-            tempStrikeDir.y = 0.28
+          const strikeLimb = hw.limb === 'left' ? attacker.leftFist : attacker.rightFist
+          strikeLimb.getWorldPosition(tempStrikePos)
 
-            const isBlocked = beat.defenseOutcome === 'blocked'
+          const isBodyShot =
+            beat.targetPart === 'body' ||
+            (beat.attackerMove === 'combo_body_head' && idx === 2)
+          const activeTargetMarker = isBodyShot ? defender.bodyTarget : defender.chinTarget
+          activeTargetMarker.getWorldPosition(tempTargetPos)
 
-            // World-space knockback
-            const knockDist = isBlocked
-              ? 0.12
-              : hw.severity === 'crushing'
-                ? 0.52
-                : hw.severity === 'heavy'
-                  ? 0.26
-                  : 0.1
-            defenderPin.worldPos.x += tempStrikeDir.x * knockDist
-            defenderPin.worldPos.z += tempStrikeDir.z * knockDist
-            defenderPin.hasLockedFoot = false
+          // 1. Check defender's forearm/glove guard spheres first (real 3D block)
+          defender.leftFist.getWorldPosition(tempGuardA)
+          defender.rightFist.getWorldPosition(tempGuardB)
+          const distToGuard = Math.min(
+            tempStrikePos.distanceTo(tempGuardA),
+            tempStrikePos.distanceTo(tempGuardB)
+          )
+          const distToHurtbox = tempStrikePos.distanceTo(tempTargetPos)
 
-            const dmgMult = isBlocked ? 0.2 : 1.0
-            const dmgGain =
-              (hw.severity === 'crushing' ? 0.24 : hw.severity === 'heavy' ? 0.13 : 0.06) *
-              dmgMult
-            if (beat.targetPart === 'chin') {
-              defenderDamage.headDamage = Math.min(1, defenderDamage.headDamage + dmgGain)
-            } else {
-              defenderDamage.bodyDamage = Math.min(1, defenderDamage.bodyDamage + dmgGain * 1.15)
+          const hurtboxRadius = isBodyShot ? 0.28 : 0.24
+          const guardRadius = beat.defenderMove === 'high_guard_block' ? 0.24 : 0.15
+
+          const hitGuard = !isEvaded && distToGuard <= guardRadius && distToGuard < distToHurtbox
+          const hitClean = !isEvaded && distToHurtbox <= hurtboxRadius
+
+          if (!hitGuard && !hitClean) continue
+
+          triggeredWavesRef.current.add(waveKey)
+          tempContactPos.copy(tempStrikePos).lerp(tempTargetPos, 0.5)
+
+          hero.hips.getWorldPosition(heroWorldHip)
+          rival.hips.getWorldPosition(rivalWorldHip)
+          tempStrikeDir.copy(rivalWorldHip).sub(heroWorldHip)
+          if (attacker === rival) tempStrikeDir.negate()
+          tempStrikeDir.normalize()
+          tempStrikeDir.y = 0.28
+
+          const isBlocked = hitGuard && !hitClean
+
+          const knockDist = isBlocked
+            ? 0.12
+            : hw.severity === 'crushing'
+              ? 0.52
+              : hw.severity === 'heavy'
+                ? 0.26
+                : 0.1
+          defenderPin.worldPos.x += tempStrikeDir.x * knockDist
+          defenderPin.worldPos.z += tempStrikeDir.z * knockDist
+          defenderPin.hasLockedFoot = false
+
+          const dmgMult = isBlocked ? 0.2 : 1.0
+          const dmgGain =
+            (hw.severity === 'crushing' ? 0.24 : hw.severity === 'heavy' ? 0.13 : 0.06) *
+            dmgMult
+          if (!isBodyShot) {
+            defenderDamage.headDamage = Math.min(1, defenderDamage.headDamage + dmgGain)
+          } else {
+            defenderDamage.bodyDamage = Math.min(1, defenderDamage.bodyDamage + dmgGain * 1.15)
+          }
+
+          // Advance Settling Scores taunt line on Viper's heavy/crushing landed blows
+          if (isStory && beat.attackerSide === 'hero' && !isBlocked && hw.severity !== 'light') {
+            setStorySubtitle(STORY_LINES[storyLineIdx % STORY_LINES.length])
+            storyLineIdx++
+          }
+
+          if (!isBlocked && hw.severity === 'crushing') {
+            if (!beat.isKnockdown && !isBodyShot) {
+              defenderDamage.staggerTimer = STAGGER_DURATION
+              defenderDamage.staggerSide = defenderDamage.staggerSide === 1 ? -1 : 1
             }
-
-            if (!isBlocked && hw.severity === 'crushing') {
-              if (!beat.isKnockdown && beat.targetPart === 'chin') {
-                defenderDamage.staggerTimer = STAGGER_DURATION
-                defenderDamage.staggerSide = defenderDamage.staggerSide === 1 ? -1 : 1
-              }
-              if (beat.targetPart === 'chin' && Math.random() < 0.55) {
-                spawnFlyingMouthguard(tempContactPos, tempStrikeDir)
-              }
+            if (!isBodyShot && Math.random() < 0.55) {
+              spawnFlyingMouthguard(tempContactPos, tempStrikeDir)
             }
+          }
 
-            if (!isBlocked) {
-              spawnVisceralSpray(tempContactPos, tempStrikeDir, hw.severity)
-              playBrutalImpact(hw.severity)
-              camShake =
-                hw.severity === 'crushing' ? 0.14 : hw.severity === 'heavy' ? 0.075 : 0.038
-              camPunchZoom = hw.severity === 'crushing' ? 4.6 : 2.1
-            } else {
-              playBrutalImpact('blocked')
-              camShake = 0.03
-            }
+          if (!isBlocked) {
+            spawnVisceralSpray(tempContactPos, tempStrikeDir, hw.severity)
+            playBrutalImpact(hw.severity)
+            camShake =
+              hw.severity === 'crushing' ? 0.14 : hw.severity === 'heavy' ? 0.075 : 0.038
+            camPunchZoom = hw.severity === 'crushing' ? 4.6 : 2.1
+          } else {
+            playBrutalImpact('blocked')
+            camShake = 0.03
           }
         }
 
@@ -1322,17 +1445,21 @@ export default function UndergroundArenaPage() {
           globalBeatCount++
           const shouldInstantCounter =
             (beat.defenseOutcome === 'slipped_counter' || beat.defenseOutcome === 'rolled') &&
-            Math.random() < 0.8
+            Math.random() < (isStory ? 0.95 : 0.8)
 
           if (shouldInstantCounter) {
             const nextAttacker = beat.attackerSide === 'hero' ? 'rival' : 'hero'
             const nextDefDmg = nextAttacker === 'hero' ? rivalDamage : heroDamage
-            activeExchange = pickNextExchange(nextAttacker, nextDefDmg, true)
+            activeExchange = pickNextExchange(nextAttacker, nextDefDmg, true, isStory)
             fightPhase = 'exchange'
             phaseTime = 0
           } else {
-            const nextAttacker: 'hero' | 'rival' =
-              heroDamage.staggerTimer > 0
+            // In Story Mode, Viper brutally dominates (~90% of exchanges)
+            const nextAttacker: 'hero' | 'rival' = isStory
+              ? Math.random() < 0.9
+                ? 'hero'
+                : 'rival'
+              : heroDamage.staggerTimer > 0
                 ? 'rival'
                 : rivalDamage.staggerTimer > 0
                   ? 'hero'
@@ -1342,9 +1469,9 @@ export default function UndergroundArenaPage() {
                       : 'hero'
                     : beat.attackerSide
             const nextDefDmg = nextAttacker === 'hero' ? rivalDamage : heroDamage
-            activeExchange = pickNextExchange(nextAttacker, nextDefDmg, false)
+            activeExchange = pickNextExchange(nextAttacker, nextDefDmg, false, isStory)
             circleDir = Math.random() < 0.5 ? 1 : -1
-            footworkDuration = 0.24 + Math.random() * 0.26
+            footworkDuration = isStory ? 0.18 + Math.random() * 0.16 : 0.24 + Math.random() * 0.26
             fightPhase = 'footwork'
             phaseTime = 0
           }
@@ -1354,7 +1481,7 @@ export default function UndergroundArenaPage() {
       applyCumulativeBruising(heroMats, heroBaseHeadColors, heroBaseBodyColors, heroDamage)
       applyCumulativeBruising(rivalMats, rivalBaseHeadColors, rivalBaseBodyColors, rivalDamage)
 
-      // Anti-clipping separation (tight enough for clean punches, wide enough to prevent body overlap)
+      // Anti-clipping separation
       hero.root.updateMatrixWorld(true)
       rival.root.updateMatrixWorld(true)
       hero.hips.getWorldPosition(heroWorldHip)
@@ -1518,7 +1645,7 @@ export default function UndergroundArenaPage() {
         lastUiSync = now
         setCurrentTime(t)
         if (isIntro) {
-          setComboLabel('FIGHTERS READY')
+          setComboLabel(isStory ? 'SETTLING SCORES · LOCKED IN' : 'FIGHTERS READY')
         } else {
           const statusPrefix = defenderDamage.staggerTimer > 0 ? 'ROCKED · ' : ''
           setComboLabel(
@@ -1619,6 +1746,40 @@ export default function UndergroundArenaPage() {
         }}
       />
 
+      {/* SETTLING SCORES — Cinematic Story Subtitles (stays visible when HUD is hidden) */}
+      {storyMode && storySubtitle && (
+        <div
+          style={{
+            position: 'absolute',
+            bottom: hudHidden ? '9vh' : '15.5vh',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            maxWidth: '82vw',
+            textAlign: 'center',
+            pointerEvents: 'none',
+            zIndex: 20,
+          }}
+        >
+          <div
+            style={{
+              display: 'inline-block',
+              background: 'rgba(0, 0, 0, 0.78)',
+              borderLeft: '4px solid #ef4444',
+              padding: '10px 22px',
+              borderRadius: 6,
+              color: '#fef08a',
+              fontSize: 'clamp(18px, 2.6vw, 30px)',
+              fontWeight: 900,
+              letterSpacing: '0.04em',
+              textTransform: 'uppercase',
+              textShadow: '0 2px 10px rgba(0,0,0,0.95)',
+            }}
+          >
+            “{storySubtitle}”
+          </div>
+        </div>
+      )}
+
       {/* Director HUD */}
       {!hudHidden && (
         <>
@@ -1641,7 +1802,7 @@ export default function UndergroundArenaPage() {
               flexWrap: 'wrap',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button
                 onClick={() => setPlaying((p) => !p)}
                 style={{
@@ -1655,6 +1816,24 @@ export default function UndergroundArenaPage() {
                 }}
               >
                 {playing ? 'Pause' : 'Play'}
+              </button>
+
+              {/* Settling Scores Story Mode Toggle */}
+              <button
+                onClick={() => setStoryMode((s) => !s)}
+                title="Settling Scores Story Mode: One-sided beatdown + taunt subtitles (Key: T)"
+                style={{
+                  background: storyMode ? '#eab308' : '#1e293b',
+                  color: storyMode ? '#090d16' : '#facc15',
+                  border: storyMode ? '1px solid #fef08a' : '1px solid #eab308',
+                  borderRadius: 8,
+                  padding: '7px 12px',
+                  fontSize: 12,
+                  fontWeight: 900,
+                  cursor: 'pointer',
+                }}
+              >
+                {storyMode ? 'STORY: SETTLING SCORES' : 'Story Mode (T)'}
               </button>
 
               <button
