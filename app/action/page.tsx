@@ -182,19 +182,31 @@ function pickNextExchange(
   attackerSide: 'hero' | 'rival',
   defenderDamage: FighterDamageState,
   forceCounter: boolean,
-  isStoryMode: boolean
+  isStoryMode: boolean,
+  canKnockdown: boolean
 ): ActiveExchange {
   let candidates = forceCounter ? STRIKE_POOL.filter((s) => s.isCounter) : STRIKE_POOL
 
-  // In Story Mode, Viper throws brutal heavy/combo strikes relentlessly
   if (isStoryMode && attackerSide === 'hero' && !forceCounter) {
+    // Viper mixes relentless flurries with sudden single-shot bombs
     candidates = STRIKE_POOL.filter(
       (s) =>
         s.move === 'combo_123' ||
         s.move === 'combo_body_head' ||
         s.move === 'overhand_right' ||
         s.move === 'body_hook' ||
-        s.move === 'uppercut'
+        s.move === 'uppercut' ||
+        s.move === 'slip_hook'
+    )
+  } else if (isStoryMode && attackerSide === 'rival') {
+    // Opponent throws wild, desperate swings to survive
+    candidates = STRIKE_POOL.filter(
+      (s) =>
+        s.move === 'overhand_right' ||
+        s.move === 'jab_cross' ||
+        s.move === 'uppercut' ||
+        s.move === 'check_hook' ||
+        s.move === 'power_jab'
     )
   }
 
@@ -204,34 +216,46 @@ function pickNextExchange(
   let defenseOutcome: DefenseOutcome = 'clean_hit'
 
   if (isStoryMode && attackerSide === 'hero') {
-    // Opponent is overwhelmed: mostly eats clean shots or shells up desperately
+    // Opponent tries to survive: mostly gets battered, occasionally shells up or ducks one
     const r = Math.random()
-    if (r < 0.78) {
+    if (r < 0.72) {
       defenderMove = 'idle_guard'
       defenseOutcome = 'clean_hit'
-    } else {
+    } else if (r < 0.92) {
       defenderMove = 'high_guard_block'
       defenseOutcome = 'blocked'
+    } else {
+      defenderMove = 'roll_under'
+      defenseOutcome = 'rolled'
     }
   } else if (isStoryMode && attackerSide === 'rival') {
-    // Viper slips/parries almost every desperate swing to counter immediately
-    defenderMove = Math.random() < 0.5 ? 'roll_under' : 'pull_back'
-    defenseOutcome = 'slipped_counter'
+    // Opponent swings hard — Viper slips/parries most, blocks some, rarely gets grazed
+    const r = Math.random()
+    if (r < 0.48) {
+      defenderMove = Math.random() < 0.5 ? 'roll_under' : 'pull_back'
+      defenseOutcome = 'slipped_counter'
+    } else if (r < 0.82) {
+      defenderMove = 'high_guard_block'
+      defenseOutcome = 'blocked'
+    } else {
+      defenderMove = 'idle_guard'
+      defenseOutcome = 'clean_hit'
+    }
   } else if (forceCounter) {
-    defenderMove = Math.random() < 0.25 ? 'high_guard_block' : 'idle_guard'
+    defenderMove = Math.random() < 0.2 ? 'high_guard_block' : 'idle_guard'
     defenseOutcome = defenderMove === 'high_guard_block' ? 'blocked' : 'clean_hit'
   } else if (defenderDamage.staggerTimer > 0) {
-    defenderMove = Math.random() < 0.78 ? 'idle_guard' : 'high_guard_block'
+    defenderMove = Math.random() < 0.82 ? 'idle_guard' : 'high_guard_block'
     defenseOutcome = defenderMove === 'high_guard_block' ? 'blocked' : 'clean_hit'
   } else {
     const r = Math.random()
-    if (r < 0.5) {
+    if (r < 0.52) {
       defenderMove = 'idle_guard'
       defenseOutcome = 'clean_hit'
-    } else if (r < 0.7) {
+    } else if (r < 0.72) {
       defenderMove = 'high_guard_block'
       defenseOutcome = 'blocked'
-    } else if (r < 0.85) {
+    } else if (r < 0.86) {
       defenderMove = chosen.targetPart === 'chin' ? 'roll_under' : 'pull_back'
       defenseOutcome = 'rolled'
     } else {
@@ -240,14 +264,14 @@ function pickNextExchange(
     }
   }
 
+  // MUCH LESS FALLING: only after heavy accumulated damage + cooldown
   const hasCrushing = chosen.hitWaves.some((w) => w.severity === 'crushing')
-  const kdThreshold = isStoryMode && attackerSide === 'hero' ? 0.42 : 0.58
-  const kdChance = isStoryMode && attackerSide === 'hero' ? 0.65 : 0.55
   const isKnockdown =
+    canKnockdown &&
     defenseOutcome === 'clean_hit' &&
     hasCrushing &&
-    (defenderDamage.staggerTimer > 0 || defenderDamage.headDamage > kdThreshold) &&
-    Math.random() < kdChance
+    defenderDamage.headDamage >= 0.85 &&
+    Math.random() < 0.22
 
   const fighterTag = attackerSide === 'hero' ? 'VIPER' : 'SLUGGER'
   const prefix = forceCounter ? 'COUNTER! ' : ''
@@ -781,12 +805,14 @@ export default function UndergroundArenaPage() {
     let footworkDuration = 0.35
     let circleDir: 1 | -1 = 1
     let globalBeatCount = 0
+    let beatsSinceLastKD = 8
     let storyLineIdx = 0
     let activeExchange: ActiveExchange = pickNextExchange(
       'hero',
       rivalDamage,
       false,
-      storyModeRef.current
+      storyModeRef.current,
+      false
     )
 
     const mouthguardGeo = new THREE.TorusGeometry(0.032, 0.011, 8, 14, Math.PI * 1.15)
@@ -848,11 +874,12 @@ export default function UndergroundArenaPage() {
       footworkDuration = 0.35
       circleDir = 1
       globalBeatCount = 0
+      beatsSinceLastKD = 8
       storyLineIdx = 0
       if (storyModeRef.current) {
         setStorySubtitle(STORY_LINES[0])
       }
-      activeExchange = pickNextExchange('hero', rivalDamage, false, storyModeRef.current)
+      activeExchange = pickNextExchange('hero', rivalDamage, false, storyModeRef.current, false)
       triggeredWavesRef.current.clear()
     }
 
@@ -908,7 +935,7 @@ export default function UndergroundArenaPage() {
       impulseDir: THREE.Vector3,
       severity: 'light' | 'heavy' | 'crushing'
     ) => {
-      const count = severity === 'crushing' ? 34 : severity === 'heavy' ? 18 : 10
+      const count = severity === 'crushing' ? 36 : severity === 'heavy' ? 20 : 10
       for (let i = 0; i < count; i++) {
         const isCrimson = i % 3 !== 0
         const mesh = new THREE.Mesh(dropGeo, isCrimson ? crimsonMat : sweatMat)
@@ -1394,12 +1421,13 @@ export default function UndergroundArenaPage() {
             storyLineIdx++
           }
 
-          if (!isBlocked && hw.severity === 'crushing') {
-            if (!beat.isKnockdown && !isBodyShot) {
+          // Rock fighters on their feet on BOTH heavy and crushing chin shots
+          if (!isBlocked && !beat.isKnockdown && !isBodyShot) {
+            if (hw.severity === 'crushing' || (hw.severity === 'heavy' && Math.random() < 0.45)) {
               defenderDamage.staggerTimer = STAGGER_DURATION
               defenderDamage.staggerSide = defenderDamage.staggerSide === 1 ? -1 : 1
             }
-            if (!isBodyShot && Math.random() < 0.55) {
+            if (hw.severity === 'crushing' && Math.random() < 0.65) {
               spawnFlyingMouthguard(tempContactPos, tempStrikeDir)
             }
           }
@@ -1408,11 +1436,11 @@ export default function UndergroundArenaPage() {
             spawnVisceralSpray(tempContactPos, tempStrikeDir, hw.severity)
             playBrutalImpact(hw.severity)
             camShake =
-              hw.severity === 'crushing' ? 0.14 : hw.severity === 'heavy' ? 0.075 : 0.038
-            camPunchZoom = hw.severity === 'crushing' ? 4.6 : 2.1
+              hw.severity === 'crushing' ? 0.19 : hw.severity === 'heavy' ? 0.1 : 0.045
+            camPunchZoom = hw.severity === 'crushing' ? 5.6 : 2.6
           } else {
             playBrutalImpact('blocked')
-            camShake = 0.03
+            camShake = 0.04
           }
         }
 
@@ -1438,42 +1466,59 @@ export default function UndergroundArenaPage() {
             )
             defenderPin.hasLockedFoot = false
             defenderPin.plantedFoot = 'none'
-            defenderDamage.headDamage = Math.max(0.35, defenderDamage.headDamage - 0.25)
+            defenderDamage.headDamage = 0.45
             defenderDamage.staggerTimer = 0
+            beatsSinceLastKD = 0
+          } else {
+            beatsSinceLastKD++
           }
 
           globalBeatCount++
+          const canKD = beatsSinceLastKD >= 10
+
           const shouldInstantCounter =
             (beat.defenseOutcome === 'slipped_counter' || beat.defenseOutcome === 'rolled') &&
-            Math.random() < (isStory ? 0.95 : 0.8)
+            Math.random() < (isStory ? 0.92 : 0.78)
 
           if (shouldInstantCounter) {
             const nextAttacker = beat.attackerSide === 'hero' ? 'rival' : 'hero'
             const nextDefDmg = nextAttacker === 'hero' ? rivalDamage : heroDamage
-            activeExchange = pickNextExchange(nextAttacker, nextDefDmg, true, isStory)
+            activeExchange = pickNextExchange(nextAttacker, nextDefDmg, true, isStory, canKD)
             fightPhase = 'exchange'
             phaseTime = 0
           } else {
-            // In Story Mode, Viper brutally dominates (~90% of exchanges)
+            // In Story Mode, Viper dominates (~66%), but Slugger actively fires back (~34%)
             const nextAttacker: 'hero' | 'rival' = isStory
-              ? Math.random() < 0.9
+              ? Math.random() < 0.66
                 ? 'hero'
                 : 'rival'
-              : heroDamage.staggerTimer > 0
+              : heroDamage.staggerTimer > 0 && Math.random() < 0.75
                 ? 'rival'
-                : rivalDamage.staggerTimer > 0
+                : rivalDamage.staggerTimer > 0 && Math.random() < 0.75
                   ? 'hero'
-                  : Math.random() < 0.55
+                  : Math.random() < 0.52
                     ? beat.attackerSide === 'hero'
                       ? 'rival'
                       : 'hero'
                     : beat.attackerSide
+
             const nextDefDmg = nextAttacker === 'hero' ? rivalDamage : heroDamage
-            activeExchange = pickNextExchange(nextAttacker, nextDefDmg, false, isStory)
-            circleDir = Math.random() < 0.5 ? 1 : -1
-            footworkDuration = isStory ? 0.18 + Math.random() * 0.16 : 0.24 + Math.random() * 0.26
-            fightPhase = 'footwork'
-            phaseTime = 0
+            activeExchange = pickNextExchange(nextAttacker, nextDefDmg, false, isStory, canKD)
+
+            // Unpredictable pacing: chain back-to-back exchanges without pausing for footwork
+            const chainImmediately =
+              !beat.isKnockdown &&
+              (nextDefDmg.staggerTimer > 0 || Math.random() < (isStory ? 0.6 : 0.45))
+
+            if (chainImmediately) {
+              fightPhase = 'exchange'
+              phaseTime = 0
+            } else {
+              circleDir = Math.random() < 0.5 ? 1 : -1
+              footworkDuration = isStory ? 0.16 + Math.random() * 0.18 : 0.2 + Math.random() * 0.25
+              fightPhase = 'footwork'
+              phaseTime = 0
+            }
           }
         }
       }
