@@ -26,6 +26,20 @@ interface Droplet {
   isCrimson: boolean
 }
 
+interface MouthguardParticle {
+  mesh: THREE.Mesh
+  vel: THREE.Vector3
+  rotVel: THREE.Vector3
+  life: number
+}
+
+interface FighterDamageState {
+  headDamage: number
+  bodyDamage: number
+  staggerTimer: number
+  staggerSide: 1 | -1
+}
+
 interface BoxingBeat {
   label: string
   duration: number
@@ -120,6 +134,108 @@ const BOXING_BEATS: BoxingBeat[] = [
     isKnockdown: true,
   },
 ]
+
+function collectRigMaterials(rig: BoxerRig): {
+  headMats: THREE.MeshStandardMaterial[]
+  bodyMats: THREE.MeshStandardMaterial[]
+} {
+  const headMats: THREE.MeshStandardMaterial[] = []
+  const bodyMats: THREE.MeshStandardMaterial[] = []
+  const seen = new Set<THREE.Material>()
+
+  const addUnique = (mat: THREE.Material, target: THREE.MeshStandardMaterial[]) => {
+    if (mat instanceof THREE.MeshStandardMaterial && !seen.has(mat)) {
+      seen.add(mat)
+      target.push(mat)
+    }
+  }
+
+  const scanSubtree = (
+    rootObj: THREE.Object3D | undefined,
+    target: THREE.MeshStandardMaterial[]
+  ) => {
+    if (!rootObj) return
+    rootObj.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.material) {
+        const mats = Array.isArray(child.material) ? child.material : [child.material]
+        for (const m of mats) addUnique(m, target)
+      }
+    })
+  }
+
+  // Head / neck subtree (anchored at `neck`, plus `headTop` / `chinTarget` / `templeTarget` if separate)
+  scanSubtree(rig.neck, headMats)
+  scanSubtree(rig.headTop, headMats)
+  if (rig.chinTarget?.parent && rig.chinTarget.parent !== rig.neck) {
+    scanSubtree(rig.chinTarget.parent, headMats)
+  }
+  if (rig.templeTarget?.parent && rig.templeTarget.parent !== rig.neck) {
+    scanSubtree(rig.templeTarget.parent, headMats)
+  }
+
+  // Torso subtree (`chest`, `lowerSpine`, `hips`, plus `bodyTarget` parent if outside those)
+  scanSubtree(rig.chest, bodyMats)
+  scanSubtree(rig.lowerSpine, bodyMats)
+  scanSubtree(rig.hips, bodyMats)
+  if (
+    rig.bodyTarget?.parent &&
+    rig.bodyTarget.parent !== rig.chest &&
+    rig.bodyTarget.parent !== rig.lowerSpine &&
+    rig.bodyTarget.parent !== rig.hips
+  ) {
+    scanSubtree(rig.bodyTarget.parent, bodyMats)
+  }
+
+  return { headMats, bodyMats }
+}
+
+function applyCumulativeBruising(
+  rig: BoxerRig,
+  mats: { headMats: THREE.MeshStandardMaterial[]; bodyMats: THREE.MeshStandardMaterial[] },
+  baseHeadColors: THREE.Color[],
+  baseBodyColors: THREE.Color[],
+  state: FighterDamageState,
+  t: number
+): void {
+  const bruiseHeadTarget = new THREE.Color(0x5c1818)
+  const bruiseBodyTarget = new THREE.Color(0x4a1622)
+
+  mats.headMats.forEach((mat, idx) => {
+    const base = baseHeadColors[idx]
+    if (!base) return
+    mat.color.copy(base).lerp(bruiseHeadTarget, Math.min(0.65, state.headDamage * 0.7))
+  })
+
+  mats.bodyMats.forEach((mat, idx) => {
+    const base = baseBodyColors[idx]
+    if (!base) return
+    mat.color.copy(base).lerp(bruiseBodyTarget, Math.min(0.55, state.bodyDamage * 0.6))
+  })
+
+  // Progressive fatigue guard droop over the 90s bout + stagger sway
+  const fatigueRatio = Math.min(1, t / TOTAL_DURATION)
+  const totalToll = Math.min(1, fatigueRatio * 0.55 + (state.headDamage + state.bodyDamage) * 0.35)
+  const guardDrop = totalToll * 0.24
+
+  rig.leftShoulder.rotation.x += guardDrop
+  rig.rightShoulder.rotation.x += guardDrop * 1.1
+
+  if (state.staggerTimer > 0) {
+    const wobblePhase = (1.15 - state.staggerTimer) * 16
+    const env = Math.min(1, state.staggerTimer / 1.15)
+    const sway = Math.sin(wobblePhase) * 0.16 * env * state.staggerSide
+    const kneeBuckle = Math.abs(Math.sin(wobblePhase * 0.7)) * 0.14 * env
+
+    rig.hips.position.y -= kneeBuckle
+    rig.hips.rotation.z += sway
+    rig.chest.rotation.x += 0.14 * env
+    rig.chest.rotation.z -= sway * 0.8
+    rig.neck.rotation.x += 0.22 * env
+    rig.neck.rotation.y += sway * 1.3
+    rig.leftElbow.rotation.x += 0.28 * env
+    rig.rightElbow.rotation.x += 0.28 * env
+  }
+}
 
 export default function UndergroundArenaPage() {
   const mountRef = useRef<HTMLDivElement>(null)
@@ -498,6 +614,26 @@ export default function UndergroundArenaPage() {
     const rival: BoxerRig = buildBoxer(scene, CHARACTERS.slugger)
     const referee: BoxerRig = buildBoxer(scene, CHARACTERS.referee)
 
+    const heroMats = collectRigMaterials(hero)
+    const rivalMats = collectRigMaterials(rival)
+    const heroBaseHeadColors = heroMats.headMats.map((m) => m.color.clone())
+    const heroBaseBodyColors = heroMats.bodyMats.map((m) => m.color.clone())
+    const rivalBaseHeadColors = rivalMats.headMats.map((m) => m.color.clone())
+    const rivalBaseBodyColors = rivalMats.bodyMats.map((m) => m.color.clone())
+
+    const heroDamage: FighterDamageState = {
+      headDamage: 0,
+      bodyDamage: 0,
+      staggerTimer: 0,
+      staggerSide: 1,
+    }
+    const rivalDamage: FighterDamageState = {
+      headDamage: 0,
+      bodyDamage: 0,
+      staggerTimer: 0,
+      staggerSide: -1,
+    }
+
     const heroPin = createFootPinState(FLOOR_SURFACE_Y, -0.49, 0, Math.PI * 0.5)
     const rivalPin = createFootPinState(FLOOR_SURFACE_Y, 0.49, 0, -Math.PI * 0.5)
     const refPin = createFootPinState(FLOOR_SURFACE_Y, 0, -1.85, 0)
@@ -510,6 +646,37 @@ export default function UndergroundArenaPage() {
     let refSideSign: 1 | -1 = 1
     let refMoveState: AnimState = 'idle_guard'
     let refStateTimer = 0
+
+    const mouthguardGeo = new THREE.TorusGeometry(0.032, 0.011, 8, 14, Math.PI * 1.15)
+    const mouthguardMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.25,
+      metalness: 0.05,
+    })
+    const mouthguards: MouthguardParticle[] = []
+
+    const spawnFlyingMouthguard = (origin: THREE.Vector3, impulseDir: THREE.Vector3) => {
+      const mesh = new THREE.Mesh(mouthguardGeo, mouthguardMat)
+      mesh.position.copy(origin)
+      mesh.castShadow = true
+      const vel = impulseDir
+        .clone()
+        .multiplyScalar(3.4 + Math.random() * 1.4)
+        .add(
+          new THREE.Vector3(
+            (Math.random() - 0.5) * 1.8,
+            2.4 + Math.random() * 1.2,
+            (Math.random() - 0.5) * 1.8
+          )
+        )
+      const rotVel = new THREE.Vector3(
+        (Math.random() - 0.5) * 24,
+        (Math.random() - 0.5) * 24,
+        (Math.random() - 0.5) * 24
+      )
+      scene.add(mesh)
+      mouthguards.push({ mesh, vel, rotVel, life: 1.6 })
+    }
 
     const resetBout = () => {
       heroPin.worldPos.set(-0.49, FLOOR_SURFACE_Y, 0)
@@ -526,6 +693,18 @@ export default function UndergroundArenaPage() {
       refPin.facingYaw = 0
       refPin.hasLockedFoot = false
       refPin.plantedFoot = 'none'
+
+      heroDamage.headDamage = 0
+      heroDamage.bodyDamage = 0
+      heroDamage.staggerTimer = 0
+      rivalDamage.headDamage = 0
+      rivalDamage.bodyDamage = 0
+      rivalDamage.staggerTimer = 0
+
+      for (const mg of mouthguards) {
+        scene.remove(mg.mesh)
+      }
+      mouthguards.length = 0
 
       fightPhase = 'exchange'
       phaseTime = 0
@@ -627,6 +806,7 @@ export default function UndergroundArenaPage() {
     let lastFrame = performance.now()
     let lastUiSync = 0
     let hitStopTimer = 0
+    let microSlowMoTimer = 0
     let camShake = 0
     let camPunchZoom = 0
     let prevCamMode: CameraMode = cameraModeRef.current
@@ -651,11 +831,23 @@ export default function UndergroundArenaPage() {
         resetBout()
       }
 
+      if (heroDamage.staggerTimer > 0) {
+        heroDamage.staggerTimer = Math.max(0, heroDamage.staggerTimer - rawDt)
+      }
+      if (rivalDamage.staggerTimer > 0) {
+        rivalDamage.staggerTimer = Math.max(0, rivalDamage.staggerTimer - rawDt)
+      }
+
       let simDt = 0
       if (hitStopTimer > 0) {
         hitStopTimer -= rawDt
       } else if (playingRef.current) {
-        simDt = rawDt * speedRef.current
+        let effectiveSpeed = speedRef.current
+        if (microSlowMoTimer > 0) {
+          microSlowMoTimer = Math.max(0, microSlowMoTimer - rawDt)
+          effectiveSpeed = Math.min(effectiveSpeed, 0.35)
+        }
+        simDt = rawDt * effectiveSpeed
         timeRef.current += simDt
         phaseTime += simDt
         refStateTimer += simDt
@@ -689,9 +881,35 @@ export default function UndergroundArenaPage() {
         }
       }
 
+      // Update flying mouthguards
+      for (let i = mouthguards.length - 1; i >= 0; i--) {
+        const mg = mouthguards[i]
+        mg.life -= rawDt
+        mg.vel.y -= 14.8 * rawDt
+        mg.mesh.position.addScaledVector(mg.vel, rawDt)
+        mg.mesh.rotation.x += mg.rotVel.x * rawDt
+        mg.mesh.rotation.y += mg.rotVel.y * rawDt
+        mg.mesh.rotation.z += mg.rotVel.z * rawDt
+
+        if (mg.mesh.position.y <= FLOOR_SURFACE_Y + 0.025) {
+          mg.mesh.position.y = FLOOR_SURFACE_Y + 0.025
+          mg.vel.y = Math.abs(mg.vel.y) * 0.42
+          mg.vel.x *= 0.68
+          mg.vel.z *= 0.68
+          mg.rotVel.multiplyScalar(0.65)
+        }
+
+        if (mg.life <= 0) {
+          scene.remove(mg.mesh)
+          mouthguards.splice(i, 1)
+        }
+      }
+
       const beat = BOXING_BEATS[beatIdx]
       const attacker: BoxerRig = beat.attackerSide === 'hero' ? hero : rival
       const defender: BoxerRig = beat.attackerSide === 'hero' ? rival : hero
+      const defenderDamage: FighterDamageState =
+        beat.attackerSide === 'hero' ? rivalDamage : heroDamage
       const attackerPin = beat.attackerSide === 'hero' ? heroPin : rivalPin
       const defenderPin = beat.attackerSide === 'hero' ? rivalPin : heroPin
       const targetMarker =
@@ -839,6 +1057,27 @@ export default function UndergroundArenaPage() {
             tempStrikeDir.normalize()
             tempStrikeDir.y = 0.28
 
+            const dmgGain =
+              hw.severity === 'crushing' ? 0.24 : hw.severity === 'heavy' ? 0.13 : 0.06
+            if (beat.targetPart === 'chin') {
+              defenderDamage.headDamage = Math.min(1, defenderDamage.headDamage + dmgGain)
+            } else {
+              defenderDamage.bodyDamage = Math.min(1, defenderDamage.bodyDamage + dmgGain * 1.15)
+            }
+
+            if (hw.severity === 'crushing') {
+              if (!beat.isKnockdown && beat.targetPart === 'chin') {
+                defenderDamage.staggerTimer = 1.15
+                defenderDamage.staggerSide = defenderDamage.staggerSide === 1 ? -1 : 1
+              }
+              if (beat.targetPart === 'chin') {
+                spawnFlyingMouthguard(tempContactPos, tempStrikeDir)
+              }
+              if (beat.isKnockdown) {
+                microSlowMoTimer = 0.45
+              }
+            }
+
             spawnVisceralSpray(tempContactPos, tempStrikeDir, hw.severity)
             playBrutalImpact(hw.severity)
 
@@ -877,6 +1116,17 @@ export default function UndergroundArenaPage() {
           phaseTime = 0
         }
       }
+
+      // Apply cumulative bruising, fatigue guard drop & stagger wobble
+      applyCumulativeBruising(hero, heroMats, heroBaseHeadColors, heroBaseBodyColors, heroDamage, t)
+      applyCumulativeBruising(
+        rival,
+        rivalMats,
+        rivalBaseHeadColors,
+        rivalBaseBodyColors,
+        rivalDamage,
+        t
+      )
 
       // Soft anti-clipping separation
       hero.root.updateMatrixWorld(true)
@@ -1121,8 +1371,11 @@ export default function UndergroundArenaPage() {
       if (now - lastUiSync > 70) {
         lastUiSync = now
         setCurrentTime(t)
+        const statusPrefix = defenderDamage.staggerTimer > 0 ? 'ROCKED · ' : ''
         setComboLabel(
-          fightPhase === 'footwork' ? 'FOOTWORK · ESTABLISHING RANGE' : beat.label
+          fightPhase === 'footwork'
+            ? `${statusPrefix}FOOTWORK · ESTABLISHING RANGE`
+            : `${statusPrefix}${beat.label}`
         )
       }
 
