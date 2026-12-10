@@ -71,7 +71,8 @@ const CANVAS_Y = 0.25
 const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
 const ARENA_RADIUS = 4.5
 const RING_WALK_LIMIT = 3.25
-const STAGGER_DURATION = 0.85
+const STAGGER_DURATION = 0.9
+const MAX_KNOCKDOWNS_PER_BOUT = 2
 
 const CAMERA_OPTIONS: { id: CameraMode; label: string; keyHint: string }[] = [
   { id: 'auto', label: 'Auto Cut', keyHint: '1' },
@@ -90,10 +91,10 @@ const STORY_LINES: string[] = [
   'KEEP YOUR HANDS UP! YOU WANTED THIS!',
   'EVERY NIGHT I WAITED FOR THIS MOMENT!',
   'NO APOLOGY. NO MERCY.',
-  'GET BACK UP! WE ARE NOT DONE!',
+  'EAT THAT! WE ARE NOT DONE!',
   'TELL HER WHO OWNS THIS RING!',
   'THAT WAS FOR EVERY LIE YOU TOLD!',
-  'STAY DOWN — THE SCORE IS SETTLED.',
+  'THE SCORE IS SETTLED.',
 ]
 
 // Real-time fast boxing strike speeds + 3- and 4-punch flurries
@@ -218,7 +219,7 @@ function pickNextExchange(
   if (isStoryMode && attackerSide === 'hero') {
     // Opponent tries to survive: mostly gets battered, occasionally shells up or ducks one
     const r = Math.random()
-    if (r < 0.72) {
+    if (r < 0.74) {
       defenderMove = 'idle_guard'
       defenseOutcome = 'clean_hit'
     } else if (r < 0.92) {
@@ -245,11 +246,11 @@ function pickNextExchange(
     defenderMove = Math.random() < 0.2 ? 'high_guard_block' : 'idle_guard'
     defenseOutcome = defenderMove === 'high_guard_block' ? 'blocked' : 'clean_hit'
   } else if (defenderDamage.staggerTimer > 0) {
-    defenderMove = Math.random() < 0.82 ? 'idle_guard' : 'high_guard_block'
+    defenderMove = Math.random() < 0.84 ? 'idle_guard' : 'high_guard_block'
     defenseOutcome = defenderMove === 'high_guard_block' ? 'blocked' : 'clean_hit'
   } else {
     const r = Math.random()
-    if (r < 0.52) {
+    if (r < 0.54) {
       defenderMove = 'idle_guard'
       defenseOutcome = 'clean_hit'
     } else if (r < 0.72) {
@@ -264,14 +265,14 @@ function pickNextExchange(
     }
   }
 
-  // MUCH LESS FALLING: only after heavy accumulated damage + cooldown
+  // Hard-capped rare knockdowns: max 2 per bout, only after heavy damage + long cooldown
   const hasCrushing = chosen.hitWaves.some((w) => w.severity === 'crushing')
   const isKnockdown =
     canKnockdown &&
     defenseOutcome === 'clean_hit' &&
     hasCrushing &&
     defenderDamage.headDamage >= 0.85 &&
-    Math.random() < 0.22
+    Math.random() < 0.2
 
   const fighterTag = attackerSide === 'hero' ? 'VIPER' : 'SLUGGER'
   const prefix = forceCounter ? 'COUNTER! ' : ''
@@ -355,24 +356,25 @@ function applyCumulativeBruising(
   baseBodyColors: THREE.Color[],
   state: FighterDamageState
 ): void {
-  const bruiseHeadTarget = new THREE.Color(0x5c1818)
-  const bruiseBodyTarget = new THREE.Color(0x4a1622)
+  const bruiseHeadTarget = new THREE.Color(0x4c0d0d)
+  const bruiseBodyTarget = new THREE.Color(0x3b0e1c)
 
   mats.headMats.forEach((mat, idx) => {
     const base = baseHeadColors[idx]
     if (!base) return
-    mat.color.copy(base).lerp(bruiseHeadTarget, Math.min(0.65, state.headDamage * 0.7))
+    mat.color.copy(base).lerp(bruiseHeadTarget, Math.min(0.78, state.headDamage * 0.82))
   })
 
   mats.bodyMats.forEach((mat, idx) => {
     const base = baseBodyColors[idx]
     if (!base) return
-    mat.color.copy(base).lerp(bruiseBodyTarget, Math.min(0.55, state.bodyDamage * 0.6))
+    mat.color.copy(base).lerp(bruiseBodyTarget, Math.min(0.68, state.bodyDamage * 0.72))
   })
 }
 
 export default function UndergroundArenaPage() {
   const mountRef = useRef<HTMLDivElement>(null)
+  const impactFlashRef = useRef<HTMLDivElement>(null)
   const [playing, setPlaying] = useState(true)
   const [currentTime, setCurrentTime] = useState(0)
   const [hudHidden, setHudHidden] = useState(false)
@@ -492,33 +494,33 @@ export default function UndergroundArenaPage() {
       osc.type = severity === 'crushing' || severity === 'mat_slam' ? 'triangle' : 'sine'
       const baseFreq =
         severity === 'mat_slam'
-          ? 85
+          ? 80
           : severity === 'blocked'
             ? 110
             : severity === 'crushing'
-              ? 125
+              ? 118
               : severity === 'heavy'
-                ? 155
+                ? 150
                 : 195
       const subDur =
         (severity === 'crushing' || severity === 'mat_slam'
-          ? 0.4
+          ? 0.44
           : severity === 'blocked'
             ? 0.11
             : severity === 'heavy'
-              ? 0.24
+              ? 0.26
               : 0.13) / Math.max(0.5, pitchScale)
 
       osc.frequency.setValueAtTime(baseFreq * pitchScale, now)
-      osc.frequency.exponentialRampToValueAtTime(18 * pitchScale, now + subDur)
+      osc.frequency.exponentialRampToValueAtTime(16 * pitchScale, now + subDur)
       g.gain.setValueAtTime(
         severity === 'crushing' || severity === 'mat_slam'
-          ? 0.68
+          ? 0.8
           : severity === 'blocked'
-            ? 0.24
+            ? 0.26
             : severity === 'heavy'
-              ? 0.48
-              : 0.28,
+              ? 0.56
+              : 0.3,
         now
       )
       g.gain.exponentialRampToValueAtTime(0.001, now + subDur)
@@ -528,7 +530,7 @@ export default function UndergroundArenaPage() {
       osc.start(now)
       osc.stop(now + subDur + 0.02)
 
-      const dur = severity === 'crushing' ? 0.18 : 0.1
+      const dur = severity === 'crushing' ? 0.22 : 0.11
       const buf = audioCtx.createBuffer(
         1,
         Math.floor(audioCtx.sampleRate * dur),
@@ -536,7 +538,7 @@ export default function UndergroundArenaPage() {
       )
       const data = buf.getChannelData(0)
       for (let i = 0; i < data.length; i++) {
-        const env = Math.exp(-i / (audioCtx.sampleRate * (severity === 'crushing' ? 0.034 : 0.018)))
+        const env = Math.exp(-i / (audioCtx.sampleRate * (severity === 'crushing' ? 0.038 : 0.02)))
         data[i] = (Math.random() * 2 - 1) * env
       }
       const noise = audioCtx.createBufferSource()
@@ -545,18 +547,18 @@ export default function UndergroundArenaPage() {
       const filter = audioCtx.createBiquadFilter()
       filter.type = 'bandpass'
       filter.frequency.value =
-        (severity === 'blocked' ? 420 : severity === 'crushing' ? 680 : 1250) * pitchScale
-      filter.Q.value = 1.5
+        (severity === 'blocked' ? 420 : severity === 'crushing' ? 620 : 1200) * pitchScale
+      filter.Q.value = 1.4
 
       const nGain = audioCtx.createGain()
       nGain.gain.setValueAtTime(
         severity === 'mat_slam'
-          ? 0.16
+          ? 0.18
           : severity === 'blocked'
-            ? 0.18
+            ? 0.2
             : severity === 'crushing'
-              ? 0.48
-              : 0.28,
+              ? 0.58
+              : 0.32,
         now
       )
       nGain.gain.exponentialRampToValueAtTime(0.001, now + dur)
@@ -805,7 +807,8 @@ export default function UndergroundArenaPage() {
     let footworkDuration = 0.35
     let circleDir: 1 | -1 = 1
     let globalBeatCount = 0
-    let beatsSinceLastKD = 8
+    let totalKnockdowns = 0
+    let beatsSinceLastKD = 0
     let storyLineIdx = 0
     let activeExchange: ActiveExchange = pickNextExchange(
       'hero',
@@ -829,18 +832,18 @@ export default function UndergroundArenaPage() {
       mesh.castShadow = true
       const vel = impulseDir
         .clone()
-        .multiplyScalar(3.4 + Math.random() * 1.4)
+        .multiplyScalar(3.8 + Math.random() * 1.5)
         .add(
           new THREE.Vector3(
             (Math.random() - 0.5) * 1.8,
-            2.4 + Math.random() * 1.2,
+            2.6 + Math.random() * 1.3,
             (Math.random() - 0.5) * 1.8
           )
         )
       const rotVel = new THREE.Vector3(
-        (Math.random() - 0.5) * 24,
-        (Math.random() - 0.5) * 24,
-        (Math.random() - 0.5) * 24
+        (Math.random() - 0.5) * 26,
+        (Math.random() - 0.5) * 26,
+        (Math.random() - 0.5) * 26
       )
       scene.add(mesh)
       mouthguards.push({ mesh, vel, rotVel, life: 1.6 })
@@ -874,7 +877,8 @@ export default function UndergroundArenaPage() {
       footworkDuration = 0.35
       circleDir = 1
       globalBeatCount = 0
-      beatsSinceLastKD = 8
+      totalKnockdowns = 0
+      beatsSinceLastKD = 0
       storyLineIdx = 0
       if (storyModeRef.current) {
         setStorySubtitle(STORY_LINES[0])
@@ -887,7 +891,7 @@ export default function UndergroundArenaPage() {
     // SWEAT/CRIMSON SPRAY & PERSISTENT CANVAS SPLATTERS
     // =========================================================
     const droplets: Droplet[] = []
-    const dropGeo = new THREE.SphereGeometry(0.022, 6, 6)
+    const dropGeo = new THREE.SphereGeometry(0.024, 6, 6)
     const sweatMat = new THREE.MeshStandardMaterial({
       color: 0xf1f5f9,
       roughness: 0.1,
@@ -895,21 +899,21 @@ export default function UndergroundArenaPage() {
       opacity: 0.85,
     })
     const crimsonMat = new THREE.MeshStandardMaterial({
-      color: 0x7f1d1d,
-      roughness: 0.2,
+      color: 0x881313,
+      roughness: 0.18,
     })
 
-    const splatterGeo = new THREE.CircleGeometry(0.13, 10)
+    const splatterGeo = new THREE.CircleGeometry(0.14, 10)
     const splatters: THREE.Mesh[] = []
     let splatterIdx = 0
-    for (let i = 0; i < 65; i++) {
+    for (let i = 0; i < 85; i++) {
       const m = new THREE.Mesh(
         splatterGeo,
         new THREE.MeshStandardMaterial({
           color: 0x450a0a,
-          roughness: 0.25,
+          roughness: 0.22,
           transparent: true,
-          opacity: 0.82,
+          opacity: 0.86,
         })
       )
       m.rotation.x = -Math.PI / 2
@@ -922,11 +926,11 @@ export default function UndergroundArenaPage() {
       const s = splatters[splatterIdx % splatters.length]
       splatterIdx++
       s.position.set(
-        x + (Math.random() - 0.5) * 0.35,
+        x + (Math.random() - 0.5) * 0.42,
         FLOOR_SURFACE_Y + 0.002,
-        z + (Math.random() - 0.5) * 0.35
+        z + (Math.random() - 0.5) * 0.42
       )
-      s.scale.setScalar(scale * (0.65 + Math.random() * 1.15))
+      s.scale.setScalar(scale * (0.7 + Math.random() * 1.25))
       s.visible = true
     }
 
@@ -935,20 +939,20 @@ export default function UndergroundArenaPage() {
       impulseDir: THREE.Vector3,
       severity: 'light' | 'heavy' | 'crushing'
     ) => {
-      const count = severity === 'crushing' ? 36 : severity === 'heavy' ? 20 : 10
+      const count = severity === 'crushing' ? 52 : severity === 'heavy' ? 28 : 14
       for (let i = 0; i < count; i++) {
-        const isCrimson = i % 3 !== 0
+        const isCrimson = severity === 'crushing' ? i % 5 !== 0 : i % 3 !== 0
         const mesh = new THREE.Mesh(dropGeo, isCrimson ? crimsonMat : sweatMat)
         mesh.position.copy(worldHitPos)
 
-        const spread = severity === 'crushing' ? 4.4 : 2.6
+        const spread = severity === 'crushing' ? 5.2 : 3.1
         const vel = impulseDir
           .clone()
-          .multiplyScalar((severity === 'crushing' ? 5.8 : 3.6) + Math.random() * 2.5)
+          .multiplyScalar((severity === 'crushing' ? 6.8 : 4.2) + Math.random() * 2.8)
           .add(
             new THREE.Vector3(
               (Math.random() - 0.5) * spread,
-              0.9 + Math.random() * 2.8,
+              1.0 + Math.random() * 3.1,
               (Math.random() - 0.5) * spread
             )
           )
@@ -957,13 +961,13 @@ export default function UndergroundArenaPage() {
         droplets.push({
           mesh,
           vel,
-          life: 0.38 + Math.random() * 0.24,
+          life: 0.4 + Math.random() * 0.28,
           isCrimson,
         })
       }
 
       if (severity !== 'light') {
-        leaveCanvasSplatter(worldHitPos.x, worldHitPos.z, severity === 'crushing' ? 1.65 : 0.95)
+        leaveCanvasSplatter(worldHitPos.x, worldHitPos.z, severity === 'crushing' ? 1.85 : 1.05)
       }
     }
 
@@ -972,8 +976,10 @@ export default function UndergroundArenaPage() {
     // =========================================================
     let lastFrame = performance.now()
     let lastUiSync = 0
+    let hitStopTimer = 0
     let camShake = 0
     let camPunchZoom = 0
+    let impactFlashAlpha = 0
     let prevCamMode: CameraMode = cameraModeRef.current
     const prevMidPoint = new THREE.Vector3(0, FLOOR_SURFACE_Y, 0)
 
@@ -1005,8 +1011,20 @@ export default function UndergroundArenaPage() {
         rivalDamage.staggerTimer = Math.max(0, rivalDamage.staggerTimer - rawDt)
       }
 
+      if (impactFlashAlpha > 0.002) {
+        impactFlashAlpha *= Math.pow(0.0005, rawDt)
+        if (impactFlashRef.current) {
+          impactFlashRef.current.style.opacity = String(impactFlashAlpha)
+        }
+      } else if (impactFlashAlpha > 0) {
+        impactFlashAlpha = 0
+        if (impactFlashRef.current) impactFlashRef.current.style.opacity = '0'
+      }
+
       let simDt = 0
-      if (playingRef.current) {
+      if (hitStopTimer > 0) {
+        hitStopTimer -= rawDt
+      } else if (playingRef.current) {
         simDt = rawDt * speedRef.current
         timeRef.current += simDt
         if (timeRef.current >= INTRO_DURATION) {
@@ -1030,8 +1048,8 @@ export default function UndergroundArenaPage() {
         d.mesh.position.addScaledVector(d.vel, rawDt)
 
         if (d.mesh.position.y <= FLOOR_SURFACE_Y + 0.005) {
-          if (d.isCrimson && Math.random() < 0.4) {
-            leaveCanvasSplatter(d.mesh.position.x, d.mesh.position.z, 0.6)
+          if (d.isCrimson && Math.random() < 0.45) {
+            leaveCanvasSplatter(d.mesh.position.x, d.mesh.position.z, 0.65)
           }
           scene.remove(d.mesh)
           droplets.splice(i, 1)
@@ -1329,17 +1347,17 @@ export default function UndergroundArenaPage() {
           if (totalHit > 0.001) {
             const blockScale = beat.defenseOutcome === 'blocked' ? 0.25 : 1.0
             const knock =
-              (maxSeverity === 'crushing' ? 0.14 : maxSeverity === 'heavy' ? 0.1 : 0.06) *
+              (maxSeverity === 'crushing' ? 0.19 : maxSeverity === 'heavy' ? 0.13 : 0.07) *
               blockScale
             defender.hips.position.z -= totalHit * knock
             defender.hips.rotation.z +=
-              totalHit * (activeWaveIdx === 0 ? -0.14 : 0.16) * blockScale
+              totalHit * (activeWaveIdx === 0 ? -0.18 : 0.2) * blockScale
             defender.chest.rotation.x -=
-              totalHit * (maxSeverity === 'crushing' ? 0.42 : 0.26) * blockScale
+              totalHit * (maxSeverity === 'crushing' ? 0.52 : 0.32) * blockScale
             defender.neck.rotation.x -=
-              totalHit * (maxSeverity === 'crushing' ? 0.65 : 0.38) * blockScale
+              totalHit * (maxSeverity === 'crushing' ? 0.8 : 0.46) * blockScale
             defender.neck.rotation.y +=
-              totalHit * (activeWaveIdx === 0 ? -0.48 : 0.52) * blockScale
+              totalHit * (activeWaveIdx === 0 ? -0.58 : 0.62) * blockScale
           }
         }
 
@@ -1395,24 +1413,24 @@ export default function UndergroundArenaPage() {
           const isBlocked = hitGuard && !hitClean
 
           const knockDist = isBlocked
-            ? 0.12
+            ? 0.14
             : hw.severity === 'crushing'
-              ? 0.52
+              ? 0.6
               : hw.severity === 'heavy'
-                ? 0.26
-                : 0.1
+                ? 0.32
+                : 0.12
           defenderPin.worldPos.x += tempStrikeDir.x * knockDist
           defenderPin.worldPos.z += tempStrikeDir.z * knockDist
           defenderPin.hasLockedFoot = false
 
           const dmgMult = isBlocked ? 0.2 : 1.0
           const dmgGain =
-            (hw.severity === 'crushing' ? 0.24 : hw.severity === 'heavy' ? 0.13 : 0.06) *
+            (hw.severity === 'crushing' ? 0.28 : hw.severity === 'heavy' ? 0.16 : 0.07) *
             dmgMult
           if (!isBodyShot) {
             defenderDamage.headDamage = Math.min(1, defenderDamage.headDamage + dmgGain)
           } else {
-            defenderDamage.bodyDamage = Math.min(1, defenderDamage.bodyDamage + dmgGain * 1.15)
+            defenderDamage.bodyDamage = Math.min(1, defenderDamage.bodyDamage + dmgGain * 1.2)
           }
 
           // Advance Settling Scores taunt line on Viper's heavy/crushing landed blows
@@ -1421,13 +1439,13 @@ export default function UndergroundArenaPage() {
             storyLineIdx++
           }
 
-          // Rock fighters on their feet on BOTH heavy and crushing chin shots
+          // Rock fighters violently on their feet on heavy/crushing chin shots
           if (!isBlocked && !beat.isKnockdown && !isBodyShot) {
-            if (hw.severity === 'crushing' || (hw.severity === 'heavy' && Math.random() < 0.45)) {
+            if (hw.severity === 'crushing' || (hw.severity === 'heavy' && Math.random() < 0.55)) {
               defenderDamage.staggerTimer = STAGGER_DURATION
               defenderDamage.staggerSide = defenderDamage.staggerSide === 1 ? -1 : 1
             }
-            if (hw.severity === 'crushing' && Math.random() < 0.65) {
+            if (hw.severity === 'crushing' && Math.random() < 0.72) {
               spawnFlyingMouthguard(tempContactPos, tempStrikeDir)
             }
           }
@@ -1436,11 +1454,15 @@ export default function UndergroundArenaPage() {
             spawnVisceralSpray(tempContactPos, tempStrikeDir, hw.severity)
             playBrutalImpact(hw.severity)
             camShake =
-              hw.severity === 'crushing' ? 0.19 : hw.severity === 'heavy' ? 0.1 : 0.045
-            camPunchZoom = hw.severity === 'crushing' ? 5.6 : 2.6
+              hw.severity === 'crushing' ? 0.24 : hw.severity === 'heavy' ? 0.12 : 0.05
+            camPunchZoom = hw.severity === 'crushing' ? 6.8 : 3.0
+            if (hw.severity === 'crushing') {
+              hitStopTimer = 0.028 // crisp bone-crunch freeze without feeling slow
+              impactFlashAlpha = 0.42
+            }
           } else {
             playBrutalImpact('blocked')
-            camShake = 0.04
+            camShake = 0.045
           }
         }
 
@@ -1453,7 +1475,7 @@ export default function UndergroundArenaPage() {
         ) {
           triggeredWavesRef.current.add(slamKey)
           playBrutalImpact('mat_slam')
-          camShake = 0.12
+          camShake = 0.15
         }
 
         // End of exchange
@@ -1469,16 +1491,18 @@ export default function UndergroundArenaPage() {
             defenderDamage.headDamage = 0.45
             defenderDamage.staggerTimer = 0
             beatsSinceLastKD = 0
+            totalKnockdowns++
           } else {
             beatsSinceLastKD++
           }
 
           globalBeatCount++
-          const canKD = beatsSinceLastKD >= 10
+          // Hard cap: max 2 knockdowns in the entire bout, spaced at least 24 exchanges apart
+          const canKD = totalKnockdowns < MAX_KNOCKDOWNS_PER_BOUT && beatsSinceLastKD >= 24
 
           const shouldInstantCounter =
             (beat.defenseOutcome === 'slipped_counter' || beat.defenseOutcome === 'rolled') &&
-            Math.random() < (isStory ? 0.92 : 0.78)
+            Math.random() < (isStory ? 0.92 : 0.8)
 
           if (shouldInstantCounter) {
             const nextAttacker = beat.attackerSide === 'hero' ? 'rival' : 'hero'
@@ -1505,17 +1529,17 @@ export default function UndergroundArenaPage() {
             const nextDefDmg = nextAttacker === 'hero' ? rivalDamage : heroDamage
             activeExchange = pickNextExchange(nextAttacker, nextDefDmg, false, isStory, canKD)
 
-            // Unpredictable pacing: chain back-to-back exchanges without pausing for footwork
+            // Unpredictable, relentless pacing: chain back-to-back flurries often
             const chainImmediately =
               !beat.isKnockdown &&
-              (nextDefDmg.staggerTimer > 0 || Math.random() < (isStory ? 0.6 : 0.45))
+              (nextDefDmg.staggerTimer > 0 || Math.random() < (isStory ? 0.68 : 0.52))
 
             if (chainImmediately) {
               fightPhase = 'exchange'
               phaseTime = 0
             } else {
               circleDir = Math.random() < 0.5 ? 1 : -1
-              footworkDuration = isStory ? 0.16 + Math.random() * 0.18 : 0.2 + Math.random() * 0.25
+              footworkDuration = isStory ? 0.14 + Math.random() * 0.16 : 0.18 + Math.random() * 0.22
               fightPhase = 'footwork'
               phaseTime = 0
             }
@@ -1674,8 +1698,8 @@ export default function UndergroundArenaPage() {
         }
 
         if (camShake > 0.001) {
-          camera.position.x += (Math.random() - 0.5) * camShake * 2.2
-          camera.position.y += (Math.random() - 0.5) * camShake * 2.2
+          camera.position.x += (Math.random() - 0.5) * camShake * 2.4
+          camera.position.y += (Math.random() - 0.5) * camShake * 2.4
           camShake *= Math.pow(0.0008, rawDt)
         }
         if (camPunchZoom > 0.01) {
@@ -1753,6 +1777,19 @@ export default function UndergroundArenaPage() {
           width: '100%',
           height: '100%',
           cursor: cameraMode === 'free' ? 'grab' : 'default',
+        }}
+      />
+
+      {/* Crimson Crushing-Impact Edge Flash */}
+      <div
+        ref={impactFlashRef}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          background:
+            'radial-gradient(circle at center, transparent 42%, rgba(185, 28, 28, 0.72) 100%)',
+          opacity: 0,
+          pointerEvents: 'none',
         }}
       />
 
