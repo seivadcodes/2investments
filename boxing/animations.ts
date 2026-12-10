@@ -15,9 +15,6 @@ export function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t)
 }
 
-/**
- * Explosive cubic-snap punch envelope with impact shudder & disciplined retraction.
- */
 export function ballisticPunchCurve(u: number): number {
   if (u <= 0 || u >= 0.85) return 0
   if (u < 0.13) {
@@ -32,9 +29,6 @@ export function ballisticPunchCurve(u: number): number {
   return Math.max(0, 1 - Math.pow(r, 1.45))
 }
 
-/**
- * Pre-punch anticipation coil: compresses legs & loads hips right before launch.
- */
 export function coilCurve(u: number, start: number, duration: number): number {
   if (u < start || u > start + duration) return 0
   const p = (u - start) / duration
@@ -56,9 +50,8 @@ const smoothLerp = (cur: number, target: number, alpha: number) =>
 
 /**
  * Proportion-Aware Boxing Animation & Locomotion Controller.
- * Used by both `app/testbed/page.tsx` and `app/arena/page.tsx`.
- * When `worldStrikeTarget` is passed (2-fighter arena), punches lock directly
- * onto the opponent's chin/body marker; otherwise they aim downrange in local space.
+ * Returns the active planted stance foot ('left' | 'right') so `pinStanceFootAndGround`
+ * drives all world translation from real steps with zero foot slide.
  */
 export function applyBoxerPose(
   b: BoxerRig,
@@ -118,7 +111,8 @@ export function applyBoxerPose(
   let rHeelLift = 0.08
   let rAnkY = 0.0, rAnkZ = -0.04
 
-  let activeStanceFoot: 'left' | 'right' | 'none' = 'none'
+  // Default to locking lead foot ('left') so stationary poses never drift
+  let activeStanceFoot: 'left' | 'right' | 'none' = 'left'
 
   if (manual?.enabled) {
     const j = manual.joints
@@ -132,10 +126,11 @@ export function applyBoxerPose(
     rShX = -1.16 - j.guardHeight
     lKneeX = 0.38 + j.squatDepth * 2.4
     rKneeX = 0.42 + j.squatDepth * 2.4
+    activeStanceFoot = 'left'
   } else if (mode === 'idle_guard') {
     const shift = Math.sin(t * 2.8)
-    hipX = shift * 0.024
-    hipZ = Math.cos(t * 2.8) * 0.015
+    hipX = shift * 0.022
+    hipZ = Math.cos(t * 2.8) * 0.014
     hipY = standHipY - 0.003 - Math.abs(shift) * 0.014
     lSpineRotZ = shift * 0.035
     chestRotZ = shift * 0.045
@@ -144,7 +139,7 @@ export function applyBoxerPose(
     lKneeX = 0.38 + Math.max(0, -shift) * 0.14
     rKneeX = 0.42 + Math.max(0, shift) * 0.14
     rHeelLift = 0.06 + Math.max(0, -shift) * 0.08
-    activeStanceFoot = 'none'
+    activeStanceFoot = 'left' // Locks lead foot to mat so boxer never skates in idle
   } else if (mode === 'walk_natural') {
     hipRotY = 0.0
     lSpineRotY = 0.0
@@ -156,7 +151,7 @@ export function applyBoxerPose(
     lHipZ = 0.0
     rHipZ = 0.0
 
-    const cycle = (t * 4.4) % (Math.PI * 2)
+    const cycle = (t * 4.6) % (Math.PI * 2)
     const lSin = Math.sin(cycle)
     const rSin = Math.sin(cycle + Math.PI)
     const lCos = Math.cos(cycle)
@@ -180,12 +175,12 @@ export function applyBoxerPose(
     rShZ = -0.08
     rElbX = -0.45 - Math.max(0, lCos) * 0.35
 
-    lHipX = -0.02 + lCos * 0.36
-    lKneeX = 0.1 + lLift * 0.72 + Math.max(0, -lCos) * 0.08
+    lHipX = -0.02 + lCos * 0.38
+    lKneeX = 0.1 + lLift * 0.74 + Math.max(0, -lCos) * 0.08
     lHeelLift = lLift > 0.05 ? -0.1 : Math.max(0, lCos) * 0.26
 
-    rHipX = -0.02 + rCos * 0.36
-    rKneeX = 0.1 + rLift * 0.72 + Math.max(0, -rCos) * 0.08
+    rHipX = -0.02 + rCos * 0.38
+    rKneeX = 0.1 + rLift * 0.74 + Math.max(0, -rCos) * 0.08
     rHeelLift = rLift > 0.05 ? -0.1 : Math.max(0, rCos) * 0.26
   } else if (mode === 'power_jab') {
     activeStanceFoot = 'right'
@@ -359,8 +354,9 @@ export function applyBoxerPose(
     }
     return activeStanceFoot
   } else if (mode === 'strafe_left' || mode === 'strafe_right') {
+    // Crisp boxing step-drag: lead foot opens out, rear foot slides up to restore stance
     const dir = mode === 'strafe_left' ? -1 : 1
-    const cycle = (t * 4.4) % (Math.PI * 2)
+    const cycle = (t * 5.2) % (Math.PI * 2)
     const leadIsLeft = dir === -1
 
     if (cycle < Math.PI) {
@@ -369,15 +365,15 @@ export function applyBoxerPose(
       const swing = Math.sin(p * Math.PI)
       const stepOut = -Math.cos(p * Math.PI)
 
-      hipY = standHipY - 0.007 + swing * 0.014
+      hipY = standHipY - 0.007 + swing * 0.016
       if (leadIsLeft) {
-        lHipZ = -0.06 - (stepOut + 1) * 0.14
-        lKneeX = 0.38 + swing * 0.34
-        rHipZ = 0.07 + (stepOut + 1) * 0.11
-      } else {
+        lHipZ = -0.06 - (stepOut + 1) * 0.2
+        lKneeX = 0.38 + swing * 0.38
         rHipZ = 0.07 + (stepOut + 1) * 0.14
-        rKneeX = 0.42 + swing * 0.34
-        lHipZ = -0.06 - (stepOut + 1) * 0.11
+      } else {
+        rHipZ = 0.07 + (stepOut + 1) * 0.2
+        rKneeX = 0.42 + swing * 0.38
+        lHipZ = -0.06 - (stepOut + 1) * 0.14
       }
     } else {
       activeStanceFoot = leadIsLeft ? 'left' : 'right'
@@ -385,15 +381,15 @@ export function applyBoxerPose(
       const swing = Math.sin(p * Math.PI)
       const closeIn = Math.cos(p * Math.PI)
 
-      hipY = standHipY - 0.007 + swing * 0.014
+      hipY = standHipY - 0.007 + swing * 0.016
       if (leadIsLeft) {
-        rHipZ = 0.07 + (closeIn + 1) * 0.12
-        rKneeX = 0.42 + swing * 0.3
-        lHipZ = -0.06 - (closeIn + 1) * 0.11
+        rHipZ = 0.07 + (closeIn + 1) * 0.16
+        rKneeX = 0.42 + swing * 0.34
+        lHipZ = -0.06 - (closeIn + 1) * 0.14
       } else {
-        lHipZ = -0.06 - (closeIn + 1) * 0.12
-        lKneeX = 0.38 + swing * 0.3
-        rHipZ = 0.07 + (closeIn + 1) * 0.11
+        lHipZ = -0.06 - (closeIn + 1) * 0.16
+        lKneeX = 0.38 + swing * 0.34
+        rHipZ = 0.07 + (closeIn + 1) * 0.14
       }
     }
   } else if (mode === 'sprint_burst') {

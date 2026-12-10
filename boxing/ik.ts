@@ -9,10 +9,10 @@ export interface FootPinState {
   hasLockedFoot: boolean
 }
 
-export function createFootPinState(floorY = 0.02): FootPinState {
+export function createFootPinState(floorY = 0.02, startX = 0, startZ = 0, startYaw = 0): FootPinState {
   return {
-    worldPos: new THREE.Vector3(0, floorY, 0),
-    facingYaw: 0,
+    worldPos: new THREE.Vector3(startX, floorY, startZ),
+    facingYaw: startYaw,
     plantedFoot: 'none',
     lockedFootWorldPos: new THREE.Vector3(),
     hasLockedFoot: false,
@@ -21,8 +21,6 @@ export function createFootPinState(floorY = 0.02): FootPinState {
 
 /**
  * Exact Analytical Pole-Vector 2-Bone IK Solver (for Arms).
- * Eliminates arbitrary bone-roll twist and always bends the elbow cleanly
- * toward `worldPoleTarget`, blending smoothly from the joint's base pose.
  */
 export function solveArmPoleIK(
   shoulder: THREE.Object3D,
@@ -99,7 +97,7 @@ export function solveArmPoleIK(
 }
 
 /**
- * General Two-Bone Limb IK Solver (used by the 90-second arena for kicks, knees, and elbows).
+ * General Two-Bone Limb IK Solver.
  */
 export function solveTwoBoneLimbIK(
   rootJoint: THREE.Object3D,
@@ -149,8 +147,7 @@ const _samplePt = new THREE.Vector3()
 const _currentFootWorld = new THREE.Vector3()
 
 /**
- * Full-Body World-Space Ground Contact Solver (for the 90-second fight arena).
- * Prevents heels, balls, toes, knees, hips, elbows, or head from sinking below `floorY`.
+ * Full-Body World-Space Ground Contact Solver (used during knockdowns).
  */
 export function enforceFloorContact(
   rig: BoxerRig,
@@ -195,20 +192,42 @@ export function enforceFloorContact(
 }
 
 /**
- * World-Space Stance-Foot Pinning & Grounding Solver (for single-boxer locomotion testbed).
- * Locks the planted ball-of-foot in world space during strides/punches so footsteps never slide.
+ * Zero-Slide World-Space Stance-Foot Pinning & Grounding Solver.
+ * Translates and rotates the character strictly around the planted ball-of-foot
+ * so feet never skate across the floor.
  */
 export function pinStanceFootAndGround(
   rig: BoxerRig,
   stanceFoot: 'left' | 'right' | 'none',
   pinState: FootPinState,
   floorY = 0.02,
-  arenaLimit = 3.1
+  arenaLimit = 3.1,
+  desiredFacingYaw?: number,
+  turnRate = 0.14
 ) {
+  // 1. Smoothly pivot facingYaw BEFORE pinning so rotation occurs around the planted foot
+  if (desiredFacingYaw !== undefined) {
+    let angleDiff = desiredFacingYaw - pinState.facingYaw
+    while (angleDiff > Math.PI) angleDiff -= Math.PI * 2
+    while (angleDiff < -Math.PI) angleDiff += Math.PI * 2
+    pinState.facingYaw += angleDiff * turnRate
+  }
+
+  // Keep steering back toward center if approaching the ring boundary
+  const distFromCenter = Math.hypot(pinState.worldPos.x, pinState.worldPos.z)
+  if (distFromCenter > arenaLimit) {
+    const toCenterYaw = Math.atan2(-pinState.worldPos.x, -pinState.worldPos.z)
+    let centerDiff = toCenterYaw - pinState.facingYaw
+    while (centerDiff > Math.PI) centerDiff -= Math.PI * 2
+    while (centerDiff < -Math.PI) centerDiff += Math.PI * 2
+    pinState.facingYaw += centerDiff * 0.08
+  }
+
   rig.root.position.copy(pinState.worldPos)
-  rig.root.rotation.y = pinState.facingYaw
+  rig.root.rotation.set(0, pinState.facingYaw, 0)
   rig.root.updateMatrixWorld(true)
 
+  // 2. Pin planted ball-of-foot in world (X, Z) so all translation comes from real steps
   if (stanceFoot === 'none') {
     pinState.hasLockedFoot = false
     pinState.plantedFoot = 'none'
@@ -224,25 +243,13 @@ export function pinStanceFootAndGround(
       pinState.worldPos.x += pinState.lockedFootWorldPos.x - _currentFootWorld.x
       pinState.worldPos.z += pinState.lockedFootWorldPos.z - _currentFootWorld.z
     }
-
-    const distFromCenter = Math.hypot(pinState.worldPos.x, pinState.worldPos.z)
-    if (distFromCenter > arenaLimit) {
-      const toCenterYaw = Math.atan2(-pinState.worldPos.x, -pinState.worldPos.z)
-      let angleDiff = toCenterYaw - pinState.facingYaw
-      while (angleDiff > Math.PI) angleDiff -= Math.PI * 2
-      while (angleDiff < -Math.PI) angleDiff += Math.PI * 2
-      pinState.facingYaw += angleDiff * 0.06
-      rig.root.position.copy(pinState.worldPos)
-      rig.root.rotation.y = pinState.facingYaw
-      rig.root.updateMatrixWorld(true)
-      footObj.getWorldPosition(pinState.lockedFootWorldPos)
-    }
   }
 
   rig.root.position.copy(pinState.worldPos)
-  rig.root.rotation.y = pinState.facingYaw
+  rig.root.rotation.set(0, pinState.facingYaw, 0)
   rig.root.updateMatrixWorld(true)
 
+  // 3. Snap lowest foot contact marker cleanly to floorY
   let lowestY = Infinity
   ;[
     rig.leftHeel,
