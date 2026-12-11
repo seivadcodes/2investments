@@ -749,8 +749,7 @@ export function applyBoxerPose(
     lShZ = 0.14 + parry * 0.16
     lElbX = -1.46 + parry * 0.36
     lWriZ = parry * 0.32
-
-    } else if (mode === 'roundhouse_kick') {
+  } else if (mode === 'roundhouse_kick') {
     activeStanceFoot = 'left'
     const u = normU(0.46)
     const chamber = coilCurve(u, 0.0, 0.22)
@@ -798,7 +797,6 @@ export function applyBoxerPose(
     lKneeX = 1.48 * Math.max(drop, sweep)
     lHeelLift = 0.0
 
-    // Lift slightly above mat & sweep across opponent's lower legs
     rHipX = -0.32 * sweep
     rHipZ = 0.55 * sweep
     rHipY = -0.75 * sweep
@@ -813,32 +811,32 @@ export function applyBoxerPose(
     activeStanceFoot = 'left'
     const u = normU(0.38)
     const coil = coilCurve(u, 0.0, 0.18)
-    const drive = kineticPhase(u, 0.12, 1.35)
+    const drive = kineticPhase(u, 0.1, 1.32)
 
-    hipZ = -coil * 0.03 + drive * 0.28
-    hipY = standHipY - 0.18 * Math.max(coil, drive)
-    hipRotX = 0.1 + drive * 0.16
-    hipRotY = -0.36 * s - coil * 0.18 + drive * 0.82
-    chestRotX = 0.14 + drive * 0.2
-    chestRotY = 0.09 * s + drive * 0.36
-    neckRotX = -0.18 - drive * 0.12
-    neckRotY = -(hipRotY + chestRotY) * 0.8
+    hipZ = -coil * 0.04 + drive * 0.32
+    hipY = standHipY - 0.2 * Math.max(coil, drive)
+    hipRotX = 0.12 + drive * 0.2
+    hipRotY = -0.36 * s - coil * 0.2 + drive * 0.88
+    chestRotX = 0.18 + drive * 0.24
+    chestRotY = 0.09 * s + drive * 0.38
+    neckRotX = -0.2 - drive * 0.12
+    neckRotY = -(hipRotY + chestRotY) * 0.78
 
-    lHipX = -0.45 - drive * 0.22
-    lKneeX = 0.65 + drive * 0.35
-    rHipX = 0.35 + drive * 0.2
-    rKneeX = 0.55
-    rHeelLift = 0.15 + drive * 0.45
+    lHipX = -0.48 - drive * 0.24
+    lKneeX = 0.68 + drive * 0.36
+    rHipX = 0.36 + drive * 0.22
+    rKneeX = 0.56
+    rHeelLift = 0.15 + drive * 0.46
 
-    lShX = -0.98
-    lElbX = -2.1
+    lShX = -1.0
+    lElbX = -2.12
 
     rightIkBlend = drive
     hasRightIk = true
     rightIkUseWorldTarget = true
-    rightIkForearmExtra = 0.08
-    _rightTargetLocal.set(0.04, standHipY + 0.18, 0.86 * reachScale + drive * 0.18)
-    _rightPoleLocal.set(0.28 * reachScale, standHipY - 0.12, 0.2)
+    rightIkForearmExtra = 0.1
+    _rightTargetLocal.set(0.03, standHipY + 0.12, 0.9 * reachScale + drive * 0.22)
+    _rightPoleLocal.set(0.28 * reachScale, standHipY - 0.14, 0.22)
   } else if (mode === 'ground_pound') {
     // Drop low over the downed opponent and drive fists down to mat level
     activeStanceFoot = 'left'
@@ -875,9 +873,6 @@ export function applyBoxerPose(
     _leftTargetLocal.set(-0.06, THREE.MathUtils.lerp(standHipY * 0.65, 0.08, slam2), 0.72)
     _leftPoleLocal.set(-0.38, standHipY * 0.5, 0.24)
   }
-
-
-  
 
   // 3. APPLY ROCKED STAGGER DYNAMICS
   if (staggerP > 0.001) {
