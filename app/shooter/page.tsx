@@ -36,7 +36,12 @@ const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
 const ARENA_RADIUS = 4.5
 const RING_WALK_LIMIT = 3.25
 
-const FORMAT_CYCLE: TournamentFormat[] = ['gauntlet_100', 'bracket_64', 'survival_100']
+const FORMAT_CYCLE: TournamentFormat[] = ['gauntlet_100',
+  'bracket_64',
+  'survival_100',
+  'bracket_16',
+  'bracket_8',
+  'bracket_4',]
 
 interface StrikeSpec {
   duration: number

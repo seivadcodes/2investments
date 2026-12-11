@@ -1,6 +1,12 @@
 import { Participant } from './characters'
 
-export type TournamentFormat = 'gauntlet_100' | 'bracket_64' | 'survival_100'
+export type TournamentFormat =
+  | 'gauntlet_100'
+  | 'bracket_64'
+  | 'survival_100'
+  | 'bracket_16'
+  | 'bracket_8'
+  | 'bracket_4'
 
 export interface ScheduledBout {
   boutNumber: number
@@ -44,6 +50,9 @@ const FORMAT_LABELS: Record<TournamentFormat, string> = {
   gauntlet_100: 'URC 100-Bot Iron Gauntlet',
   bracket_64: 'URC 64-Bot Championship Bracket',
   survival_100: 'URC 100-Bot Survival Bracket',
+  bracket_16: 'URC 16-Bot Sweet 16',
+  bracket_8: 'URC 8-Bot Quarterfinal Clash',
+  bracket_4: 'URC 4-Bot Final Four',
 }
 
 function getKnockoutRoundLabel(entrantsInRound: number): string {
@@ -112,15 +121,9 @@ export class TournamentEngine {
       this.gauntletChampionOnMat = this.roster[0] ?? null
       this.gauntletChallengerIndex = 1
     } else if (this.format === 'bracket_64') {
-      const entrants = this.roster.slice(0, 64)
-      this.seedKnockoutRound(entrants)
+      this.seedKnockoutRound(this.roster.slice(0, 64))
     } else if (this.format === 'survival_100') {
-      // 100 bots: pair 36 bots into 18 Round-1 play-in matches (18 advance),
-      // while 64 bots enter Round of 64 -> 18 + 64 = 82? Even simpler & cleaner:
-      // 100 bots -> 50 matches in Stage 1 -> 50 advance -> top 14 (first 14 by seed) get byes to 32?
-      // Better yet: 100 bots = 36 play-in bots (18 bouts -> 18 winners) + 28 direct entrants = 46?
-      // Exact clean math for 100 bots:
-      // 72 bots fight 36 play-in bouts -> 36 winners + 28 top-seeded bots with a Round-1 BYE = 64 bots in Round of 64!
+      // 72 bots fight 36 play-in bouts -> 36 winners + 28 top-seeded bots with a Round-1 BYE = 64 in Round of 64
       const playInCount = Math.min(72, this.roster.length)
       const playInEntrants = this.roster.slice(0, playInCount)
       const byeEntrants = this.roster.slice(playInCount)
@@ -134,6 +137,12 @@ export class TournamentEngine {
           isFinal: false,
         })
       }
+    } else if (this.format === 'bracket_16') {
+      this.seedKnockoutRound(this.roster.slice(0, 16))
+    } else if (this.format === 'bracket_8') {
+      this.seedKnockoutRound(this.roster.slice(0, 8))
+    } else if (this.format === 'bracket_4') {
+      this.seedKnockoutRound(this.roster.slice(0, 4))
     }
 
     this.advanceToNextBout()
@@ -206,7 +215,6 @@ export class TournamentEngine {
 
   public getCurrentBout(): ScheduledBout {
     if (!this.activeBout) {
-      // Restart a fresh run if tournament concluded
       this.reset(this.format, this.roster)
     }
     return this.activeBout!
@@ -243,7 +251,6 @@ export class TournamentEngine {
     }
 
     if (this.format === 'gauntlet_100') {
-      // Winner stays on the mat
       this.gauntletChampionOnMat = winnerParticipant
       if (this.gauntletChallengerIndex >= this.roster.length) {
         this.gauntletFinished = true
@@ -262,7 +269,6 @@ export class TournamentEngine {
       return this.activeBout!
     }
 
-    // Bracket / Survival advancement
     if (this.activeBout?.isFinal) {
       this.champion = winnerParticipant
       return {
