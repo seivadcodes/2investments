@@ -1,7 +1,9 @@
 import * as THREE from 'three'
 import { BoxerArchetype, BoxerRig } from './types'
 
-interface MechPalette {
+
+
+export interface MechPalette {
   armorHex: number
   secondaryHex: number
   chassisHex: number
