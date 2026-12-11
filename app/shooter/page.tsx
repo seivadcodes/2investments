@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { AnimState, BoxerArchetype, BoxerRig } from '../../boxing/types'
-import { attachMechMeshes, MechPalette } from '../../boxing/characters'
+import { AnimState, BoxerRig } from '../../boxing/types'
+import { Participant, PARTICIPANTS } from '../../boxing/characters'
 import { buildBoxer } from '../../boxing/buildBoxer'
 import {
   createFootPinState,
@@ -26,222 +26,18 @@ import {
   EnvPresetKey,
   ImpactSeverity,
 } from '../../boxing/directorBot'
+import {
+  TournamentEngine,
+  TournamentFormat,
+} from '../../boxing/tournamentEngine'
 
 const CANVAS_Y = 0.25
 const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
 const ARENA_RADIUS = 4.5
 const RING_WALK_LIMIT = 3.25
 
-// =========================================================================
-// 1. 100-BOT PROCEDURAL ROSTER (Full 4-Channel Weathered PBR Palettes)
-// =========================================================================
-type Specialty =
-  | 'HEADHUNTER'
-  | 'KICKBOXER'
-  | 'LEG_REAPER'
-  | 'GROUND_EXECUTIONER'
-  | 'HEAVY_BRAWLER'
-  | 'COUNTER_ASSASSIN'
+const FORMAT_CYCLE: TournamentFormat[] = ['gauntlet_100', 'bracket_64', 'survival_100']
 
-interface BotProfile {
-  id: string
-  name: string
-  specialty: Specialty
-  maxHp: number
-  mercy: number
-  moveWeights: Partial<Record<AnimState, number>>
-  archetype: BoxerArchetype
-}
-
-const PREFIXES = [
-  'COBALT', 'CRIMSON', 'APEX', 'VORTEX', 'REAPER', 'TITAN', 'VIPER', 'KRAKEN',
-  'IRON', 'PHANTOM', 'RAZOR', 'ONYX', 'SOLAR', 'VENOM', 'STRIKER', 'HAVOC',
-  'ANVIL', 'SHOGUN', 'DRAKE', 'SPECTRE',
-]
-
-const SPECIALTIES: Specialty[] = [
-  'HEADHUNTER',
-  'HEAVY_BRAWLER',
-  'KICKBOXER',
-  'LEG_REAPER',
-  'GROUND_EXECUTIONER',
-  'COUNTER_ASSASSIN',
-]
-
-const PALETTES: MechPalette[] = [
-  {
-    armorHex: 0x3b6fa6, // Battle-worn Steel Blue
-    secondaryHex: 0xdce4ee,
-    chassisHex: 0x161b22,
-    trimHex: 0x708094,
-    glowHex: 0x38bdf8,
-    glowCoreHex: 0xe0f2fe,
-    hasTacticalStripes: true,
-    emblemType: 'shield',
-  },
-  {
-    armorHex: 0x8f2222, // Scuffed Battle Crimson
-    secondaryHex: 0x541616,
-    chassisHex: 0x141820,
-    trimHex: 0x5c6675,
-    glowHex: 0xf97316,
-    glowCoreHex: 0xfef08a,
-    hasTacticalStripes: false,
-    emblemType: 'chevron',
-  },
-  {
-    armorHex: 0x27272a, // Obsidian & Amber Gold
-    secondaryHex: 0xd97706,
-    chassisHex: 0x111318,
-    trimHex: 0x71717a,
-    glowHex: 0xfacc15,
-    glowCoreHex: 0xfef9c3,
-    hasTacticalStripes: true,
-    emblemType: 'chevron',
-  },
-  {
-    armorHex: 0x166534, // Tactical Jade & Steel
-    secondaryHex: 0x94a3b8,
-    chassisHex: 0x121816,
-    trimHex: 0x64748b,
-    glowHex: 0x4ade80,
-    glowCoreHex: 0xdcfce7,
-    hasTacticalStripes: true,
-    emblemType: 'shield',
-  },
-  {
-    armorHex: 0x581c87, // Cyber Violet & Silver
-    secondaryHex: 0xe2e8f0,
-    chassisHex: 0x161220,
-    trimHex: 0x6b7280,
-    glowHex: 0xe879f9,
-    glowCoreHex: 0xfaf5ff,
-    hasTacticalStripes: false,
-    emblemType: 'chevron',
-  },
-  {
-    armorHex: 0x334155, // Gunmetal & Blood Red
-    secondaryHex: 0x991b1b,
-    chassisHex: 0x0f172a,
-    trimHex: 0x94a3b8,
-    glowHex: 0xef4444,
-    glowCoreHex: 0xfee2e2,
-    hasTacticalStripes: true,
-    emblemType: 'shield',
-  },
-  {
-    armorHex: 0x9a3412, // Industrial Rust & Sand
-    secondaryHex: 0xfdba74,
-    chassisHex: 0x1c1412,
-    trimHex: 0x78716c,
-    glowHex: 0x38bdf8,
-    glowCoreHex: 0xe0f2fe,
-    hasTacticalStripes: false,
-    emblemType: 'chevron',
-  },
-  {
-    armorHex: 0x0f766e, // Carbon Teal & Chrome
-    secondaryHex: 0xcbd5e1,
-    chassisHex: 0x111c1c,
-    trimHex: 0x64748b,
-    glowHex: 0x2dd4bf,
-    glowCoreHex: 0xccfbf1,
-    hasTacticalStripes: true,
-    emblemType: 'shield',
-  },
-]
-
-function build100Bots(): BotProfile[] {
-  const list: BotProfile[] = []
-  let seed = 1337
-  const rand = () => {
-    seed = (seed * 16807) % 2147483647
-    return (seed - 1) / 2147483646
-  }
-
-  for (let i = 0; i < 100; i++) {
-    const spec = SPECIALTIES[i % SPECIALTIES.length]
-    const isHeavy = spec === 'HEAVY_BRAWLER' || spec === 'GROUND_EXECUTIONER'
-    const palette = PALETTES[i % PALETTES.length]
-
-    const w: Partial<Record<AnimState, number>> = {
-      power_jab: 1.5,
-      jab_cross: 2.0,
-      combo_123: 1.8,
-      combo_body_head: 1.6,
-      overhand_right: 1.8,
-      uppercut: 1.8,
-      body_hook: 1.8,
-      slip_hook: 1.4,
-      check_hook: 1.4,
-      roundhouse_kick: 2.0,
-      low_sweep: 1.6,
-      gut_punch: 1.8,
-    }
-
-    if (spec === 'KICKBOXER') {
-      w.roundhouse_kick = 5.5
-      w.low_sweep = 3.2
-    } else if (spec === 'LEG_REAPER') {
-      w.low_sweep = 6.0
-      w.roundhouse_kick = 3.5
-    } else if (spec === 'HEAVY_BRAWLER') {
-      w.overhand_right = 5.2
-      w.uppercut = 4.5
-      w.gut_punch = 4.2
-    } else if (spec === 'HEADHUNTER') {
-      w.combo_123 = 4.8
-      w.jab_cross = 4.2
-      w.uppercut = 4.0
-    } else if (spec === 'COUNTER_ASSASSIN') {
-      w.slip_hook = 4.8
-      w.check_hook = 4.5
-      w.uppercut = 3.8
-    } else if (spec === 'GROUND_EXECUTIONER') {
-      w.low_sweep = 4.5
-      w.gut_punch = 4.5
-      w.overhand_right = 4.0
-    }
-
-    for (const k of Object.keys(w) as AnimState[]) {
-      w[k] = (w[k] ?? 1) * (0.85 + rand() * 0.35)
-    }
-
-    const codeName = `${PREFIXES[i % PREFIXES.length]}-${String(i + 1).padStart(2, '0')}`
-    const torsoScale = isHeavy ? 1.12 : 1.0
-    const limbThickness = isHeavy ? 1.14 : 1.0
-
-    list.push({
-      id: `bot_${i + 1}`,
-      name: `${codeName} [${spec.replace('_', ' ')}]`,
-      specialty: spec,
-      maxHp: isHeavy ? 125 : 105,
-      mercy: spec === 'GROUND_EXECUTIONER' ? 0.0 : rand() * 0.25,
-      moveWeights: w,
-      archetype: {
-        id: `bot_${i + 1}`,
-        name: codeName,
-        shoulderSpan: isHeavy ? 0.29 : 0.255,
-        torsoScale,
-        limbThickness,
-        upperArmLen: isHeavy ? 0.28 : 0.27,
-        forearmLen: isHeavy ? 0.27 : 0.26,
-        thighLen: 0.41,
-        shinLen: 0.42,
-        buildBody(rig) {
-          attachMechMeshes(rig, palette)
-        },
-      },
-    })
-  }
-  return list
-}
-
-const BOT_ROSTER = build100Bots()
-
-// =========================================================================
-// 2. BRUTAL STRIKE SPECS (Punches, Kicks, Sweeps, Gut Punch, Ground & Pound)
-// =========================================================================
 interface StrikeSpec {
   duration: number
   staminaCost: number
@@ -407,7 +203,7 @@ const STRIKE_SPECS: Partial<Record<AnimState, StrikeSpec>> = {
 
 interface FighterAgent {
   side: 'hero' | 'rival'
-  profile: BotProfile
+  profile: Participant
   rig: BoxerRig
   pin: FootPinState
   hp: number
@@ -433,8 +229,11 @@ interface FighterAgent {
 }
 
 interface HudSnapshot {
+  formatLabel: string
   boutNumber: number
-  rosterRemaining: number
+  roundLabel: string
+  remainingCount: number
+  upNextText: string
   roundTime: number
   statusText: string
   hero: { name: string; hp: number; maxHp: number; stamina: number; streak: number; mode: string }
@@ -479,7 +278,6 @@ function setFighterAction(f: FighterAgent, mode: AnimState, duration?: number) {
 }
 
 function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
-  // 0. NO MERCY: Ground-and-Pound downed opponents
   if (opp.knockdownState === 'down' || opp.knockdownState === 'falling') {
     if (opp.hp > 0 && Math.random() > self.profile.mercy) {
       if (dist > 1.05) {
@@ -496,7 +294,6 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
   const oppSpec = STRIKE_SPECS[opp.mode]
   const oppU = opp.actionDuration > 0 ? opp.actionTime / opp.actionDuration : 1
 
-  // 1. Reactive Defense
   if (oppSpec && oppU > 0.04 && oppU < 0.4 && dist < 1.38 && self.stamina > 10) {
     if (Math.random() < 0.45) {
       const def = pickWeighted<AnimState>([
@@ -511,7 +308,6 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
     }
   }
 
-  // 2. Low Stamina Recovery
   if (self.stamina < 16) {
     const recovery = pickWeighted<AnimState>([
       ['idle_guard', 2.5],
@@ -523,7 +319,6 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
     return
   }
 
-  // 3. Kick / Sweep Range (1.15m - 1.55m)
   if (dist > 1.15 && dist < 1.55 && Math.random() < 0.65) {
     const kickChoice = pickWeighted<AnimState>([
       ['roundhouse_kick', (self.profile.moveWeights.roundhouse_kick ?? 2) * 1.4],
@@ -534,13 +329,11 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
     return
   }
 
-  // 4. Close Distance
   if (dist >= 1.55) {
     setFighterAction(self, 'walk_natural', 0.3)
     return
   }
 
-  // 5. Pocket Carnage (weighted by this bot's unique specialty)
   const pool: [AnimState, number][] = (
     Object.entries(self.profile.moveWeights) as [AnimState, number][]
   ).filter(([, w]) => w > 0)
@@ -579,7 +372,7 @@ function resolveBodySeparation(a: FighterAgent, b: FighterAgent) {
   }
 }
 
-export default function AutonomousArenaPage() {
+export default function UrcArenaPage() {
   const mountRef = useRef<HTMLDivElement>(null)
   const impactFlashRef = useRef<HTMLDivElement>(null)
 
@@ -590,26 +383,38 @@ export default function AutonomousArenaPage() {
   const [playbackSpeed, setPlaybackSpeed] = useState(1)
   const [cameraMode, setCameraMode] = useState<CameraMode>('auto')
   const [envKey, setEnvKey] = useState<EnvPresetKey>('underground')
+  const [formatKey, setFormatKey] = useState<TournamentFormat>('gauntlet_100')
   const [isRecording, setIsRecording] = useState(false)
   const [recSeconds, setRecSeconds] = useState(0)
 
+  const tournamentRef = useRef<TournamentEngine | null>(null)
+  if (!tournamentRef.current) {
+    tournamentRef.current = new TournamentEngine('gauntlet_100', PARTICIPANTS)
+  }
+
+  const initialSnap = tournamentRef.current.getSnapshot()
+  const initialBout = tournamentRef.current.getCurrentBout()
+
   const [hud, setHud] = useState<HudSnapshot>({
-    boutNumber: 1,
-    rosterRemaining: 98,
+    formatLabel: initialSnap.formatLabel,
+    boutNumber: initialSnap.boutNumber,
+    roundLabel: initialSnap.roundLabel,
+    remainingCount: initialSnap.remainingCount,
+    upNextText: initialSnap.upNextText,
     roundTime: 0,
-    statusText: '100-BOT GAUNTLET — NO MERCY',
+    statusText: 'URC — ULTIMATE ROBOT CHAMPIONSHIP',
     hero: {
-      name: BOT_ROSTER[0].name,
-      hp: BOT_ROSTER[0].maxHp,
-      maxHp: BOT_ROSTER[0].maxHp,
+      name: initialBout.fighterA.name,
+      hp: initialBout.fighterA.maxHp,
+      maxHp: initialBout.fighterA.maxHp,
       stamina: 100,
       streak: 0,
       mode: 'idle_guard',
     },
     rival: {
-      name: BOT_ROSTER[1].name,
-      hp: BOT_ROSTER[1].maxHp,
-      maxHp: BOT_ROSTER[1].maxHp,
+      name: initialBout.fighterB.name,
+      hp: initialBout.fighterB.maxHp,
+      maxHp: initialBout.fighterB.maxHp,
       stamina: 100,
       streak: 0,
       mode: 'idle_guard',
@@ -626,11 +431,19 @@ export default function AutonomousArenaPage() {
   cameraModeRef.current = cameraMode
   const envKeyRef = useRef<EnvPresetKey>(envKey)
   envKeyRef.current = envKey
-  const nextMatchRef = useRef(false)
+  const pendingFormatRef = useRef<TournamentFormat | null>(null)
   const recorderRef = useRef<ArenaRecorder | null>(null)
 
   const cycleEnvironment = () =>
     setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
+
+  const cycleTournamentFormat = () => {
+    setFormatKey((prev) => {
+      const next = FORMAT_CYCLE[(FORMAT_CYCLE.indexOf(prev) + 1) % FORMAT_CYCLE.length]
+      pendingFormatRef.current = next
+      return next
+    })
+  }
 
   const toggleRecording = () => {
     const rec = recorderRef.current
@@ -720,6 +533,9 @@ export default function AutonomousArenaPage() {
       if (e.code === 'KeyE') {
         setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
       }
+      if (e.code === 'KeyT') {
+        cycleTournamentFormat()
+      }
       if (e.code === 'KeyR') {
         if (recorder.isRecording) recorder.stop()
         else recorder.start()
@@ -734,12 +550,14 @@ export default function AutonomousArenaPage() {
     }
     window.addEventListener('keydown', onKeyDown)
 
-    // BUILD AUTONOMOUS FIGHTERS WITH FULL PBR PALETTES
+    const engine = tournamentRef.current!
+
     const spawnAgent = (
       side: 'hero' | 'rival',
-      profile: BotProfile,
+      profile: Participant,
       startX: number,
-      yaw: number
+      yaw: number,
+      streak = 0
     ): FighterAgent => {
       const rig = buildBoxer(scene, profile.archetype)
       director.registerFighter(rig)
@@ -767,77 +585,74 @@ export default function AutonomousArenaPage() {
         recoilYaw: 0,
         recoilPitchVel: 0,
         recoilYawVel: 0,
-        streak: 0,
+        streak,
       }
     }
 
-    let nextChallengerIdx = 2
-    let hero = spawnAgent('hero', BOT_ROSTER[0], -0.95, Math.PI * 0.5)
-    let rival = spawnAgent('rival', BOT_ROSTER[1], 0.95, -Math.PI * 0.5)
+    const startBout =  engine.getCurrentBout()
+    let hero = spawnAgent('hero', startBout.fighterA, -0.95, Math.PI * 0.5, 0)
+    let rival = spawnAgent('rival', startBout.fighterB, 0.95, -Math.PI * 0.5, 0)
 
-    let boutNumber = 1
     let roundTime = 0
     let simTime = 0
     let hitStopTimer = 0
     let slowMoTimer = 0
     let boutEndTimer = 0
-    let lastLoserSide: 'hero' | 'rival' | null = null
+    let pendingResult: { winner: FighterAgent; loser: FighterAgent } | null = null
     let clashCooldown = 0
     let cutIndex = 0
-    let statusText = 'FIGHT!'
+    let statusText = `${startBout.roundLabel} — ${hero.profile.archetype.name} VS ${rival.profile.archetype.name}`
     let appliedEnvKey = envKeyRef.current
 
-    const startNextBout = (forceSwapBoth = false) => {
-      boutNumber++
+    const loadBoutIntoArena = (
+      nextA: Participant,
+      nextB: Participant,
+      prevHero?: FighterAgent,
+      prevRival?: FighterAgent
+    ) => {
       roundTime = 0
       boutEndTimer = 0
       slowMoTimer = 0
+      pendingResult = null
       director.reset()
 
-      const refreshWinner = (f: FighterAgent, x: number, yaw: number) => {
-        f.hp = f.maxHp
-        f.stamina = f.maxStamina
-        f.headDamage = 0
-        f.bodyDamage = 0
-        f.mode = 'idle_guard'
-        f.actionTime = 0
-        f.actionDuration = 0.35
-        f.hitWindowsUsed.clear()
-        f.staggerProgress = 0
-        f.knockdownState = 'none'
-        f.knockdownTimer = 0
-        f.slamPlayed = false
-        f.recoilPitch = f.recoilYaw = f.recoilPitchVel = f.recoilYawVel = 0
-        f.pin = createFootPinState(FLOOR_SURFACE_Y, x, 0, yaw)
-        director.applyDamage(f.rig, 0, 0)
+      const heroStreak =
+        prevHero && prevHero.profile.id === nextA.id
+          ? prevHero.streak
+          : prevRival && prevRival.profile.id === nextA.id
+            ? prevRival.streak
+            : 0
+      const rivalStreak =
+        prevRival && prevRival.profile.id === nextB.id
+          ? prevRival.streak
+          : prevHero && prevHero.profile.id === nextB.id
+            ? prevHero.streak
+            : 0
+
+      scene.remove(hero.rig.root)
+      scene.remove(rival.rig.root)
+
+      hero = spawnAgent('hero', nextA, -0.95, Math.PI * 0.5, heroStreak)
+      rival = spawnAgent('rival', nextB, 0.95, -Math.PI * 0.5, rivalStreak)
+
+      const snap = engine.getSnapshot()
+      statusText = `${snap.roundLabel} — ${hero.profile.archetype.name} VS ${rival.profile.archetype.name}`
+    }
+
+    const commitBoutOutcomeAndNext = () => {
+      if (!pendingResult) return
+      const { winner, loser } = pendingResult
+      const outcome = engine.recordBoutResult(winner.profile.id, loser.profile.id, roundTime)
+
+      if (outcome.isChampionshipComplete && outcome.champion) {
+        statusText = `URC CHAMPION CROWNED: ${outcome.champion.name}! STARTING NEW RUN...`
+        engine.reset()
+        const fresh = engine.getCurrentBout()
+        loadBoutIntoArena(fresh.fighterA, fresh.fighterB)
+        return
       }
 
-      if (forceSwapBoth || lastLoserSide === 'hero') {
-        scene.remove(hero.rig.root)
-        hero = spawnAgent(
-          'hero',
-          BOT_ROSTER[nextChallengerIdx++ % BOT_ROSTER.length],
-          -0.95,
-          Math.PI * 0.5
-        )
-      } else {
-        refreshWinner(hero, -0.95, Math.PI * 0.5)
-      }
-
-      if (forceSwapBoth || lastLoserSide === 'rival') {
-        scene.remove(rival.rig.root)
-        rival = spawnAgent(
-          'rival',
-          BOT_ROSTER[nextChallengerIdx++ % BOT_ROSTER.length],
-          0.95,
-          -Math.PI * 0.5
-        )
-      } else {
-        refreshWinner(rival, 0.95, -Math.PI * 0.5)
-      }
-
-      lastLoserSide = null
-      statusText = `BOUT #${boutNumber} — NEW CHALLENGER!`
+      loadBoutIntoArena(outcome.fighterA, outcome.fighterB, hero, rival)
     }
 
     const _weaponPos = new THREE.Vector3()
@@ -868,7 +683,7 @@ export default function AutonomousArenaPage() {
             hitStopTimer = 0.035
             hero.recoilPitchVel -= 4.5
             rival.recoilPitchVel -= 4.5
-            statusText = 'STEEL CLASH!'
+            statusText = 'URC STEEL CLASH!'
             return
           }
         }
@@ -931,7 +746,7 @@ export default function AutonomousArenaPage() {
             defender.knockdownState === 'none' &&
             (defender.mode === 'roll_under' || defender.mode === 'pull_back')
           ) {
-            statusText = `${defender.profile.name.split(' ')[0]} EVADES!`
+            statusText = `${defender.profile.archetype.name} EVADES!`
             return
           }
 
@@ -980,22 +795,22 @@ export default function AutonomousArenaPage() {
             defender.staggerSide = Math.random() > 0.5 ? 1 : -1
           }
 
-          // KO Check
           if (defender.hp <= 0) {
             if (defender.knockdownState === 'none') {
               defender.knockdownState = 'falling'
               defender.knockdownTimer = 0
               defender.slamPlayed = false
             }
-            slowMoTimer = 1.6
-            attacker.streak++
-            lastLoserSide = defender.side
-            boutEndTimer = 3.8
-            statusText = `BRUTAL KO! ${attacker.profile.name.split(' ')[0]} WINS!`
+            if (!pendingResult) {
+              attacker.streak++
+              pendingResult = { winner: attacker, loser: defender }
+              slowMoTimer = 1.6
+              boutEndTimer = 3.8
+              statusText = `URC KO! ${attacker.profile.archetype.name} ADVANCES!`
+            }
             break
           }
 
-          // Sweep Trip OR Heavy Knockdown
           if (
             !blocked &&
             defender.knockdownState === 'none' &&
@@ -1033,9 +848,12 @@ export default function AutonomousArenaPage() {
         director.setEnvironment(appliedEnvKey)
       }
 
-      if (nextMatchRef.current) {
-        nextMatchRef.current = false
-        startNextBout(true)
+      if (pendingFormatRef.current) {
+        const nextFmt = pendingFormatRef.current
+        pendingFormatRef.current = null
+        engine.reset(nextFmt, PARTICIPANTS)
+        const b = engine.getCurrentBout()
+        loadBoutIntoArena(b.fighterA, b.fighterB)
       }
 
       if (clashCooldown > 0) clashCooldown -= rawDt
@@ -1052,7 +870,7 @@ export default function AutonomousArenaPage() {
 
         if (boutEndTimer > 0) {
           boutEndTimer -= rawDt
-          if (boutEndTimer <= 0) startNextBout(false)
+          if (boutEndTimer <= 0) commitBoutOutcomeAndNext()
         }
       }
 
@@ -1138,7 +956,6 @@ export default function AutonomousArenaPage() {
         })
         preventArmOverlap(f.rig)
 
-        // Damped-spring additive recoil
         const stiffness = 140
         const damping = 14
         f.recoilPitchVel += (-stiffness * f.recoilPitch - damping * f.recoilPitchVel) * simDt
@@ -1205,9 +1022,13 @@ export default function AutonomousArenaPage() {
 
       if (now - lastHudSync > 65) {
         lastHudSync = now
+        const snap = engine.getSnapshot()
         setHud({
-          boutNumber,
-          rosterRemaining: Math.max(0, BOT_ROSTER.length - nextChallengerIdx),
+          formatLabel: snap.formatLabel,
+          boutNumber: snap.boutNumber,
+          roundLabel: snap.roundLabel,
+          remainingCount: snap.remainingCount,
+          upNextText: snap.upNextText,
           roundTime,
           statusText,
           hero: {
@@ -1275,11 +1096,11 @@ export default function AutonomousArenaPage() {
         }}
       />
 
-      {/* Broadcast Fight HUD */}
+      {/* URC Broadcast Fight HUD */}
       {!hudHidden && (
         <>
           <div className="pointer-events-none absolute top-4 left-6 right-6 flex items-start justify-between gap-6">
-            {/* Hero Bar */}
+            {/* Corner A Bar */}
             <div className="w-2/5 max-w-md bg-black/65 backdrop-blur-md border border-sky-400/30 rounded-lg p-3">
               <div className="flex justify-between text-xs uppercase tracking-wider mb-1.5">
                 <span className="font-bold text-sky-300 truncate">{hud.hero.name}</span>
@@ -1302,18 +1123,21 @@ export default function AutonomousArenaPage() {
               </div>
             </div>
 
-            {/* Center Gauntlet Clock */}
-            <div className="flex flex-col items-center bg-black/70 backdrop-blur-md border border-white/15 rounded-lg px-5 py-2">
-              <span className="text-[10px] uppercase tracking-widest text-slate-400">
-                BOUT #{hud.boutNumber} · {hud.rosterRemaining} LEFT
+            {/* Center URC Tournament Scoreboard */}
+            <div className="flex flex-col items-center bg-black/75 backdrop-blur-md border border-amber-500/30 rounded-lg px-5 py-2 min-w-[260px]">
+              <span className="text-[10px] uppercase tracking-widest text-amber-400 font-bold">
+                URC · {hud.roundLabel} · BOUT #{hud.boutNumber}
               </span>
               <span className="text-2xl font-mono font-bold">{formatClock(hud.roundTime)}</span>
-              <span className="text-[11px] font-semibold text-amber-300 tracking-wide text-center">
+              <span className="text-[11px] font-semibold text-white tracking-wide text-center">
                 {hud.statusText}
+              </span>
+              <span className="mt-1 text-[10px] uppercase tracking-wider text-sky-300 text-center">
+                {hud.upNextText} · {hud.remainingCount} BOTS IN POOL
               </span>
             </div>
 
-            {/* Rival Bar */}
+            {/* Corner B Bar */}
             <div className="w-2/5 max-w-md bg-black/65 backdrop-blur-md border border-orange-500/30 rounded-lg p-3">
               <div className="flex justify-between text-xs uppercase tracking-wider mb-1.5">
                 <span className="text-slate-300 shrink-0 mr-2">STREAK: {hud.rival.streak}</span>
@@ -1348,6 +1172,12 @@ export default function AutonomousArenaPage() {
               {playing ? 'Pause' : 'Play'}
             </button>
             <button
+              onClick={cycleTournamentFormat}
+              className="px-2.5 py-1 rounded-md text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/50"
+            >
+              {hud.formatLabel} (T)
+            </button>
+            <button
               onClick={cycleEnvironment}
               className="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-sky-400 border border-sky-600/50"
             >
@@ -1372,12 +1202,6 @@ export default function AutonomousArenaPage() {
               className="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-sky-300"
             >
               {audioEnabled ? (audioUnlocked ? 'SFX On' : 'Click SFX') : 'SFX Off'}
-            </button>
-            <button
-              onClick={() => (nextMatchRef.current = true)}
-              className="px-2.5 py-1 rounded-md text-xs font-bold bg-amber-500 text-black"
-            >
-              Next 2 Bots
             </button>
             <div className="w-px h-4 bg-white/20 mx-1" />
             {CAMERA_OPTIONS.map((cam) => (

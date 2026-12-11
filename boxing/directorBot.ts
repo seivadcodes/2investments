@@ -26,7 +26,7 @@ export interface EnvPreset {
 
 export const ENV_PRESETS: Record<EnvPresetKey, EnvPreset> = {
   underground: {
-    label: 'Underground',
+    label: 'URC Underground',
     bg: 0x07090e,
     fogColor: 0x07090e,
     fogDensity: 0.026,
@@ -43,7 +43,7 @@ export const ENV_PRESETS: Record<EnvPresetKey, EnvPreset> = {
     exposure: 1.08,
   },
   sunset: {
-    label: 'Sunset',
+    label: 'URC Sunset',
     bg: 0x2b141a,
     fogColor: 0x3b1a1e,
     fogDensity: 0.02,
@@ -60,7 +60,7 @@ export const ENV_PRESETS: Record<EnvPresetKey, EnvPreset> = {
     exposure: 1.18,
   },
   daylight: {
-    label: 'Daylight',
+    label: 'URC Daylight',
     bg: 0x93c5fd,
     fogColor: 0xbfdbfe,
     fogDensity: 0.012,
@@ -77,7 +77,7 @@ export const ENV_PRESETS: Record<EnvPresetKey, EnvPreset> = {
     exposure: 1.12,
   },
   neon: {
-    label: 'Cyber Neon',
+    label: 'URC Cyber Neon',
     bg: 0x090414,
     fogColor: 0x110524,
     fogDensity: 0.028,
@@ -139,6 +139,134 @@ interface ScorchEntry {
   bodyMats: THREE.MeshStandardMaterial[]
   baseHeadColors: THREE.Color[]
   baseBodyColors: THREE.Color[]
+}
+
+function createUrcMatTexture(): THREE.CanvasTexture {
+  const size = 1024
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')!
+
+  // Dark brushed combat mat base
+  ctx.fillStyle = '#181c24'
+  ctx.fillRect(0, 0, size, size)
+
+  // Subtle radial arena wear & grip grid
+  const radGrad = ctx.createRadialGradient(size / 2, size / 2, 40, size / 2, size / 2, size * 0.5)
+  radGrad.addColorStop(0, '#222834')
+  radGrad.addColorStop(0.75, '#171b23')
+  radGrad.addColorStop(1, '#0e1117')
+  ctx.fillStyle = radGrad
+  ctx.fillRect(0, 0, size, size)
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.035)'
+  ctx.lineWidth = 2
+  for (let i = 64; i < size; i += 64) {
+    ctx.beginPath()
+    ctx.moveTo(i, 0)
+    ctx.lineTo(i, size)
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(0, i)
+    ctx.lineTo(size, i)
+    ctx.stroke()
+  }
+
+  // Center URC Championship Emblem
+  const cx = size / 2
+  const cy = size / 2
+
+  ctx.save()
+  ctx.translate(cx, cy)
+
+  // Outer crimson & gold championship ring
+  ctx.strokeStyle = '#dc2626'
+  ctx.lineWidth = 10
+  ctx.beginPath()
+  ctx.arc(0, 0, 225, 0, Math.PI * 2)
+  ctx.stroke()
+
+  ctx.strokeStyle = 'rgba(250, 204, 21, 0.7)'
+  ctx.lineWidth = 4
+  ctx.beginPath()
+  ctx.arc(0, 0, 208, 0, Math.PI * 2)
+  ctx.stroke()
+
+  // Octagonal shield backing
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)'
+  ctx.beginPath()
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8
+    const px = Math.cos(a) * 185
+    const py = Math.sin(a) * 185
+    if (i === 0) ctx.moveTo(px, py)
+    else ctx.lineTo(px, py)
+  }
+  ctx.closePath()
+  ctx.fill()
+  ctx.strokeStyle = '#f59e0b'
+  ctx.lineWidth = 5
+  ctx.stroke()
+
+  // URC Bold Wordmark
+  ctx.fillStyle = '#f8fafc'
+  ctx.font = '900 112px Arial Black, Impact, sans-serif'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('URC', 0, -14)
+
+  // Sub-banner inside emblem
+  ctx.fillStyle = '#ef4444'
+  ctx.font = '800 22px Arial, sans-serif'
+  ctx.fillText('ULTIMATE ROBOT CHAMPIONSHIP', 0, 58)
+
+  // Curved outer perimeter text
+  const ringLabel = 'ULTIMATE ROBOT CHAMPIONSHIP • URC • '
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.42)'
+  ctx.font = '800 18px Arial, sans-serif'
+  for (let i = 0; i < ringLabel.length; i++) {
+    const angle = -Math.PI / 2 + (i / ringLabel.length) * Math.PI * 2
+    ctx.save()
+    ctx.rotate(angle)
+    ctx.fillText(ringLabel[i], 0, -246)
+    ctx.restore()
+  }
+
+  ctx.restore()
+
+  const tex = new THREE.CanvasTexture(canvas)
+  if ('colorSpace' in tex) {
+    ;(tex as THREE.Texture & { colorSpace: string }).colorSpace = THREE.SRGBColorSpace
+  }
+  tex.anisotropy = 4
+  return tex
+}
+
+function createUrcBannerTexture(label: string, accentHex: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas')
+  canvas.width = 512
+  canvas.height = 128
+  const ctx = canvas.getContext('2d')!
+
+  ctx.fillStyle = '#0f172a'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+
+  ctx.fillStyle = accentHex
+  ctx.fillRect(0, 0, canvas.width, 10)
+  ctx.fillRect(0, canvas.height - 10, canvas.width, 10)
+
+  ctx.fillStyle = '#f8fafc'
+  ctx.font = '900 34px Arial Black, sans-serif'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 2)
+
+  const tex = new THREE.CanvasTexture(canvas)
+  if ('colorSpace' in tex) {
+    ;(tex as THREE.Texture & { colorSpace: string }).colorSpace = THREE.SRGBColorSpace
+  }
+  return tex
 }
 
 export class DirectorBot {
@@ -272,16 +400,27 @@ export class DirectorBot {
     this.scene.add(floor)
 
     const arenaBase = new THREE.Mesh(
-      new THREE.CylinderGeometry(this.arenaRadius + 0.35, this.arenaRadius + 0.45, this.canvasY, 8),
+      new THREE.CylinderGeometry(
+        this.arenaRadius + 0.35,
+        this.arenaRadius + 0.45,
+        this.canvasY,
+        8
+      ),
       new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.6, metalness: 0.35 })
     )
     arenaBase.position.y = this.canvasY / 2
     arenaBase.receiveShadow = true
     this.scene.add(arenaBase)
 
+    // URC Branded Octagon Fight Canvas
+    const matTex = createUrcMatTexture()
     const fightCanvas = new THREE.Mesh(
       new THREE.CylinderGeometry(this.arenaRadius, this.arenaRadius, 0.02, 8),
-      new THREE.MeshStandardMaterial({ color: 0x1c2029, roughness: 0.7, metalness: 0.18 })
+      new THREE.MeshStandardMaterial({
+        map: matTex,
+        roughness: 0.62,
+        metalness: 0.22,
+      })
     )
     fightCanvas.position.y = this.canvasY + 0.01
     fightCanvas.receiveShadow = true
@@ -289,7 +428,7 @@ export class DirectorBot {
 
     const outerRingLine = new THREE.Mesh(
       new THREE.RingGeometry(2.35, 2.44, 48),
-      new THREE.MeshBasicMaterial({ color: 0x991b1b, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: 0xdc2626, side: THREE.DoubleSide })
     )
     outerRingLine.rotation.x = -Math.PI / 2
     outerRingLine.position.y = this.floorSurfaceY + 0.002
@@ -297,14 +436,14 @@ export class DirectorBot {
 
     const innerRingLine = new THREE.Mesh(
       new THREE.RingGeometry(0.85, 0.91, 36),
-      new THREE.MeshBasicMaterial({ color: 0x475569, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
     )
     innerRingLine.rotation.x = -Math.PI / 2
     innerRingLine.position.y = this.floorSurfaceY + 0.002
     this.scene.add(innerRingLine)
 
     const postMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45 })
-    const redPadMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.5 })
+    const redPadMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.5 })
     const railMat = new THREE.MeshStandardMaterial({
       color: 0x334155,
       roughness: 0.35,
@@ -316,6 +455,9 @@ export class DirectorBot {
       transparent: true,
       opacity: 0.32,
     })
+
+    const urcBannerTex = createUrcBannerTexture('URC • ULTIMATE ROBOT CHAMPIONSHIP', '#ef4444')
+    const urcBannerMat = new THREE.MeshBasicMaterial({ map: urcBannerTex, side: THREE.DoubleSide })
 
     const octCorners: THREE.Vector3[] = []
     for (let i = 0; i < 8; i++) {
@@ -351,6 +493,14 @@ export class DirectorBot {
       fence.position.set(mid.x, this.canvasY + 1.0, mid.z)
       fence.rotation.y = yaw + Math.PI / 2
       this.scene.add(fence)
+
+      // URC championship header banner on alternating cage walls
+      if (i % 2 === 0) {
+        const banner = new THREE.Mesh(new THREE.PlaneGeometry(len * 0.92, 0.42), urcBannerMat)
+        banner.position.set(mid.x * 0.99, this.canvasY + 1.48, mid.z * 0.99)
+        banner.rotation.y = yaw + Math.PI / 2
+        this.scene.add(banner)
+      }
     }
   }
 
@@ -473,10 +623,14 @@ export class DirectorBot {
     const entry = this.scorchRegistry.get(rig)
     if (!entry) return
     entry.headMats.forEach((mat, i) => {
-      mat.color.copy(entry.baseHeadColors[i]).lerp(this.scorchColor, Math.min(0.62, headDamage * 0.65))
+      mat.color
+        .copy(entry.baseHeadColors[i])
+        .lerp(this.scorchColor, Math.min(0.62, headDamage * 0.65))
     })
     entry.bodyMats.forEach((mat, i) => {
-      mat.color.copy(entry.baseBodyColors[i]).lerp(this.scorchColor, Math.min(0.55, bodyDamage * 0.6))
+      mat.color
+        .copy(entry.baseBodyColors[i])
+        .lerp(this.scorchColor, Math.min(0.55, bodyDamage * 0.6))
     })
   }
 
@@ -516,7 +670,6 @@ export class DirectorBot {
   }
 
   public update(rawDt: number, t: number, state: DirectorUpdateState) {
-    // Update impact flash decay
     if (this.impactFlashAlpha > 0.002) {
       this.impactFlashAlpha *= Math.pow(0.0005, rawDt)
       this.onImpactFlash?.(this.impactFlashAlpha)
@@ -525,7 +678,6 @@ export class DirectorBot {
       this.onImpactFlash?.(0)
     }
 
-    // Update welding sparks
     for (let i = this.sparks.length - 1; i >= 0; i--) {
       const sp = this.sparks[i]
       sp.life -= rawDt
@@ -548,7 +700,6 @@ export class DirectorBot {
       }
     }
 
-    // Update spinning armor shards
     for (let i = this.armorShards.length - 1; i >= 0; i--) {
       const sh = this.armorShards[i]
       sh.life -= rawDt
@@ -608,7 +759,11 @@ export class DirectorBot {
       if (cameraMode === 'wide') {
         this.camera.fov = 44 - this.camPunchZoom * 0.4
         this.camera.position.set(0, this.floorSurfaceY + 2.55, 5.45)
-        this.camera.lookAt(this._midPoint.x * 0.45, this.floorSurfaceY + 1.05, this._midPoint.z * 0.45)
+        this.camera.lookAt(
+          this._midPoint.x * 0.45,
+          this.floorSurfaceY + 1.05,
+          this._midPoint.z * 0.45
+        )
       } else if (cameraMode === 'hero_ots') {
         this._dir.subVectors(rival.root.position, hero.root.position).normalize()
         this._right.set(-this._dir.z, 0, this._dir.x)
@@ -631,7 +786,11 @@ export class DirectorBot {
         this.camera.lookAt(hero.root.position.x, this.floorSurfaceY + 1.15, hero.root.position.z)
       } else if (cameraMode === 'top') {
         this.camera.fov = 46
-        this.camera.position.set(this._midPoint.x, this.floorSurfaceY + 5.6, this._midPoint.z + 0.35)
+        this.camera.position.set(
+          this._midPoint.x,
+          this.floorSurfaceY + 5.6,
+          this._midPoint.z + 0.35
+        )
         this.camera.lookAt(this._midPoint.x, this.floorSurfaceY + 0.9, this._midPoint.z)
       } else {
         const camCut = Math.floor(cutIndex / 3) % 3
@@ -767,7 +926,6 @@ export class DirectorBot {
     const now = ctx.currentTime
     const pitchScale = Math.max(0.5, Math.min(1.25, this.playbackSpeed))
 
-    // 1. Sub-bass chassis boom
     const subOsc = ctx.createOscillator()
     const subGain = ctx.createGain()
     subOsc.type = 'triangle'
@@ -798,7 +956,6 @@ export class DirectorBot {
     subOsc.start(now)
     subOsc.stop(now + subDur + 0.02)
 
-    // 2. Metallic steel clang
     const clangFreqs =
       severity === 'blocked'
         ? [980, 1520]
@@ -833,7 +990,6 @@ export class DirectorBot {
       mOsc.stop(now + clangDur + 0.02)
     })
 
-    // 3. Spark crackle
     const dur = severity === 'crushing' ? 0.18 : 0.09
     const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate)
     const data = buf.getChannelData(0)
