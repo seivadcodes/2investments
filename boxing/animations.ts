@@ -749,36 +749,56 @@ export function applyBoxerPose(
     lShZ = 0.14 + parry * 0.16
     lElbX = -1.46 + parry * 0.36
     lWriZ = parry * 0.32
-  } else if (mode === 'roundhouse_kick') {
-    activeStanceFoot = 'left'
-    const u = normU(0.46)
-    const chamber = coilCurve(u, 0.0, 0.22)
-    const whip = kineticPhase(u, 0.14, 1.35)
+} else if (mode === 'roundhouse_kick') {
+    activeStanceFoot = isOrtho ? 'left' : 'right'
+    const u = normU(0.65)
 
-    // Pivot support foot & lean torso/hips away so the kicking leg reaches head/chest height
-    hipY = standHipY - 0.04 + whip * 0.05
-    hipRotY = -0.36 * s + chamber * 0.35 + whip * 1.55
-    hipRotZ = -whip * 0.68
-    chestRotZ = -whip * 0.36
-    chestRotY = 0.09 * s - whip * 0.32
-    neckRotY = -(hipRotY + chestRotY) * 0.65
+    // 0.00-0.28 chamber & arc | 0.28-0.50 horizontal whip | 0.55-1.00 retract
+    const lift = smoothstep(0.0, 0.28, u) * (1 - smoothstep(0.65, 1.0, u))
+    const snap = smoothstep(0.26, 0.46, u) * (1 - smoothstep(0.54, 0.78, u))
 
-    lHipX = -0.16
-    lHipY = -0.45 * whip
-    lKneeX = 0.2 + chamber * 0.15
-    lHeelLift = whip * 0.14
+    // 1. Deeper torso tilt away from kicking leg to unlock height
+    hipY = standHipY - 0.03 + lift * 0.04
+    hipRotY = -0.36 * s + s * (0.55 * lift)
+    hipRotZ = s * (0.38 * lift)
+    lSpineRotZ = s * (0.32 * lift)
+    chestRotY = 0.09 * s - s * (0.2 * lift)
+    neckRotY = -s * (0.45 * lift)
 
-    // Chamber knee high, then whip right leg across at strike height
-    rHipX = -1.15 * chamber - 1.65 * whip
-    rHipZ = 0.45 * chamber + 1.15 * whip
-    rHipY = -0.35 * whip
-    rKneeX = 1.55 * chamber + 0.05 * whip
-    rHeelLift = 0.4 * whip
+    // 2. Kicking leg (high arc + hip roll so instep strikes horizontally) vs planted leg
+    const kHipX = -(1.72 * lift + 0.25 * snap)
+    const kHipZ = -s * (0.68 * lift - 0.3 * snap)
+    const kHipY = s * (0.95 * lift)
+    const kKneeX = 1.65 * lift - 1.6 * snap
 
-    lShX = -1.08
-    lElbX = -2.0
-    rShX = -0.6 + whip * 0.55
-    rElbX = -1.6
+    if (isOrtho) {
+      lHipX = -0.18
+      lKneeX = 0.22 + lift * 0.1
+      lHeelLift = lift * 0.12
+
+      rHipX = kHipX
+      rHipZ = kHipZ
+      rHipY = kHipY
+      rKneeX = kKneeX
+      rHeelLift = 0.45 * snap
+    } else {
+      rHipX = -0.18
+      rKneeX = 0.22 + lift * 0.1
+      rHeelLift = lift * 0.12
+
+      lHipX = kHipX
+      lHipZ = kHipZ
+      lHipY = kHipY
+      lKneeX = kKneeX
+      lHeelLift = 0.45 * snap
+    }
+
+    // 3. Guard & counter-whip arm
+    lShX = -1.25 + (!isOrtho ? 1.05 * snap : 0)
+    lElbX = -1.85 + (!isOrtho ? 0.65 * snap : 0)
+    rShX = -1.25 + (isOrtho ? 1.05 * snap : 0)
+    rElbX = -1.85 + (isOrtho ? 0.65 * snap : 0)
+  
   } else if (mode === 'low_sweep') {
     activeStanceFoot = 'left'
     const u = normU(0.48)
