@@ -31,7 +31,7 @@ import {
   resolveCombatCollisions,
   WeaponLimb,
 } from '../../boxing/collisionSolver'
-import { BOT_ROSTER, BotDNA } from '../../boxing/botRoster.ts'
+import { BOT_ROSTER, BotDNA } from '../../boxing/botRoster'
 
 const CANVAS_Y = 0.25
 const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
@@ -243,7 +243,7 @@ function setFighterAction(f: FighterAgent, mode: AnimState, duration?: number) {
 }
 
 function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
-  // 0. NO MERCY: Ground-and-Pound downed opponents!
+  // 0. NO MERCY: Ground-and-Pound downed opponents
   if (opp.knockdownState === 'down' || opp.knockdownState === 'falling') {
     if (opp.hp > 0 && Math.random() > self.dna.mercy) {
       if (dist > 1.05) {
@@ -287,7 +287,7 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
     return
   }
 
-  // 3. Kick Range (1.15m - 1.55m): fire roundhouse kicks & low sweeps!
+  // 3. Kick Range (1.15m - 1.55m)
   if (dist > 1.15 && dist < 1.55 && Math.random() < 0.65) {
     const kickChoice = pickWeighted<AnimState>([
       ['roundhouse_kick', (self.dna.moveWeights.roundhouse_kick ?? 2) * 1.4],
@@ -305,8 +305,9 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
   }
 
   // 5. Pocket Carnage: Pull directly from this bot's unique DNA weights
-  const pool: [AnimState, number][] = (Object.entries(self.dna.moveWeights) as [AnimState, number][])
-    .filter(([, w]) => w > 0)
+  const pool: [AnimState, number][] = (
+    Object.entries(self.dna.moveWeights) as [AnimState, number][]
+  ).filter(([, w]) => w > 0)
   pool.push(['strafe_left', 0.9], ['strafe_right', 0.9])
 
   const chosen = pickWeighted(pool)
@@ -315,7 +316,7 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
 
 function resolveBodySeparation(a: FighterAgent, b: FighterAgent) {
   const isDown = a.knockdownState !== 'none' || b.knockdownState !== 'none'
-  const minDist = isDown ? 0.72 : 0.84 // Allow standing bot to step in close for ground-and-pound
+  const minDist = isDown ? 0.72 : 0.84
   const dx = b.pin.worldPos.x - a.pin.worldPos.x
   const dz = b.pin.worldPos.z - a.pin.worldPos.z
   const dist = Math.hypot(dx, dz)
@@ -361,8 +362,22 @@ export default function AutonomousArenaPage() {
     rosterRemaining: 98,
     roundTime: 0,
     statusText: '100-BOT GAUNTLET — NO MERCY',
-    hero: { name: BOT_ROSTER[0].name, hp: BOT_ROSTER[0].maxHp, maxHp: BOT_ROSTER[0].maxHp, stamina: 100, streak: 0, mode: 'idle_guard' },
-    rival: { name: BOT_ROSTER[1].name, hp: BOT_ROSTER[1].maxHp, maxHp: BOT_ROSTER[1].maxHp, stamina: 100, streak: 0, mode: 'idle_guard' },
+    hero: {
+      name: BOT_ROSTER[0].name,
+      hp: BOT_ROSTER[0].maxHp,
+      maxHp: BOT_ROSTER[0].maxHp,
+      stamina: 100,
+      streak: 0,
+      mode: 'idle_guard',
+    },
+    rival: {
+      name: BOT_ROSTER[1].name,
+      hp: BOT_ROSTER[1].maxHp,
+      maxHp: BOT_ROSTER[1].maxHp,
+      stamina: 100,
+      streak: 0,
+      mode: 'idle_guard',
+    },
   })
 
   const playingRef = useRef(playing)
@@ -483,8 +498,30 @@ export default function AutonomousArenaPage() {
     }
     window.addEventListener('keydown', onKeyDown)
 
-    const spawnAgent = (side: 'hero' | 'rival', dna: BotDNA, startX: number, yaw: number): FighterAgent => {
+    const spawnAgent = (
+      side: 'hero' | 'rival',
+      dna: BotDNA,
+      startX: number,
+      yaw: number
+    ): FighterAgent => {
       const rig = buildBoxer(scene, dna.archetype)
+
+      // Ensure meshes are actually built & rig is attached to scene
+      let hasMesh = false
+      rig.root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) hasMesh = true
+      })
+      if (!hasMesh) {
+        dna.archetype.buildBody(rig)
+      }
+      if (!rig.root.parent) {
+        scene.add(rig.root)
+      }
+      rig.root.visible = true
+      rig.root.position.set(startX, FLOOR_SURFACE_Y, 0)
+      rig.root.rotation.set(0, yaw, 0)
+      rig.root.updateMatrixWorld(true)
+
       director.registerFighter(rig)
       return {
         side,
@@ -603,7 +640,6 @@ export default function AutonomousArenaPage() {
 
       attacker.hitCooldown = 0.16
 
-      // Evade check (only when standing)
       if (
         defender.knockdownState === 'none' &&
         (defender.mode === 'roll_under' || defender.mode === 'pull_back')
@@ -678,11 +714,14 @@ export default function AutonomousArenaPage() {
         return
       }
 
-      // Sweep Trip OR Heavy Knockdown (opens them up for Ground & Pound!)
+      // Sweep Trip OR Heavy Knockdown
       if (
         !blocked &&
         defender.knockdownState === 'none' &&
-        (spec.tripsOnHit || (spec.severity === 'crushing' && defender.hp < defender.maxHp * 0.45 && Math.random() < 0.35))
+        (spec.tripsOnHit ||
+          (spec.severity === 'crushing' &&
+            defender.hp < defender.maxHp * 0.45 &&
+            Math.random() < 0.35))
       ) {
         defender.knockdownState = 'falling'
         defender.knockdownTimer = 0
@@ -835,7 +874,15 @@ export default function AutonomousArenaPage() {
           opp.pin.worldPos.x - f.pin.worldPos.x,
           opp.pin.worldPos.z - f.pin.worldPos.z
         )
-        pinStanceFootAndGround(f.rig, stanceFoot, f.pin, FLOOR_SURFACE_Y, RING_WALK_LIMIT, desiredYaw, 0.18)
+        pinStanceFootAndGround(
+          f.rig,
+          stanceFoot,
+          f.pin,
+          FLOOR_SURFACE_Y,
+          RING_WALK_LIMIT,
+          desiredYaw,
+          0.18
+        )
       }
 
       if (simDt > 0) {
@@ -843,7 +890,6 @@ export default function AutonomousArenaPage() {
         updateFighter(rival, hero)
         resolveBodySeparation(hero, rival)
 
-        // Velocity-gated multi-limb collision pass (fists + feet, even during ground-and-pound!)
         const heroSpec = STRIKE_SPECS[hero.mode]
         const rivalSpec = STRIKE_SPECS[rival.mode]
         const hits = resolveCombatCollisions(
@@ -953,7 +999,8 @@ export default function AutonomousArenaPage() {
         ref={impactFlashRef}
         className="pointer-events-none absolute inset-0"
         style={{
-          background: 'radial-gradient(circle at center, transparent 42%, rgba(234, 88, 12, 0.72) 100%)',
+          background:
+            'radial-gradient(circle at center, transparent 42%, rgba(234, 88, 12, 0.72) 100%)',
           opacity: 0,
         }}
       />
