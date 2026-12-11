@@ -21,11 +21,24 @@ export interface ScheduledBout {
 export interface FighterRecord {
   id: string
   name: string
+  codeName: string
+  specialty: string
   wins: number
   losses: number
   kos: number
   streak: number
   eliminated: boolean
+}
+
+export interface BracketSlot {
+  id: string
+  side: 'left' | 'right' | 'final'
+  roundLabel: string
+  fighterA: Participant
+  fighterB: Participant
+  winnerId: string | null
+  loserId: string | null
+  isActive: boolean
 }
 
 export interface TournamentStateSnapshot {
@@ -37,6 +50,8 @@ export interface TournamentStateSnapshot {
   upNextText: string
   championName: string | null
   records: Record<string, FighterRecord>
+  standings: FighterRecord[]
+  bracketSlots: BracketSlot[]
   history: {
     boutNumber: number
     roundLabel: string
@@ -71,12 +86,19 @@ export class TournamentEngine {
   private records = new Map<string, FighterRecord>()
   private history: TournamentStateSnapshot['history'] = []
 
-  // Queue of pairs for bracket / survival formats
-  private queue: { roundLabel: string; a: Participant; b: Participant; isFinal: boolean }[] = []
+  private queue: {
+    id: string
+    side: 'left' | 'right' | 'final'
+    roundLabel: string
+    a: Participant
+    b: Participant
+    isFinal: boolean
+  }[] = []
+  private roundSlots: BracketSlot[] = []
   private nextRoundWinners: Participant[] = []
   private currentRoundEntrants = 0
+  private activeSlotId: string | null = null
 
-  // Gauntlet state (winner stays on)
   private gauntletChampionOnMat: Participant | null = null
   private gauntletChallengerIndex = 0
   private gauntletFinished = false
@@ -97,7 +119,9 @@ export class TournamentEngine {
     this.records.clear()
     this.history = []
     this.queue = []
+    this.roundSlots = []
     this.nextRoundWinners = []
+    this.activeSlotId = null
     this.boutNumber = 0
     this.champion = null
     this.activeBout = null
@@ -109,6 +133,8 @@ export class TournamentEngine {
       this.records.set(p.id, {
         id: p.id,
         name: p.name,
+        codeName: p.archetype.name,
+        specialty: p.specialty.replace(/_/g, ' '),
         wins: 0,
         losses: 0,
         kos: 0,
@@ -120,23 +146,15 @@ export class TournamentEngine {
     if (this.format === 'gauntlet_100') {
       this.gauntletChampionOnMat = this.roster[0] ?? null
       this.gauntletChallengerIndex = 1
+      this.buildGauntletPreviewSlots()
     } else if (this.format === 'bracket_64') {
       this.seedKnockoutRound(this.roster.slice(0, 64))
     } else if (this.format === 'survival_100') {
-      // 72 bots fight 36 play-in bouts -> 36 winners + 28 top-seeded bots with a Round-1 BYE = 64 in Round of 64
       const playInCount = Math.min(72, this.roster.length)
       const playInEntrants = this.roster.slice(0, playInCount)
       const byeEntrants = this.roster.slice(playInCount)
       this.nextRoundWinners = [...byeEntrants]
-      this.currentRoundEntrants = playInEntrants.length
-      for (let i = 0; i < playInEntrants.length - 1; i += 2) {
-        this.queue.push({
-          roundLabel: 'URC 100 PLAY-IN',
-          a: playInEntrants[i],
-          b: playInEntrants[i + 1],
-          isFinal: false,
-        })
-      }
+      this.seedKnockoutRound(playInEntrants, 'URC 100 PLAY-IN', false)
     } else if (this.format === 'bracket_16') {
       this.seedKnockoutRound(this.roster.slice(0, 16))
     } else if (this.format === 'bracket_8') {
@@ -148,18 +166,68 @@ export class TournamentEngine {
     this.advanceToNextBout()
   }
 
-  private seedKnockoutRound(entrants: Participant[]) {
+  private buildGauntletPreviewSlots() {
+    const champ = this.gauntletChampionOnMat
+    if (!champ) {
+      this.roundSlots = []
+      return
+    }
+    const upcomingChallengers = this.roster.slice(
+      this.gauntletChallengerIndex,
+      this.gauntletChallengerIndex + 8
+    )
+    this.roundSlots = upcomingChallengers.map((ch, idx) => ({
+      id: `gauntlet_${this.gauntletChallengerIndex + idx}`,
+      side: idx < upcomingChallengers.length / 2 ? 'left' : 'right',
+      roundLabel: `CHALLENGER #${this.gauntletChallengerIndex + idx}`,
+      fighterA: champ,
+      fighterB: ch,
+      winnerId: null,
+      loserId: null,
+      isActive: idx === 0,
+    }))
+  }
+
+  private seedKnockoutRound(
+    entrants: Participant[],
+    forcedLabel?: string,
+    forcedFinal?: boolean
+  ) {
     this.queue = []
     this.nextRoundWinners = []
     this.currentRoundEntrants = entrants.length
-    const label = getKnockoutRoundLabel(entrants.length)
-    const isFinal = entrants.length <= 2
+    const label = forcedLabel ?? getKnockoutRoundLabel(entrants.length)
+    const isFinal = forcedFinal ?? entrants.length <= 2
 
-    for (let i = 0; i < entrants.length - 1; i += 2) {
-      this.queue.push({
+    const totalMatches = Math.floor(entrants.length / 2)
+    const half = Math.ceil(totalMatches / 2)
+
+    this.roundSlots = []
+    for (let m = 0; m < totalMatches; m++) {
+      const a = entrants[m * 2]
+      const b = entrants[m * 2 + 1]
+      const side: 'left' | 'right' | 'final' = isFinal
+        ? 'final'
+        : m < half
+          ? 'left'
+          : 'right'
+      const slot: BracketSlot = {
+        id: `${label}_${m}`,
+        side,
         roundLabel: label,
-        a: entrants[i],
-        b: entrants[i + 1],
+        fighterA: a,
+        fighterB: b,
+        winnerId: null,
+        loserId: null,
+        isActive: false,
+      }
+      this.roundSlots.push(slot)
+      this.queue.push({
+        id: slot.id,
+        side,
+        roundLabel: label,
+        a,
+        b,
         isFinal,
       })
     }
@@ -180,6 +248,7 @@ export class TournamentEngine {
         return
       }
       const challenger = this.roster[this.gauntletChallengerIndex++]
+      this.buildGauntletPreviewSlots()
       this.activeBout = {
         boutNumber: this.boutNumber,
         roundLabel: `IRON GAUNTLET (${this.gauntletChallengerIndex - 1}/${this.roster.length - 1})`,
@@ -202,6 +271,11 @@ export class TournamentEngine {
     }
 
     const next = this.queue.shift()!
+    this.activeSlotId = next.id
+    for (const s of this.roundSlots) {
+      s.isActive = s.id === next.id
+    }
+
     this.activeBout = {
       boutNumber: this.boutNumber,
       roundLabel: next.roundLabel,
@@ -233,6 +307,15 @@ export class TournamentEngine {
       loseRec.streak = 0
       if (this.format !== 'gauntlet_100') {
         loseRec.eliminated = true
+      }
+    }
+
+    if (this.activeSlotId) {
+      const slot = this.roundSlots.find((s) => s.id === this.activeSlotId)
+      if (slot) {
+        slot.winnerId = winnerId
+        slot.loserId = loserId
+        slot.isActive = false
       }
     }
 
@@ -316,8 +399,18 @@ export class TournamentEngine {
     }
 
     const recordsObj: Record<string, FighterRecord> = {}
+    const standings: FighterRecord[] = []
     this.records.forEach((v, k) => {
-      recordsObj[k] = { ...v }
+      const copy = { ...v }
+      recordsObj[k] = copy
+      standings.push(copy)
+    })
+
+    standings.sort((a, b) => {
+      if (b.wins !== a.wins) return b.wins - a.wins
+      if (b.kos !== a.kos) return b.kos - a.kos
+      if (b.streak !== a.streak) return b.streak - a.streak
+      return a.codeName.localeCompare(b.codeName)
     })
 
     return {
@@ -329,6 +422,8 @@ export class TournamentEngine {
       upNextText: this.getUpNextText(),
       championName: this.champion?.name ?? null,
       records: recordsObj,
+      standings,
+      bracketSlots: this.roundSlots.map((s) => ({ ...s })),
       history: [...this.history],
     }
   }
