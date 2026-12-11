@@ -41,12 +41,56 @@ const RING_WALK_LIMIT = 3.25
 const PREFIGHT_DURATION = 2.4
 
 const FORMAT_CYCLE: TournamentFormat[] = [
-  'gauntlet_100',
-  'bracket_64',
-  'survival_100',
-  'bracket_16',
   'bracket_8',
   'bracket_4',
+  'bracket_16',
+  'bracket_64',
+  'survival_100',
+  'gauntlet_100',
+]
+
+const FORMAT_CHOICES: {
+  id: TournamentFormat
+  shortLabel: string
+  fightersCount: string
+  description: string
+}[] = [
+  {
+    id: 'bracket_4',
+    shortLabel: '4-Bot Final Four',
+    fightersCount: '4 Bots',
+    description: 'Fast 2-round single elimination straight to the URC Grand Final.',
+  },
+  {
+    id: 'bracket_8',
+    shortLabel: '8-Bot Quarterfinals',
+    fightersCount: '8 Bots',
+    description: 'Default URC bracket: Quarterfinals, Semifinals, and Grand Final.',
+  },
+  {
+    id: 'bracket_16',
+    shortLabel: '16-Bot Sweet 16',
+    fightersCount: '16 Bots',
+    description: 'Four knockout rounds from Round of 16 to the URC title.',
+  },
+  {
+    id: 'bracket_64',
+    shortLabel: '64-Bot Bracket',
+    fightersCount: '64 Bots',
+    description: 'Full 6-round championship tree from Round of 64 to the belt.',
+  },
+  {
+    id: 'survival_100',
+    shortLabel: '100-Bot Survival',
+    fightersCount: '100 Bots',
+    description: '72-bot play-in + 28 byes feeding into the 64-bot knockout bracket.',
+  },
+  {
+    id: 'gauntlet_100',
+    shortLabel: '100-Bot Gauntlet',
+    fightersCount: '100 Bots',
+    description: 'Winner stays in the cage as challengers step up one by one.',
+  },
 ]
 
 interface StrikeSpec {
@@ -253,6 +297,7 @@ interface FighterHudCard {
 }
 
 interface HudSnapshot {
+  format: TournamentFormat
   formatLabel: string
   boutNumber: number
   roundLabel: string
@@ -383,6 +428,11 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
     return
   }
 
+  if (dist < 1.12 && (self.profile.moveWeights.gut_punch ?? 0) > 0 && Math.random() < 0.22) {
+    setFighterAction(self, 'gut_punch', STRIKE_SPECS.gut_punch?.duration ?? 0.38)
+    return
+  }
+
   const pool: [AnimState, number][] = (
     Object.entries(self.profile.moveWeights) as [AnimState, number][]
   ).filter(([, w]) => w > 0)
@@ -508,15 +558,16 @@ export default function UrcArenaPage() {
   const impactFlashRef = useRef<HTMLDivElement>(null)
 
   const [mounted, setMounted] = useState(false)
-  const [playing, setPlaying] = useState(true)
+  // Start in setup/bracket review mode so user can choose format/fighters without instant round start
+  const [setupOpen, setSetupOpen] = useState(true)
+  const [playing, setPlaying] = useState(false)
   const [hudHidden, setHudHidden] = useState(false)
-  const [bracketOpen, setBracketOpen] = useState(true)
   const [audioEnabled, setAudioEnabled] = useState(true)
   const [audioUnlocked, setAudioUnlocked] = useState(false)
   const [playbackSpeed, setPlaybackSpeed] = useState(1)
-  const [cameraMode, setCameraMode] = useState<CameraMode>('auto')
+  const [cameraMode, setCameraMode] = useState<CameraMode>('free')
   const [envKey, setEnvKey] = useState<EnvPresetKey>('underground')
-  const [formatKey, setFormatKey] = useState<TournamentFormat>('gauntlet_100')
+  const [formatKey, setFormatKey] = useState<TournamentFormat>('bracket_8')
   const [isRecording, setIsRecording] = useState(false)
   const [recSeconds, setRecSeconds] = useState(0)
 
@@ -526,13 +577,14 @@ export default function UrcArenaPage() {
 
   const tournamentRef = useRef<TournamentEngine | null>(null)
   if (!tournamentRef.current) {
-    tournamentRef.current = new TournamentEngine('gauntlet_100', PARTICIPANTS)
+    tournamentRef.current = new TournamentEngine('bracket_8', PARTICIPANTS)
   }
 
   const initialSnap = tournamentRef.current.getSnapshot()
   const initialBout = tournamentRef.current.getCurrentBout()
 
   const [hud, setHud] = useState<HudSnapshot>(() => ({
+    format: initialSnap.format,
     formatLabel: initialSnap.formatLabel,
     boutNumber: initialSnap.boutNumber,
     roundLabel: initialSnap.roundLabel,
@@ -540,7 +592,7 @@ export default function UrcArenaPage() {
     upNextText: initialSnap.upNextText,
     roundTime: 0,
     statusText: `${initialSnap.roundLabel} — ${initialBout.fighterA.archetype.name} VS ${initialBout.fighterB.archetype.name}`,
-    preFightVisible: true,
+    preFightVisible: false,
     bracketSlots: initialSnap.bracketSlots,
     standings: initialSnap.standings,
     history: initialSnap.history,
@@ -550,8 +602,8 @@ export default function UrcArenaPage() {
 
   const playingRef = useRef(playing)
   playingRef.current = playing
-  const bracketOpenRef = useRef(bracketOpen)
-  bracketOpenRef.current = bracketOpen
+  const setupOpenRef = useRef(setupOpen)
+  setupOpenRef.current = setupOpen
   const audioEnabledRef = useRef(audioEnabled)
   audioEnabledRef.current = audioEnabled
   const speedRef = useRef(playbackSpeed)
@@ -568,12 +620,23 @@ export default function UrcArenaPage() {
   const cycleEnvironment = () =>
     setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
 
-  const cycleTournamentFormat = () => {
-    const cur = pendingFormatRef.current ?? formatKeyRef.current
-    const next = FORMAT_CYCLE[(FORMAT_CYCLE.indexOf(cur) + 1) % FORMAT_CYCLE.length]
+  const selectTournamentFormat = (next: TournamentFormat) => {
     formatKeyRef.current = next
     pendingFormatRef.current = next
     setFormatKey(next)
+    setSetupOpen(true)
+    setPlaying(false)
+  }
+
+  const cycleTournamentFormat = () => {
+    const cur = pendingFormatRef.current ?? formatKeyRef.current
+    const next = FORMAT_CYCLE[(FORMAT_CYCLE.indexOf(cur) + 1) % FORMAT_CYCLE.length]
+    selectTournamentFormat(next)
+  }
+
+  const startBoutFromSetup = () => {
+    setSetupOpen(false)
+    setPlaying(true)
   }
 
   const toggleRecording = () => {
@@ -658,10 +721,20 @@ export default function UrcArenaPage() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         e.preventDefault()
-        setPlaying((p) => !p)
+        if (setupOpenRef.current) {
+          startBoutFromSetup()
+        } else {
+          setPlaying((p) => !p)
+        }
       }
       if (e.code === 'KeyH') setHudHidden((h) => !h)
-      if (e.code === 'KeyB') setBracketOpen((b) => !b)
+      if (e.code === 'KeyB') {
+        setSetupOpen((prev) => {
+          const next = !prev
+          if (next) setPlaying(false)
+          return next
+        })
+      }
       if (e.code === 'KeyE') {
         setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
       }
@@ -783,10 +856,12 @@ export default function UrcArenaPage() {
       const outcome = engine.recordBoutResult(winner.profile.id, loser.profile.id, roundTime)
 
       if (outcome.isChampionshipComplete && outcome.champion) {
-        statusText = `URC CHAMPION CROWNED: ${outcome.champion.name}! STARTING NEW RUN...`
+        statusText = `URC CHAMPION CROWNED: ${outcome.champion.name}!`
         engine.reset()
         const fresh = engine.getCurrentBout()
         loadBoutIntoArena(fresh.fighterA, fresh.fighterB)
+        setSetupOpen(true)
+        setPlaying(false)
         return
       }
 
@@ -866,7 +941,7 @@ export default function UrcArenaPage() {
             _weaponPos.distanceTo(_guardB)
           )
 
-          const hurtRadius = spec.hitsDowned ? 0.55 : isLegs ? 0.42 : isBody ? 0.32 : 0.28
+          const hurtRadius = spec.hitsDowned ? 0.55 : isLegs ? 0.42 : isBody ? 0.34 : 0.28
           const guardRadius =
             defender.knockdownState !== 'none' || isLegs
               ? 0
@@ -992,7 +1067,6 @@ export default function UrcArenaPage() {
         engine.reset(nextFmt, PARTICIPANTS)
         const b = engine.getCurrentBout()
         loadBoutIntoArena(b.fighterA, b.fighterB)
-        setBracketOpen(true)
       }
 
       if (clashCooldown > 0) clashCooldown -= rawDt
@@ -1000,7 +1074,7 @@ export default function UrcArenaPage() {
       let simDt = 0
       if (hitStopTimer > 0) {
         hitStopTimer -= rawDt
-      } else if (playingRef.current && !bracketOpenRef.current) {
+      } else if (playingRef.current && !setupOpenRef.current) {
         if (preFightTimer > 0) {
           preFightTimer = Math.max(0, preFightTimer - rawDt)
         } else {
@@ -1167,6 +1241,7 @@ export default function UrcArenaPage() {
         lastHudSync = now
         const snap = engine.getSnapshot()
         setHud({
+          format: snap.format,
           formatLabel: snap.formatLabel,
           boutNumber: snap.boutNumber,
           roundLabel: snap.roundLabel,
@@ -1174,7 +1249,7 @@ export default function UrcArenaPage() {
           upNextText: snap.upNextText,
           roundTime,
           statusText,
-          preFightVisible: preFightTimer > 0 && !bracketOpenRef.current,
+          preFightVisible: preFightTimer > 0 && !setupOpenRef.current,
           bracketSlots: snap.bracketSlots,
           standings: snap.standings,
           history: snap.history,
@@ -1256,32 +1331,59 @@ export default function UrcArenaPage() {
         }}
       />
 
-      {/* Left-to-Center-to-Right Bracket Tree + Live Standings Overlay */}
-      {!hudHidden && bracketOpen && (
+      {/* Format Selection & Bracket Setup Overlay (Opens First + Lets You Pick Format Before Fighting) */}
+      {!hudHidden && setupOpen && (
         <div className="absolute inset-0 z-30 bg-slate-950/90 backdrop-blur-md p-4 md:p-6 flex flex-col justify-between overflow-y-auto">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/15">
-            <div>
-              <div className="text-[11px] font-black tracking-[0.22em] text-amber-400 uppercase">
-                URC · {hud.formatLabel} · {hud.roundLabel}
+          {/* Header & Format Selector Pills */}
+          <div className="space-y-3 pb-3 border-b border-white/15">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-black tracking-[0.22em] text-amber-400 uppercase">
+                  URC · ULTIMATE ROBOT CHAMPIONSHIP · TOURNAMENT SETUP
+                </div>
+                <div className="text-sm text-slate-300 mt-0.5">
+                  Pick a tournament format & fighter count below—bouts stay staged until you press Start.
+                </div>
               </div>
-              <div className="text-sm text-slate-300 mt-0.5">{hud.upNextText}</div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={startBoutFromSetup}
+                  className="px-5 py-2 rounded-lg text-xs font-black bg-emerald-500 hover:bg-emerald-400 text-black uppercase tracking-wider shadow-lg"
+                >
+                  Start Bout (Space)
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={cycleTournamentFormat}
-                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/50"
-              >
-                Switch Format (T)
-              </button>
-              <button
-                onClick={() => setBracketOpen(false)}
-                className="px-4 py-1.5 rounded-lg text-xs font-black bg-emerald-500 text-black uppercase tracking-wider"
-              >
-                Enter Cage (B)
-              </button>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+              {FORMAT_CHOICES.map((choice) => {
+                const active = formatKey === choice.id
+                return (
+                  <button
+                    key={choice.id}
+                    onClick={() => selectTournamentFormat(choice.id)}
+                    className={`text-left rounded-xl p-2.5 border transition ${
+                      active
+                        ? 'bg-amber-500/20 border-amber-400 text-white shadow-md'
+                        : 'bg-slate-900/75 border-white/10 text-slate-300 hover:border-white/25'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-black truncate">{choice.shortLabel}</span>
+                      <span className="text-[10px] font-bold text-amber-300 shrink-0">
+                        {choice.fightersCount}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-1 line-clamp-2">
+                      {choice.description}
+                    </div>
+                  </button>
+                )
+              })}
             </div>
           </div>
 
+          {/* Bracket Tree + Standings Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.1fr_1fr_0.85fr] gap-4 my-4 flex-1 min-h-0">
             {/* LEFT CONFERENCE */}
             <div className="bg-black/40 border border-sky-400/25 rounded-xl p-3 flex flex-col min-h-0">
@@ -1310,7 +1412,7 @@ export default function UrcArenaPage() {
             {/* CENTER ACTIVE / FINAL SHOWCASE */}
             <div className="bg-gradient-to-b from-amber-950/35 via-slate-900/80 to-slate-950/90 border border-amber-400/40 rounded-xl p-4 flex flex-col justify-center items-center text-center">
               <div className="text-[10px] font-black uppercase tracking-[0.25em] text-amber-400">
-                {finalSlots.length > 0 ? 'URC CHAMPIONSHIP FINALE' : `ACTIVE BOUT #${hud.boutNumber}`}
+                {finalSlots.length > 0 ? 'URC CHAMPIONSHIP FINALE' : `STAGED BOUT #${hud.boutNumber}`}
               </div>
               <div className="text-xs text-slate-300 mt-0.5 mb-3">{hud.roundLabel}</div>
 
@@ -1338,9 +1440,7 @@ export default function UrcArenaPage() {
                 </div>
               </div>
 
-              <div className="mt-3 text-[11px] text-slate-300">
-                {hud.remainingCount} BOTS REMAINING IN CURRENT RUN
-              </div>
+              <div className="mt-3 text-[11px] text-slate-300">{hud.upNextText}</div>
             </div>
 
             {/* RIGHT CONFERENCE */}
@@ -1411,14 +1511,15 @@ export default function UrcArenaPage() {
           </div>
 
           <div className="text-center text-[11px] text-slate-400">
-            Press <span className="text-white font-bold">B</span> anytime to toggle bracket/standings ·
-            Press <span className="text-white font-bold">T</span> to switch tournament format
+            Click any format above or press <span className="text-white font-bold">T</span> to cycle ·
+            Press <span className="text-white font-bold">Space</span> to start fighting ·
+            Press <span className="text-white font-bold">B</span> anytime to return to setup
           </div>
         </div>
       )}
 
       {/* Pre-Fight URC VS Face-Off Card */}
-      {!hudHidden && !bracketOpen && hud.preFightVisible && (
+      {!hudHidden && !setupOpen && hud.preFightVisible && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 backdrop-blur-[2px] z-20 px-4">
           <div className="w-full max-w-3xl bg-slate-950/90 border border-amber-500/40 rounded-2xl p-6 shadow-2xl">
             <div className="text-center mb-4">
@@ -1571,10 +1672,16 @@ export default function UrcArenaPage() {
               {playing ? 'Pause' : 'Play'}
             </button>
             <button
-              onClick={() => setBracketOpen((b) => !b)}
+              onClick={() => {
+                setSetupOpen((prev) => {
+                  const next = !prev
+                  if (next) setPlaying(false)
+                  return next
+                })
+              }}
               className="px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/50"
             >
-              Bracket & Standings (B)
+              Setup & Bracket (B)
             </button>
             <button
               onClick={cycleTournamentFormat}
