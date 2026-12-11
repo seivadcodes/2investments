@@ -36,12 +36,14 @@ const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
 const ARENA_RADIUS = 4.5
 const RING_WALK_LIMIT = 3.25
 
-const FORMAT_CYCLE: TournamentFormat[] = ['gauntlet_100',
+const FORMAT_CYCLE: TournamentFormat[] = [
+  'gauntlet_100',
   'bracket_64',
   'survival_100',
   'bracket_16',
   'bracket_8',
-  'bracket_4',]
+  'bracket_4',
+]
 
 interface StrikeSpec {
   duration: number
@@ -436,6 +438,8 @@ export default function UrcArenaPage() {
   cameraModeRef.current = cameraMode
   const envKeyRef = useRef<EnvPresetKey>(envKey)
   envKeyRef.current = envKey
+  const formatKeyRef = useRef<TournamentFormat>(formatKey)
+  formatKeyRef.current = formatKey
   const pendingFormatRef = useRef<TournamentFormat | null>(null)
   const recorderRef = useRef<ArenaRecorder | null>(null)
 
@@ -443,11 +447,11 @@ export default function UrcArenaPage() {
     setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
 
   const cycleTournamentFormat = () => {
-    setFormatKey((prev) => {
-      const next = FORMAT_CYCLE[(FORMAT_CYCLE.indexOf(prev) + 1) % FORMAT_CYCLE.length]
-      pendingFormatRef.current = next
-      return next
-    })
+    const cur = pendingFormatRef.current ?? formatKeyRef.current
+    const next = FORMAT_CYCLE[(FORMAT_CYCLE.indexOf(cur) + 1) % FORMAT_CYCLE.length]
+    formatKeyRef.current = next
+    pendingFormatRef.current = next
+    setFormatKey(next)
   }
 
   const toggleRecording = () => {
@@ -594,7 +598,7 @@ export default function UrcArenaPage() {
       }
     }
 
-    const startBout =  engine.getCurrentBout()
+    const startBout = engine.getCurrentBout()
     let hero = spawnAgent('hero', startBout.fighterA, -0.95, Math.PI * 0.5, 0)
     let rival = spawnAgent('rival', startBout.fighterB, 0.95, -Math.PI * 0.5, 0)
 
