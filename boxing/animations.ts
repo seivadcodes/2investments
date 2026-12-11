@@ -21,6 +21,8 @@ export interface BoxerPoseDynamics {
   stanceSign?: 1 | -1
   /** Duration of the active strike/defense animation */
   animDuration?: number
+  /** Extra meters to drive the ghost IK target past the impact point for Rapier motor force */
+  followThrough?: number
 }
 
 // Reusable scratch vectors to avoid per-frame GC allocations
@@ -33,23 +35,28 @@ const _finalTarget = new THREE.Vector3()
 const _poleWorld = new THREE.Vector3()
 const _standHandWorld = new THREE.Vector3()
 const _standPoleWorld = new THREE.Vector3()
+const _driveDir = new THREE.Vector3()
+const _rootPos = new THREE.Vector3()
 
 export function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
   return t * t * (3 - 2 * t)
 }
 
+/**
+ * High-snap ballistic punch curve tuned for Active Ragdoll angular velocity.
+ */
 export function ballisticPunchCurve(u: number): number {
-  if (u <= 0 || u >= 0.92) return 0
-  if (u < 0.22) {
-    const p = u / 0.22
-    return 1 - Math.pow(1 - p, 3)
+  if (u <= 0 || u >= 0.94) return 0
+  if (u < 0.18) {
+    const p = u / 0.18
+    return 1 - Math.pow(1 - p, 3.2)
   }
   if (u < 0.34) {
     return 1.0
   }
-  const r = (u - 0.34) / 0.58
-  return Math.max(0, 1 - Math.pow(r, 1.5))
+  const r = (u - 0.34) / 0.6
+  return Math.max(0, 1 - Math.pow(r, 1.45))
 }
 
 export function coilCurve(u: number, start: number, duration: number): number {
@@ -75,7 +82,7 @@ const getStandHipY = (b: BoxerRig) =>
   b.archetype.thighLen + b.archetype.shinLen + 0.03
 
 /**
- * Proportion-Aware Combat, Defense & Locomotion Controller.
+ * Proportion-Aware Combat, Defense & Locomotion Controller (Ghost Target for Rapier3D).
  */
 export function applyBoxerPose(
   b: BoxerRig,
@@ -98,13 +105,20 @@ export function applyBoxerPose(
   const staggerP = Math.max(0, Math.min(1, dynamics?.staggerProgress ?? 0))
   const staggerDir = dynamics?.staggerSide ?? 1
   const dur = dynamics?.animDuration
+  const followThrough = dynamics?.followThrough ?? 0.1
 
   const breathRate = 4.2 + fatigue * 2.4
   const breathAmp = 0.006 + fatigue * 0.009
   const breath = Math.sin(t * breathRate) * breathAmp
   const pendulum = Math.sin(t * (9.0 - fatigue * 1.6))
 
-  // 1. BASE BOXING STANCE (orthodox = left side forward)
+  // Helper: normalized one-shot progress (never wraps if animDuration is supplied)
+  const normU = (fallbackDur: number) => {
+    const d = dur ?? fallbackDur
+    return dur ? Math.min(0.999, Math.max(0, t / d)) : Math.min(0.999, (t % d) / d)
+  }
+
+  // 1. BASE BOXING STANCE
   let hipX = 0
   let hipY = standHipY + Math.abs(pendulum) * (0.011 * (1 - fatigue * 0.4))
   let hipZ = 0
@@ -124,8 +138,6 @@ export function applyBoxerPose(
   let neckRotY = 0.22 * s
   let neckRotZ = 0
 
-  // Real staggered boxing guard:
-  // Lead hand out in front; rear hand tucked back by the jaw; elbows tucked down by ribs.
   let lClavY = -0.04 * s
   let lClavZ = -0.02
   let lShX = (isOrtho ? -0.92 : -0.76) + pendulum * 0.03 + fatigue * 0.12
@@ -165,7 +177,6 @@ export function applyBoxerPose(
 
   let activeStanceFoot: 'left' | 'right' | 'none' = isOrtho ? 'left' : 'right'
 
-  // Deferred IK descriptors
   let leftIkBlend = 0
   let hasLeftIk = false
   let leftIkUseWorldTarget = false
@@ -245,8 +256,7 @@ export function applyBoxerPose(
     rHeelLift = rLift > 0.05 ? -0.1 : Math.max(0, rCos) * 0.28
   } else if (mode === 'power_jab') {
     activeStanceFoot = 'left'
-    const d = dur ?? 0.32
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.32)
     const preCoil = coilCurve(u, 0.0, 0.09)
     const drive = kineticPhase(u, 0.03, 1.15)
     const torsoSnap = kineticPhase(u, 0.05, 1.18)
@@ -286,8 +296,7 @@ export function applyBoxerPose(
     _leftPoleLocal.set(-0.22, standHipY - 0.08, 0.24 + drive * 0.16)
   } else if (mode === 'jab_cross') {
     activeStanceFoot = 'left'
-    const d = dur ?? 0.46
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.46)
     const jab = kineticPhase(u, 0.0, 1.32)
     const crossHip = kineticPhase(u, 0.25, 1.35)
     const crossChest = kineticPhase(u, 0.28, 1.38)
@@ -342,10 +351,8 @@ export function applyBoxerPose(
     _rightTargetLocal.set(0.06, shoulderHeight - 0.03, targetZ)
     _rightPoleLocal.set(0.22, standHipY - 0.08, 0.28)
   } else if (mode === 'combo_123') {
-    // Rapid 3-punch: Jab -> Cross -> Lead Hook
     activeStanceFoot = 'left'
-    const d = dur ?? 0.64
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.64)
     const jab = kineticPhase(u, 0.0, 2.2)
     const cross = kineticPhase(u, 0.24, 2.2)
     const hook = kineticPhase(u, 0.52, 2.1)
@@ -391,10 +398,8 @@ export function applyBoxerPose(
     _rightTargetLocal.set(0.06, shoulderHeight - 0.03, targetZ)
     _rightPoleLocal.set(0.22, standHipY - 0.08, 0.28)
   } else if (mode === 'combo_body_head') {
-    // Rapid 4-punch flurry: Jab -> Cross -> Left Body Hook -> Overhand Right
     activeStanceFoot = 'left'
-    const d = dur ?? 0.86
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.86)
     const jab = kineticPhase(u, 0.0, 2.7)
     const cross = kineticPhase(u, 0.2, 2.7)
     const bodyHook = kineticPhase(u, 0.42, 2.6)
@@ -493,8 +498,7 @@ export function applyBoxerPose(
     }
   } else if (mode === 'slip_hook') {
     activeStanceFoot = 'left'
-    const d = dur ?? 0.44
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.44)
     const slip = ballisticPunchCurve(u * 1.32)
     const hookHip = kineticPhase(u, 0.18, 1.34)
     const hookTorso = kineticPhase(u, 0.22, 1.38)
@@ -541,8 +545,7 @@ export function applyBoxerPose(
     _leftPoleLocal.set(-0.62 * reachScale, shoulderHeight - 0.04, 0.22)
   } else if (mode === 'check_hook') {
     activeStanceFoot = 'left'
-    const d = dur ?? 0.36
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.36)
     const pivot = coilCurve(u, 0.0, 0.2)
     const whip = kineticPhase(u, 0.14, 1.32)
 
@@ -578,8 +581,7 @@ export function applyBoxerPose(
     _leftPoleLocal.set(-0.62 * reachScale, shoulderHeight - 0.04, 0.22)
   } else if (mode === 'overhand_right') {
     activeStanceFoot = 'left'
-    const d = dur ?? 0.44
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.44)
     const dip = coilCurve(u, 0.0, 0.22)
     const hipWhip = kineticPhase(u, 0.15, 1.3)
     const over = kineticPhase(u, 0.19, 1.34)
@@ -617,8 +619,7 @@ export function applyBoxerPose(
     _rightPoleLocal.set(0.46 * reachScale, shoulderHeight + 0.22, 0.22)
   } else if (mode === 'body_hook') {
     activeStanceFoot = 'left'
-    const d = dur ?? 0.4
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.4)
     const drop = coilCurve(u, 0.0, 0.2)
     const hipRip = kineticPhase(u, 0.14, 1.32)
     const rip = kineticPhase(u, 0.18, 1.34)
@@ -654,8 +655,7 @@ export function applyBoxerPose(
     _leftPoleLocal.set(-0.56 * reachScale, standHipY + 0.06, 0.2)
   } else if (mode === 'uppercut') {
     activeStanceFoot = 'left'
-    const d = dur ?? 0.38
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.38)
     const dip = coilCurve(u, 0.0, 0.2)
     const hipDrive = kineticPhase(u, 0.14, 1.32)
     const rise = kineticPhase(u, 0.18, 1.36)
@@ -706,8 +706,7 @@ export function applyBoxerPose(
     rElbX = -2.14
   } else if (mode === 'roll_under') {
     activeStanceFoot = 'left'
-    const d = dur ?? 0.38
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.38)
     const uCurve = Math.sin(u * Math.PI)
     const sweepX = Math.cos(u * Math.PI) * 0.16
     hipX = sweepX
@@ -727,8 +726,7 @@ export function applyBoxerPose(
     rElbX = -2.12
   } else if (mode === 'pull_back') {
     activeStanceFoot = 'right'
-    const d = dur ?? 0.36
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.36)
     const pull = coilCurve(u, 0.04, 0.72)
     hipZ = -pull * 0.16
     hipY = standHipY - pull * 0.04
@@ -742,8 +740,7 @@ export function applyBoxerPose(
     rShX = -0.8 - pull * 0.1
   } else if (mode === 'parry_deflect') {
     activeStanceFoot = 'left'
-    const d = dur ?? 0.34
-    const u = Math.min(0.999, (t % d) / d)
+    const u = normU(0.34)
     const parry = coilCurve(u, 0.06, 0.55)
     hipRotY = -0.36 * s - parry * 0.22
     chestRotY = 0.09 * s - parry * 0.22
@@ -768,11 +765,9 @@ export function applyBoxerPose(
     rElbX += staggerP * 0.2
   }
 
-  // Exact flat-sole ankle angles
   const lAnkX = -(hipRotX + lHipX + lKneeX) + lHeelLift
   const rAnkX = -(hipRotX + rHipX + rKneeX) + rHeelLift
 
-  // Unified smooth blend
   b.hips.position.set(
     smoothLerp(b.hips.position.x, hipX, blendRate),
     smoothLerp(b.hips.position.y, hipY, blendRate),
@@ -845,7 +840,18 @@ export function applyBoxerPose(
     smoothLerp(b.rightAnkle.rotation.z, rAnkZ, blendRate)
   )
 
-  // Arms: IK lands directly on target when striking
+  // Helper: apply slight follow-through past worldStrikeTarget so Rapier motors punch *through*
+  const applyFollowThrough = (target: THREE.Vector3) => {
+    if (followThrough <= 0.001) return
+    b.root.getWorldPosition(_rootPos)
+    _driveDir.set(target.x - _rootPos.x, 0, target.z - _rootPos.z)
+    if (_driveDir.lengthSq() > 1e-4) {
+      _driveDir.normalize()
+      target.addScaledVector(_driveDir, followThrough)
+    }
+  }
+
+  // Arms: IK lands with follow-through drive
   if (leftIkBlend > 0.005 && hasLeftIk) {
     b.leftShoulder.rotation.set(lShX, lShY, lShZ)
     b.leftElbow.rotation.set(lElbX, 0, 0)
@@ -864,6 +870,7 @@ export function applyBoxerPose(
       } else {
         _finalTarget.copy(worldStrikeTarget)
       }
+      applyFollowThrough(_finalTarget)
     } else {
       _finalTarget.copy(_defaultWorld)
     }
@@ -895,6 +902,7 @@ export function applyBoxerPose(
     b.root.localToWorld(_defaultWorld)
     if (rightIkUseWorldTarget && worldStrikeTarget) {
       _finalTarget.copy(worldStrikeTarget)
+      applyFollowThrough(_finalTarget)
     } else {
       _finalTarget.copy(_defaultWorld)
     }
@@ -972,7 +980,6 @@ export function applyKnockdownFallPose(f: BoxerRig, dropProgress: number): void 
 
 /**
  * Grounded Technical Stand-Up from Canvas (`kd` 0 = flat on canvas, 1 = back in stance).
- * Plants the rear glove firmly on the canvas via IK to push the body up realistically.
  */
 export function applyTechnicalStandUpPose(f: BoxerRig, kd: number): void {
   const standHipY = getStandHipY(f)
@@ -983,13 +990,11 @@ export function applyTechnicalStandUpPose(f: BoxerRig, kd: number): void {
   f.leftWrist.rotation.set(0, 0, 0)
   f.rightWrist.rotation.set(0, 0, 0)
 
-  // Stage 1 (0.00..0.20): Dead-weight pause on the mat
   if (kd < 0.2) {
     applyKnockdownFallPose(f, 1)
     return
   }
 
-  // Stage 2..4 (0.20..1.00): Roll to hip -> plant right hand on canvas -> push up -> stance
   const u = (kd - 0.2) / 0.8
   const plant = smoothstep(0.0, 0.35, u)
   const push = smoothstep(0.3, 0.72, u)
@@ -1056,7 +1061,6 @@ export function applyTechnicalStandUpPose(f: BoxerRig, kd: number): void {
     -0.04 * stand
   )
 
-  // Lock right hand onto the canvas floor while rolling up and pushing off
   const handPlantWeight = plant * (1 - stand)
   if (handPlantWeight > 0.01) {
     f.root.updateMatrixWorld(true)
