@@ -25,6 +25,10 @@ export type AnimState =
   | 'touch_gloves'
   | 'flex_biceps'
   | 'victory_pose'
+  | 'roundhouse_kick'
+  | 'low_sweep'
+  | 'gut_punch'
+  | 'ground_pound'
 
 export interface BoxerArchetype {
   id: string

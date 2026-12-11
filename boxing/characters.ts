@@ -541,7 +541,7 @@ function createBearingDrum(
 // =========================================================================
 // 4. MASTER EXO-COMBAT ANDROID BUILDER
 // =========================================================================
-function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
+export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
   const arch = rig.archetype
   const ts = arch.torsoScale
   const lt = arch.limbThickness

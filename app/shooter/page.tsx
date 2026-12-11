@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { AnimState, BoxerRig } from '../../boxing/types'
-import { CHARACTERS } from '../../boxing/characters'
 import { buildBoxer } from '../../boxing/buildBoxer'
 import {
   createFootPinState,
@@ -28,8 +27,11 @@ import {
 } from '../../boxing/directorBot'
 import {
   ColliderHit,
+  resetCollisionVelocities,
   resolveCombatCollisions,
+  WeaponLimb,
 } from '../../boxing/collisionSolver'
+import { BOT_ROSTER, BotDNA } from '../../boxing/botRoster'
 
 const CANVAS_Y = 0.25
 const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
@@ -41,101 +43,138 @@ interface StrikeSpec {
   staminaCost: number
   baseDamage: number
   hitStop: number
-  target: 'head' | 'body'
-  hand: 'left' | 'right' | 'both'
+  target: 'head' | 'body' | 'legs'
+  weapons: WeaponLimb[]
   severity: 'light' | 'heavy' | 'crushing'
+  tripsOnHit?: boolean
 }
 
 const STRIKE_SPECS: Partial<Record<AnimState, StrikeSpec>> = {
   power_jab: {
     duration: 0.34,
-    staminaCost: 8,
-    baseDamage: 6,
+    staminaCost: 7,
+    baseDamage: 7,
     hitStop: 0.024,
     target: 'head',
-    hand: 'left',
+    weapons: ['leftFist'],
     severity: 'light',
   },
   jab_cross: {
     duration: 0.5,
-    staminaCost: 15,
-    baseDamage: 9,
+    staminaCost: 14,
+    baseDamage: 10,
     hitStop: 0.034,
     target: 'head',
-    hand: 'both',
+    weapons: ['leftFist', 'rightFist'],
     severity: 'heavy',
   },
   combo_123: {
     duration: 0.68,
-    staminaCost: 22,
-    baseDamage: 5,
+    staminaCost: 20,
+    baseDamage: 8,
     hitStop: 0.036,
     target: 'head',
-    hand: 'both',
+    weapons: ['leftFist', 'rightFist'],
     severity: 'heavy',
   },
   combo_body_head: {
-    duration: 0.9,
-    staminaCost: 26,
-    baseDamage: 5,
+    duration: 0.88,
+    staminaCost: 24,
+    baseDamage: 9,
     hitStop: 0.042,
     target: 'head',
-    hand: 'both',
+    weapons: ['leftFist', 'rightFist'],
     severity: 'crushing',
   },
   slip_hook: {
     duration: 0.46,
-    staminaCost: 14,
-    baseDamage: 12,
+    staminaCost: 13,
+    baseDamage: 14,
     hitStop: 0.044,
     target: 'head',
-    hand: 'left',
+    weapons: ['leftFist'],
     severity: 'crushing',
   },
   check_hook: {
     duration: 0.38,
     staminaCost: 12,
-    baseDamage: 10,
+    baseDamage: 12,
     hitStop: 0.036,
     target: 'head',
-    hand: 'left',
+    weapons: ['leftFist'],
     severity: 'heavy',
   },
   overhand_right: {
     duration: 0.48,
     staminaCost: 18,
-    baseDamage: 22,
-    hitStop: 0.056,
+    baseDamage: 24,
+    hitStop: 0.058,
     target: 'head',
-    hand: 'right',
+    weapons: ['rightFist'],
     severity: 'crushing',
   },
   body_hook: {
     duration: 0.42,
-    staminaCost: 14,
-    baseDamage: 13,
+    staminaCost: 13,
+    baseDamage: 14,
     hitStop: 0.038,
     target: 'body',
-    hand: 'left',
+    weapons: ['leftFist'],
     severity: 'heavy',
+  },
+  gut_punch: {
+    duration: 0.38,
+    staminaCost: 13,
+    baseDamage: 17,
+    hitStop: 0.046,
+    target: 'body',
+    weapons: ['rightFist'],
+    severity: 'crushing',
   },
   uppercut: {
     duration: 0.42,
     staminaCost: 16,
-    baseDamage: 19,
+    baseDamage: 21,
+    hitStop: 0.052,
+    target: 'head',
+    weapons: ['rightFist'],
+    severity: 'crushing',
+  },
+  roundhouse_kick: {
+    duration: 0.48,
+    staminaCost: 18,
+    baseDamage: 26,
+    hitStop: 0.062,
+    target: 'head',
+    weapons: ['rightFoot'],
+    severity: 'crushing',
+  },
+  low_sweep: {
+    duration: 0.48,
+    staminaCost: 15,
+    baseDamage: 12,
+    hitStop: 0.045,
+    target: 'legs',
+    weapons: ['rightFoot'],
+    severity: 'heavy',
+    tripsOnHit: true,
+  },
+  ground_pound: {
+    duration: 0.56,
+    staminaCost: 14,
+    baseDamage: 16,
     hitStop: 0.05,
     target: 'head',
-    hand: 'right',
+    weapons: ['leftFist', 'rightFist'],
     severity: 'crushing',
   },
 }
 
 interface FighterAgent {
   side: 'hero' | 'rival'
+  dna: BotDNA
   rig: BoxerRig
   pin: FootPinState
-  mass: number
-  stanceSign: 1 | -1
   hp: number
   maxHp: number
   stamina: number
@@ -150,21 +189,21 @@ interface FighterAgent {
   staggerSide: 1 | -1
   knockdownState: 'none' | 'falling' | 'down' | 'standing'
   knockdownTimer: number
-  knockdownsTaken: number
   slamPlayed: boolean
   recoilPitch: number
   recoilYaw: number
   recoilPitchVel: number
   recoilYawVel: number
-  wins: number
+  streak: number
 }
 
 interface HudSnapshot {
   boutNumber: number
+  rosterRemaining: number
   roundTime: number
   statusText: string
-  hero: { name: string; hp: number; maxHp: number; stamina: number; wins: number; mode: string }
-  rival: { name: string; hp: number; maxHp: number; stamina: number; wins: number; mode: string }
+  hero: { name: string; hp: number; maxHp: number; stamina: number; streak: number; mode: string }
+  rival: { name: string; hp: number; maxHp: number; stamina: number; streak: number; mode: string }
 }
 
 const _fistL = new THREE.Vector3()
@@ -197,91 +236,86 @@ function setFighterAction(f: FighterAgent, mode: AnimState, duration?: number) {
   const spec = STRIKE_SPECS[mode]
   f.mode = mode
   f.actionTime = 0
-  f.actionDuration = duration ?? spec?.duration ?? 0.42
+  f.actionDuration = duration ?? spec?.duration ?? 0.4
   if (spec) {
     f.stamina = Math.max(0, f.stamina - spec.staminaCost)
   }
 }
 
 function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
-  const isAgile = self.rig.archetype.id === 'agile'
+  // 0. NO MERCY: Ground-and-Pound downed opponents!
+  if (opp.knockdownState === 'down' || opp.knockdownState === 'falling') {
+    if (opp.hp > 0 && Math.random() > self.dna.mercy) {
+      if (dist > 1.05) {
+        setFighterAction(self, 'walk_natural', 0.24)
+      } else {
+        setFighterAction(self, 'ground_pound', 0.54)
+      }
+      return
+    }
+    setFighterAction(self, 'idle_guard', 0.4)
+    return
+  }
+
   const oppSpec = STRIKE_SPECS[opp.mode]
   const oppU = opp.actionDuration > 0 ? opp.actionTime / opp.actionDuration : 1
 
   // 1. Reactive Defense
-  if (oppSpec && oppU > 0.04 && oppU < 0.42 && dist < 1.32 && self.stamina > 12) {
-    const reactChance = isAgile ? 0.48 : 0.46
-    if (Math.random() < reactChance) {
-      const choice = isAgile
-        ? pickWeighted<AnimState>([
-            ['slip_hook', 2.8],
-            ['roll_under', 2.2],
-            ['pull_back', 2.2],
-            ['parry_deflect', 2.0],
-            ['high_guard_block', 1.8],
-          ])
-        : pickWeighted<AnimState>([
-            ['high_guard_block', 3.5],
-            ['parry_deflect', 2.4],
-            ['check_hook', 2.4],
-            ['pull_back', 1.6],
-          ])
-      setFighterAction(self, choice, choice === 'high_guard_block' ? 0.44 : undefined)
+  if (oppSpec && oppU > 0.04 && oppU < 0.4 && dist < 1.38 && self.stamina > 10) {
+    if (Math.random() < 0.44) {
+      const def = pickWeighted<AnimState>([
+        ['slip_hook', 2.4],
+        ['high_guard_block', 2.6],
+        ['roll_under', 2.0],
+        ['pull_back', 2.0],
+        ['parry_deflect', 2.0],
+      ])
+      setFighterAction(self, def, def === 'high_guard_block' ? 0.4 : undefined)
       return
     }
   }
 
-  // 2. Low Stamina Recovery
-  if (self.stamina < 20) {
-    const recovery = pickWeighted<AnimState>([
-      ['idle_guard', 3],
+  // 2. Low Stamina Breath
+  if (self.stamina < 16) {
+    const rec = pickWeighted<AnimState>([
+      ['idle_guard', 2.5],
       ['strafe_left', 2],
       ['strafe_right', 2],
       ['high_guard_block', 2],
     ])
-    setFighterAction(self, recovery, 0.5 + Math.random() * 0.3)
+    setFighterAction(self, rec, 0.45)
     return
   }
 
-  // 3. Close Distance
-  if (dist > 1.16) {
-    setFighterAction(self, 'walk_natural', 0.32 + Math.random() * 0.22)
+  // 3. Kick Range (1.15m - 1.55m): fire roundhouse kicks & low sweeps!
+  if (dist > 1.15 && dist < 1.55 && Math.random() < 0.65) {
+    const kickChoice = pickWeighted<AnimState>([
+      ['roundhouse_kick', (self.dna.moveWeights.roundhouse_kick ?? 2) * 1.4],
+      ['low_sweep', (self.dna.moveWeights.low_sweep ?? 1.5) * 1.3],
+      ['walk_natural', 1.8],
+    ])
+    setFighterAction(self, kickChoice, STRIKE_SPECS[kickChoice]?.duration ?? 0.28)
     return
   }
 
-  // 4. Pocket Offense / Angle-off
-  const lowHpDesperation = self.hp < self.maxHp * 0.3 ? 1.35 : 1.0
-  const choice = isAgile
-    ? pickWeighted<AnimState>([
-        ['power_jab', 3.5],
-        ['jab_cross', 3.5],
-        ['combo_123', 2.8 * lowHpDesperation],
-        ['combo_body_head', 2.0 * lowHpDesperation],
-        ['slip_hook', 2.2],
-        ['check_hook', 2.0],
-        ['body_hook', 1.8],
-        ['strafe_left', 1.4],
-        ['strafe_right', 1.4],
-        ['idle_guard', 0.8],
-      ])
-    : pickWeighted<AnimState>([
-        ['overhand_right', 3.6 * lowHpDesperation],
-        ['uppercut', 3.2 * lowHpDesperation],
-        ['body_hook', 2.8],
-        ['jab_cross', 2.6],
-        ['combo_body_head', 2.0],
-        ['power_jab', 1.8],
-        ['high_guard_block', 1.3],
-        ['strafe_left', 0.9],
-        ['idle_guard', 0.8],
-      ])
+  // 4. Far Range: Rush in
+  if (dist >= 1.55) {
+    setFighterAction(self, 'walk_natural', 0.3)
+    return
+  }
 
-  setFighterAction(self, choice, STRIKE_SPECS[choice]?.duration ?? 0.36 + Math.random() * 0.2)
+  // 5. Pocket Carnage: Pull directly from this bot's unique DNA weights
+  const pool: [AnimState, number][] = (Object.entries(self.dna.moveWeights) as [AnimState, number][])
+    .filter(([, w]) => w > 0)
+  pool.push(['strafe_left', 0.9], ['strafe_right', 0.9])
+
+  const chosen = pickWeighted(pool)
+  setFighterAction(self, chosen, STRIKE_SPECS[chosen]?.duration ?? 0.36)
 }
 
 function resolveBodySeparation(a: FighterAgent, b: FighterAgent) {
   const isDown = a.knockdownState !== 'none' || b.knockdownState !== 'none'
-  const minDist = isDown ? 1.24 : 0.84
+  const minDist = isDown ? 0.72 : 0.84 // Allow standing bot to step in close for ground-and-pound
   const dx = b.pin.worldPos.x - a.pin.worldPos.x
   const dz = b.pin.worldPos.z - a.pin.worldPos.z
   const dist = Math.hypot(dx, dz)
@@ -291,18 +325,20 @@ function resolveBodySeparation(a: FighterAgent, b: FighterAgent) {
     const nx = dx / dist
     const nz = dz / dist
 
-    a.pin.worldPos.x -= nx * overlap
-    a.pin.worldPos.z -= nz * overlap
-    a.pin.lockedFootWorldPos.x -= nx * overlap
-    a.pin.lockedFootWorldPos.z -= nz * overlap
-
-    b.pin.worldPos.x += nx * overlap
-    b.pin.worldPos.z += nz * overlap
-    b.pin.lockedFootWorldPos.x += nx * overlap
-    b.pin.lockedFootWorldPos.z += nz * overlap
-
-    a.rig.root.position.copy(a.pin.worldPos)
-    b.rig.root.position.copy(b.pin.worldPos)
+    if (a.knockdownState === 'none') {
+      a.pin.worldPos.x -= nx * overlap
+      a.pin.worldPos.z -= nz * overlap
+      a.pin.lockedFootWorldPos.x -= nx * overlap
+      a.pin.lockedFootWorldPos.z -= nz * overlap
+      a.rig.root.position.copy(a.pin.worldPos)
+    }
+    if (b.knockdownState === 'none') {
+      b.pin.worldPos.x += nx * overlap
+      b.pin.worldPos.z += nz * overlap
+      b.pin.lockedFootWorldPos.x += nx * overlap
+      b.pin.lockedFootWorldPos.z += nz * overlap
+      b.rig.root.position.copy(b.pin.worldPos)
+    }
   }
 }
 
@@ -322,10 +358,11 @@ export default function AutonomousArenaPage() {
 
   const [hud, setHud] = useState<HudSnapshot>({
     boutNumber: 1,
+    rosterRemaining: 98,
     roundTime: 0,
-    statusText: 'FIGHT!',
-    hero: { name: CHARACTERS.agile.name, hp: 100, maxHp: 100, stamina: 100, wins: 0, mode: 'idle_guard' },
-    rival: { name: CHARACTERS.slugger.name, hp: 130, maxHp: 130, stamina: 100, wins: 0, mode: 'idle_guard' },
+    statusText: '100-BOT GAUNTLET — NO MERCY',
+    hero: { name: BOT_ROSTER[0].name, hp: BOT_ROSTER[0].maxHp, maxHp: BOT_ROSTER[0].maxHp, stamina: 100, streak: 0, mode: 'idle_guard' },
+    rival: { name: BOT_ROSTER[1].name, hp: BOT_ROSTER[1].maxHp, maxHp: BOT_ROSTER[1].maxHp, stamina: 100, streak: 0, mode: 'idle_guard' },
   })
 
   const playingRef = useRef(playing)
@@ -338,7 +375,7 @@ export default function AutonomousArenaPage() {
   cameraModeRef.current = cameraMode
   const envKeyRef = useRef<EnvPresetKey>(envKey)
   envKeyRef.current = envKey
-  const resetBoutRef = useRef(false)
+  const nextMatchRef = useRef(false)
   const recorderRef = useRef<ArenaRecorder | null>(null)
 
   const cycleEnvironment = () =>
@@ -384,7 +421,6 @@ export default function AutonomousArenaPage() {
     camera.position.set(0, 2.2, 3.8)
     scene.add(camera)
 
-    // PLUGGABLE DIRECTOR (Swap for DirectorHumans later)
     const director = new DirectorBot({
       scene,
       camera,
@@ -402,7 +438,6 @@ export default function AutonomousArenaPage() {
     window.addEventListener('pointerdown', unlockGesture)
     window.addEventListener('keydown', unlockGesture)
 
-    // 1080p60 SMART RECORDER
     const recorder = new ArenaRecorder({
       renderer,
       camera,
@@ -448,49 +483,40 @@ export default function AutonomousArenaPage() {
     }
     window.addEventListener('keydown', onKeyDown)
 
-    // BUILD AUTONOMOUS FIGHTERS
-    const makeAgent = (
-      side: 'hero' | 'rival',
-      archKey: 'agile' | 'slugger',
-      startX: number,
-      yaw: number
-    ): FighterAgent => {
-      const isHeavy = archKey === 'slugger'
-      const rig = buildBoxer(scene, CHARACTERS[archKey])
+    const spawnAgent = (side: 'hero' | 'rival', dna: BotDNA, startX: number, yaw: number): FighterAgent => {
+      const rig = buildBoxer(scene, dna.archetype)
       director.registerFighter(rig)
       return {
         side,
+        dna,
         rig,
         pin: createFootPinState(FLOOR_SURFACE_Y, startX, 0, yaw),
-        mass: isHeavy ? 1.35 : 1.0,
-        stanceSign: 1,
-        hp: isHeavy ? 130 : 100,
-        maxHp: isHeavy ? 130 : 100,
+        hp: dna.maxHp,
+        maxHp: dna.maxHp,
         stamina: 100,
         maxStamina: 100,
         headDamage: 0,
         bodyDamage: 0,
         mode: 'idle_guard',
         actionTime: 0,
-        actionDuration: 0.4,
+        actionDuration: 0.35,
         hitCooldown: 0,
         staggerProgress: 0,
         staggerSide: side === 'hero' ? 1 : -1,
         knockdownState: 'none',
         knockdownTimer: 0,
-        knockdownsTaken: 0,
         slamPlayed: false,
         recoilPitch: 0,
         recoilYaw: 0,
         recoilPitchVel: 0,
         recoilYawVel: 0,
-        wins: 0,
+        streak: 0,
       }
     }
 
-    const hero = makeAgent('hero', 'agile', -0.95, Math.PI * 0.5)
-    const rival = makeAgent('rival', 'slugger', 0.95, -Math.PI * 0.5)
-    const byId: Record<string, FighterAgent> = { hero, rival }
+    let nextChallengerIdx = 2
+    let hero = spawnAgent('hero', BOT_ROSTER[0], -1.0, Math.PI * 0.5)
+    let rival = spawnAgent('rival', BOT_ROSTER[1], 1.0, -Math.PI * 0.5)
 
     let boutNumber = 1
     let roundTime = 0
@@ -498,52 +524,71 @@ export default function AutonomousArenaPage() {
     let hitStopTimer = 0
     let slowMoTimer = 0
     let boutEndTimer = 0
+    let lastLoserSide: 'hero' | 'rival' | null = null
     let clashCooldown = 0
     let cutIndex = 0
     let statusText = 'FIGHT!'
     let appliedEnvKey = envKeyRef.current
 
-    const resetBout = (incrementBout = true) => {
-      if (incrementBout) boutNumber++
+    const startNextGauntletBout = (forceSwapBoth = false) => {
+      boutNumber++
       roundTime = 0
       boutEndTimer = 0
       slowMoTimer = 0
-      statusText = `BOUT #${boutNumber} — FIGHT!`
       director.reset()
+      resetCollisionVelocities()
 
-      const resetOne = (f: FighterAgent, x: number, yaw: number) => {
+      const refreshWinner = (f: FighterAgent, x: number, yaw: number) => {
         f.hp = f.maxHp
         f.stamina = f.maxStamina
         f.headDamage = 0
         f.bodyDamage = 0
         f.mode = 'idle_guard'
         f.actionTime = 0
-        f.actionDuration = 0.4
+        f.actionDuration = 0.35
         f.hitCooldown = 0
         f.staggerProgress = 0
         f.knockdownState = 'none'
         f.knockdownTimer = 0
-        f.knockdownsTaken = 0
         f.slamPlayed = false
         f.recoilPitch = f.recoilYaw = f.recoilPitchVel = f.recoilYawVel = 0
         f.pin = createFootPinState(FLOOR_SURFACE_Y, x, 0, yaw)
+        director.applyDamage(f.rig, 0, 0)
       }
-      resetOne(hero, -0.95, Math.PI * 0.5)
-      resetOne(rival, 0.95, -Math.PI * 0.5)
+
+      if (forceSwapBoth || lastLoserSide === 'hero') {
+        scene.remove(hero.rig.root)
+        const nextDna = BOT_ROSTER[nextChallengerIdx % BOT_ROSTER.length]
+        nextChallengerIdx++
+        hero = spawnAgent('hero', nextDna, -1.0, Math.PI * 0.5)
+      } else {
+        refreshWinner(hero, -1.0, Math.PI * 0.5)
+      }
+
+      if (forceSwapBoth || lastLoserSide === 'rival') {
+        scene.remove(rival.rig.root)
+        const nextDna = BOT_ROSTER[nextChallengerIdx % BOT_ROSTER.length]
+        nextChallengerIdx++
+        rival = spawnAgent('rival', nextDna, 1.0, -Math.PI * 0.5)
+      } else {
+        refreshWinner(rival, 1.0, -Math.PI * 0.5)
+      }
+
+      lastLoserSide = null
+      statusText = `BOUT #${boutNumber} — NEW CHALLENGER!`
     }
 
     const _targetPos = new THREE.Vector3()
     const _pushDir = new THREE.Vector3()
 
-    // SURFACE COLLIDER HIT HANDLER (Zero clipping, zero ragdoll wobble)
     const handleColliderHit = (hit: ColliderHit) => {
       if (boutEndTimer > 0) return
 
       if (hit.part === 'clash') {
-        if (clashCooldown <= 0 && hit.penetration > 0.015) {
+        if (clashCooldown <= 0) {
           clashCooldown = 0.24
           director.onImpact({ pos: hit.point, dir: hit.normal, severity: 'clash' })
-          hitStopTimer = Math.max(hitStopTimer, 0.024)
+          hitStopTimer = Math.max(hitStopTimer, 0.025)
           hero.recoilPitchVel -= 3.8
           rival.recoilPitchVel -= 3.8
           statusText = 'STEEL CLASH!'
@@ -551,26 +596,29 @@ export default function AutonomousArenaPage() {
         return
       }
 
-      const attacker = byId[hit.attackerId]
-      const defender = byId[hit.defenderId]
-      if (!attacker || !defender) return
-      if (defender.knockdownState !== 'none') return
-
+      const attacker = hit.attackerId === 'hero' ? hero : rival
+      const defender = hit.defenderId === 'hero' ? hero : rival
       const spec = STRIKE_SPECS[attacker.mode]
       if (!spec || attacker.hitCooldown > 0) return
-      if (hit.penetration < 0.012) return
 
       attacker.hitCooldown = 0.16
 
-      // Evade check
-      if (defender.mode === 'roll_under' || defender.mode === 'pull_back') {
-        statusText = `${defender.rig.archetype.id.toUpperCase()} EVADES!`
+      // Evade check (only when standing)
+      if (
+        defender.knockdownState === 'none' &&
+        (defender.mode === 'roll_under' || defender.mode === 'pull_back')
+      ) {
+        statusText = `${defender.dna.name.split(' ')[0]} EVADES!`
         return
       }
 
-      const blocked = defender.mode === 'high_guard_block' || defender.mode === 'parry_deflect'
-      const headMult = hit.part === 'head' ? 1.15 : 0.85
-      const dmg = (blocked ? spec.baseDamage * 0.22 : spec.baseDamage) * headMult
+      const blocked =
+        defender.knockdownState === 'none' &&
+        (defender.mode === 'high_guard_block' || defender.mode === 'parry_deflect')
+
+      const speedMult = THREE.MathUtils.clamp(hit.speed / 5.5, 0.75, 1.55)
+      const partMult = hit.part === 'head' ? 1.2 : hit.part === 'legs' ? 0.75 : 0.95
+      const dmg = (blocked ? spec.baseDamage * 0.2 : spec.baseDamage) * speedMult * partMult
 
       defender.hp = Math.max(0, defender.hp - dmg)
       if (hit.part === 'head') {
@@ -585,59 +633,62 @@ export default function AutonomousArenaPage() {
         pos: hit.point,
         dir: hit.normal,
         severity,
-        isBodyShot: hit.part === 'chest',
+        isBodyShot: hit.part !== 'head',
       })
 
       hitStopTimer = Math.max(hitStopTimer, blocked ? 0.02 : spec.hitStop)
       cutIndex++
 
-      // Damped-spring recoil on chest & neck
-      const recoilScale = blocked ? 0.35 : spec.severity === 'crushing' ? 1.4 : 0.9
-      defender.recoilPitchVel -= 10.5 * recoilScale
-      defender.recoilYawVel += (Math.random() > 0.5 ? 1 : -1) * 11.5 * recoilScale
+      if (defender.knockdownState === 'none') {
+        const recoilScale = blocked ? 0.3 : spec.severity === 'crushing' ? 1.45 : 0.9
+        defender.recoilPitchVel -= 11.0 * recoilScale
+        defender.recoilYawVel += (Math.random() > 0.5 ? 1 : -1) * 12.0 * recoilScale
 
-      // Physical root pushback
-      _pushDir
-        .set(
-          defender.pin.worldPos.x - attacker.pin.worldPos.x,
-          0,
-          defender.pin.worldPos.z - attacker.pin.worldPos.z
-        )
-        .normalize()
-      const push = blocked ? 0.05 : spec.severity === 'crushing' ? 0.2 : 0.1
-      defender.pin.worldPos.x += _pushDir.x * push
-      defender.pin.worldPos.z += _pushDir.z * push
-      defender.pin.lockedFootWorldPos.x += _pushDir.x * push
-      defender.pin.lockedFootWorldPos.z += _pushDir.z * push
+        _pushDir
+          .set(
+            defender.pin.worldPos.x - attacker.pin.worldPos.x,
+            0,
+            defender.pin.worldPos.z - attacker.pin.worldPos.z
+          )
+          .normalize()
+        const push = blocked ? 0.05 : spec.severity === 'crushing' ? 0.22 : 0.1
+        defender.pin.worldPos.x += _pushDir.x * push
+        defender.pin.worldPos.z += _pushDir.z * push
+        defender.pin.lockedFootWorldPos.x += _pushDir.x * push
+        defender.pin.lockedFootWorldPos.z += _pushDir.z * push
+      }
 
       if (!blocked && spec.severity !== 'light') {
         defender.staggerProgress = spec.severity === 'crushing' ? 0.85 : 0.5
         defender.staggerSide = Math.random() > 0.5 ? 1 : -1
       }
 
-      // Knockdown / KO
+      // KO Check
       if (defender.hp <= 0) {
-        defender.knockdownState = 'falling'
-        defender.knockdownTimer = 0
-        defender.slamPlayed = false
-        defender.knockdownsTaken++
+        if (defender.knockdownState === 'none') {
+          defender.knockdownState = 'falling'
+          defender.knockdownTimer = 0
+          defender.slamPlayed = false
+        }
         slowMoTimer = 1.6
-        attacker.wins++
-        boutEndTimer = 4.2
-        statusText = `KO! ${attacker.rig.archetype.name} WINS!`
-      } else if (
+        attacker.streak++
+        lastLoserSide = defender.side
+        boutEndTimer = 3.8
+        statusText = `BRUTAL KO! ${attacker.dna.name.split(' ')[0]} WINS!`
+        return
+      }
+
+      // Sweep Trip OR Heavy Knockdown (opens them up for Ground & Pound!)
+      if (
         !blocked &&
-        spec.severity === 'crushing' &&
-        defender.hp < defender.maxHp * 0.35 &&
-        defender.knockdownsTaken === 0 &&
-        Math.random() < 0.38
+        defender.knockdownState === 'none' &&
+        (spec.tripsOnHit || (spec.severity === 'crushing' && defender.hp < defender.maxHp * 0.45 && Math.random() < 0.35))
       ) {
         defender.knockdownState = 'falling'
         defender.knockdownTimer = 0
         defender.slamPlayed = false
-        defender.knockdownsTaken++
-        slowMoTimer = 0.85
-        statusText = 'SYSTEM DOWN — KNOCKDOWN!'
+        slowMoTimer = 0.55
+        statusText = spec.tripsOnHit ? 'LEG SWEEP — DOWN!' : 'CRUSHING KNOCKDOWN!'
       }
     }
 
@@ -659,9 +710,9 @@ export default function AutonomousArenaPage() {
         director.setEnvironment(appliedEnvKey)
       }
 
-      if (resetBoutRef.current) {
-        resetBoutRef.current = false
-        resetBout(false)
+      if (nextMatchRef.current) {
+        nextMatchRef.current = false
+        startNextGauntletBout(true)
       }
 
       if (clashCooldown > 0) clashCooldown -= rawDt
@@ -678,7 +729,7 @@ export default function AutonomousArenaPage() {
 
         if (boutEndTimer > 0) {
           boutEndTimer -= rawDt
-          if (boutEndTimer <= 0) resetBout(true)
+          if (boutEndTimer <= 0) startNextGauntletBout(false)
         }
       }
 
@@ -693,7 +744,7 @@ export default function AutonomousArenaPage() {
         if (f.knockdownState !== 'none') {
           f.knockdownTimer += simDt
           if (f.knockdownState === 'falling') {
-            const p = Math.min(1, f.knockdownTimer / 0.5)
+            const p = Math.min(1, f.knockdownTimer / 0.45)
             applyKnockdownFallPose(f.rig, p)
             enforceFloorContact(f.rig, FLOOR_SURFACE_Y, true)
             if (p >= 0.85 && !f.slamPlayed) {
@@ -707,31 +758,31 @@ export default function AutonomousArenaPage() {
           } else if (f.knockdownState === 'down') {
             applyKnockdownFallPose(f.rig, 1)
             enforceFloorContact(f.rig, FLOOR_SURFACE_Y, true)
-            if (f.hp > 0 && f.knockdownTimer > 1.1) {
+            if (f.hp > 0 && f.knockdownTimer > 1.45) {
               f.knockdownState = 'standing'
               f.knockdownTimer = 0
             }
           } else if (f.knockdownState === 'standing') {
-            const p = Math.min(1, f.knockdownTimer / 1.4)
+            const p = Math.min(1, f.knockdownTimer / 1.25)
             applyTechnicalStandUpPose(f.rig, p)
             enforceFloorContact(f.rig, FLOOR_SURFACE_Y, true)
             if (p >= 1) {
               f.knockdownState = 'none'
-              f.stamina = Math.min(f.maxStamina, f.stamina + 35)
+              f.stamina = Math.min(f.maxStamina, f.stamina + 30)
               f.pin.hasLockedFoot = false
-              setFighterAction(f, 'idle_guard', 0.35)
+              setFighterAction(f, 'idle_guard', 0.3)
             }
           }
           return
         }
 
         if (!STRIKE_SPECS[f.mode]) {
-          f.stamina = Math.min(f.maxStamina, f.stamina + 18 * simDt)
+          f.stamina = Math.min(f.maxStamina, f.stamina + 20 * simDt)
         }
-        f.staggerProgress = Math.max(0, f.staggerProgress - 1.35 * simDt)
+        f.staggerProgress = Math.max(0, f.staggerProgress - 1.4 * simDt)
 
         f.actionTime += simDt
-        if (boutEndTimer <= 0 && opp.knockdownState === 'none') {
+        if (boutEndTimer <= 0) {
           if (f.actionTime >= f.actionDuration) {
             decideNextAction(f, opp, dist)
           }
@@ -739,36 +790,36 @@ export default function AutonomousArenaPage() {
           setFighterAction(f, 'idle_guard', 1.0)
         }
 
-        if (f.mode === 'walk_natural' && dist > 0.94) {
+        if (f.mode === 'walk_natural' && dist > 0.88) {
           const nx = (opp.pin.worldPos.x - f.pin.worldPos.x) / (dist || 1)
           const nz = (opp.pin.worldPos.z - f.pin.worldPos.z) / (dist || 1)
-          f.pin.worldPos.x += nx * 1.9 * simDt
-          f.pin.worldPos.z += nz * 1.9 * simDt
+          f.pin.worldPos.x += nx * 2.15 * simDt
+          f.pin.worldPos.z += nz * 2.15 * simDt
           f.pin.hasLockedFoot = false
         }
 
         const spec = STRIKE_SPECS[f.mode]
         let strikeTarget: THREE.Vector3 | undefined
         if (spec) {
-          const tObj = spec.target === 'head' ? opp.rig.chinTarget : opp.rig.bodyTarget
+          const tObj = spec.target === 'body' ? opp.rig.bodyTarget : opp.rig.chinTarget
           tObj.getWorldPosition(_targetPos)
           strikeTarget = _targetPos.clone()
         }
 
         const clampedT = spec ? Math.min(f.actionTime, f.actionDuration * 0.995) : f.actionTime
-        const blendRate = 1 - Math.exp(-30 * Math.max(simDt, 0.008))
+        const blendRate = 1 - Math.exp(-32 * Math.max(simDt, 0.008))
         const stanceFoot = applyBoxerPose(f.rig, clampedT, f.mode, blendRate, undefined, strikeTarget, {
           staggerProgress: f.staggerProgress,
           staggerSide: f.staggerSide,
           fatigue: 1 - f.stamina / f.maxStamina,
-          stanceSign: f.stanceSign,
+          stanceSign: 1,
           animDuration: f.actionDuration,
-          followThrough: 0.02,
+          followThrough: 0.04,
         })
         preventArmOverlap(f.rig)
 
         // Damped-spring additive recoil
-        const stiffness = 140
+        const stiffness = 145
         const damping = 14
         f.recoilPitchVel += (-stiffness * f.recoilPitch - damping * f.recoilPitchVel) * simDt
         f.recoilYawVel += (-stiffness * f.recoilYaw - damping * f.recoilYawVel) * simDt
@@ -784,7 +835,7 @@ export default function AutonomousArenaPage() {
           opp.pin.worldPos.x - f.pin.worldPos.x,
           opp.pin.worldPos.z - f.pin.worldPos.z
         )
-        pinStanceFootAndGround(f.rig, stanceFoot, f.pin, FLOOR_SURFACE_Y, RING_WALK_LIMIT, desiredYaw, 0.16)
+        pinStanceFootAndGround(f.rig, stanceFoot, f.pin, FLOOR_SURFACE_Y, RING_WALK_LIMIT, desiredYaw, 0.18)
       }
 
       if (simDt > 0) {
@@ -792,28 +843,25 @@ export default function AutonomousArenaPage() {
         updateFighter(rival, hero)
         resolveBodySeparation(hero, rival)
 
-        // Geometric surface-clamping colliders (fists vs fists, fists vs head/chest)
-        if (hero.knockdownState === 'none' && rival.knockdownState === 'none') {
-          const heroSpec = STRIKE_SPECS[hero.mode]
-          const rivalSpec = STRIKE_SPECS[rival.mode]
-          const hits = resolveCombatCollisions(
-            {
-              id: 'hero',
-              rig: hero.rig,
-              mass: hero.mass,
-              isStrikingLeft: Boolean(heroSpec && heroSpec.hand !== 'right'),
-              isStrikingRight: Boolean(heroSpec && heroSpec.hand !== 'left'),
-            },
-            {
-              id: 'rival',
-              rig: rival.rig,
-              mass: rival.mass,
-              isStrikingLeft: Boolean(rivalSpec && rivalSpec.hand !== 'right'),
-              isStrikingRight: Boolean(rivalSpec && rivalSpec.hand !== 'left'),
-            }
-          )
-          for (const hit of hits) handleColliderHit(hit)
-        }
+        // Velocity-gated multi-limb collision pass (fists + feet, even during ground-and-pound!)
+        const heroSpec = STRIKE_SPECS[hero.mode]
+        const rivalSpec = STRIKE_SPECS[rival.mode]
+        const hits = resolveCombatCollisions(
+          {
+            id: 'hero',
+            rig: hero.rig,
+            mass: hero.dna.mass,
+            activeWeapons: hero.knockdownState === 'none' && heroSpec ? heroSpec.weapons : [],
+          },
+          {
+            id: 'rival',
+            rig: rival.rig,
+            mass: rival.dna.mass,
+            activeWeapons: rival.knockdownState === 'none' && rivalSpec ? rivalSpec.weapons : [],
+          },
+          simDt
+        )
+        for (const hit of hits) handleColliderHit(hit)
       }
 
       const isAnyDown = hero.knockdownState !== 'none' || rival.knockdownState !== 'none'
@@ -843,22 +891,23 @@ export default function AutonomousArenaPage() {
         lastHudSync = now
         setHud({
           boutNumber,
+          rosterRemaining: Math.max(0, BOT_ROSTER.length - nextChallengerIdx),
           roundTime,
           statusText,
           hero: {
-            name: hero.rig.archetype.name,
+            name: hero.dna.name,
             hp: hero.hp,
             maxHp: hero.maxHp,
             stamina: hero.stamina,
-            wins: hero.wins,
+            streak: hero.streak,
             mode: hero.mode,
           },
           rival: {
-            name: rival.rig.archetype.name,
+            name: rival.dna.name,
             hp: rival.hp,
             maxHp: rival.maxHp,
             stamina: rival.stamina,
-            wins: rival.wins,
+            streak: rival.streak,
             mode: rival.mode,
           },
         })
@@ -916,8 +965,8 @@ export default function AutonomousArenaPage() {
             {/* Hero Bar */}
             <div className="w-2/5 max-w-md bg-black/65 backdrop-blur-md border border-sky-400/30 rounded-lg p-3">
               <div className="flex justify-between text-xs uppercase tracking-wider mb-1.5">
-                <span className="font-bold text-sky-300">{hud.hero.name}</span>
-                <span className="text-slate-300">WINS: {hud.hero.wins}</span>
+                <span className="font-bold text-sky-300 truncate">{hud.hero.name}</span>
+                <span className="text-slate-300 shrink-0 ml-2">STREAK: {hud.hero.streak}</span>
               </div>
               <div className="w-full h-3.5 bg-slate-800 rounded overflow-hidden">
                 <div
@@ -932,17 +981,17 @@ export default function AutonomousArenaPage() {
                 />
               </div>
               <div className="mt-1 text-[10px] uppercase tracking-widest text-slate-400">
-                AI: {hud.hero.mode.replace(/_/g, ' ')}
+                MOVE: {hud.hero.mode.replace(/_/g, ' ')}
               </div>
             </div>
 
-            {/* Center Clock */}
+            {/* Center Gauntlet Clock */}
             <div className="flex flex-col items-center bg-black/70 backdrop-blur-md border border-white/15 rounded-lg px-5 py-2">
               <span className="text-[10px] uppercase tracking-widest text-slate-400">
-                BOUT #{hud.boutNumber}
+                BOUT #{hud.boutNumber} · {hud.rosterRemaining} LEFT
               </span>
               <span className="text-2xl font-mono font-bold">{formatClock(hud.roundTime)}</span>
-              <span className="text-[11px] font-semibold text-amber-300 tracking-wide">
+              <span className="text-[11px] font-semibold text-amber-300 tracking-wide text-center">
                 {hud.statusText}
               </span>
             </div>
@@ -950,8 +999,8 @@ export default function AutonomousArenaPage() {
             {/* Rival Bar */}
             <div className="w-2/5 max-w-md bg-black/65 backdrop-blur-md border border-orange-500/30 rounded-lg p-3">
               <div className="flex justify-between text-xs uppercase tracking-wider mb-1.5">
-                <span className="text-slate-300">WINS: {hud.rival.wins}</span>
-                <span className="font-bold text-orange-400">{hud.rival.name}</span>
+                <span className="text-slate-300 shrink-0 mr-2">STREAK: {hud.rival.streak}</span>
+                <span className="font-bold text-orange-400 truncate">{hud.rival.name}</span>
               </div>
               <div className="w-full h-3.5 bg-slate-800 rounded overflow-hidden">
                 <div
@@ -966,7 +1015,7 @@ export default function AutonomousArenaPage() {
                 />
               </div>
               <div className="mt-1 text-right text-[10px] uppercase tracking-widest text-slate-400">
-                AI: {hud.rival.mode.replace(/_/g, ' ')}
+                MOVE: {hud.rival.mode.replace(/_/g, ' ')}
               </div>
             </div>
           </div>
@@ -990,9 +1039,7 @@ export default function AutonomousArenaPage() {
             <button
               onClick={toggleRecording}
               className={`px-2.5 py-1 rounded-md text-xs font-bold border ${
-                isRecording
-                  ? 'bg-red-600 border-red-300'
-                  : 'bg-slate-900 border-red-500/60'
+                isRecording ? 'bg-red-600 border-red-300' : 'bg-slate-900 border-red-500/60'
               }`}
             >
               {isRecording ? `Stop (${formatClock(recSeconds)})` : 'Rec 1080p (R)'}
@@ -1010,10 +1057,10 @@ export default function AutonomousArenaPage() {
               {audioEnabled ? (audioUnlocked ? 'SFX On' : 'Click SFX') : 'SFX Off'}
             </button>
             <button
-              onClick={() => (resetBoutRef.current = true)}
-              className="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-slate-200"
+              onClick={() => (nextMatchRef.current = true)}
+              className="px-2.5 py-1 rounded-md text-xs font-bold bg-amber-500 text-black"
             >
-              Reset
+              Next 2 Bots
             </button>
             <div className="w-px h-4 bg-white/20 mx-1" />
             {CAMERA_OPTIONS.map((cam) => (

@@ -2,42 +2,79 @@ import * as THREE from 'three'
 import { BoxerRig } from './types'
 import { solveArmPoleIK } from './ik'
 
+export type WeaponLimb = 'leftFist' | 'rightFist' | 'leftFoot' | 'rightFoot'
+
 export interface ColliderHit {
   attackerId: string
   defenderId: string
-  part: 'head' | 'chest' | 'clash'
+  weapon: WeaponLimb
+  part: 'head' | 'chest' | 'legs' | 'clash'
   point: THREE.Vector3
   normal: THREE.Vector3
-  /** How hard the fist tried to penetrate (meters) — great for scaling damage & sparks */
-  penetration: number
+  speed: number // Real m/s impact speed
 }
 
 export interface CollidableFighter {
   id: string
   rig: BoxerRig
-  /** Higher mass wins fist-vs-fist deflections (e.g., 1.0 for Cobalt, 1.35 for Crimson) */
   mass: number
-  isStrikingLeft: boolean
-  isStrikingRight: boolean
+  /** Only limbs listed here can deal damage this frame */
+  activeWeapons: WeaponLimb[]
 }
 
 const FIST_RADIUS = 0.08
+const FOOT_RADIUS = 0.095
 const HEAD_RADIUS = 0.135
 const CHEST_RADIUS = 0.21
+const LEG_RADIUS = 0.16
+
+/** Minimum limb speed (m/s) required to trigger a real hit sound & damage */
+const MIN_HIT_SPEED = 2.6
+const MIN_CLASH_SPEED = 2.0
 
 const _posA = new THREE.Vector3()
 const _posB = new THREE.Vector3()
 const _poleA = new THREE.Vector3()
 const _poleB = new THREE.Vector3()
 const _normal = new THREE.Vector3()
-const _clampedTarget = new THREE.Vector3()
+const _clamped = new THREE.Vector3()
 const _headCenter = new THREE.Vector3()
 const _chestCenter = new THREE.Vector3()
+const _legCenter = new THREE.Vector3()
 
-/**
- * Pulls a penetrating fist back onto the collider surface via 2-bone IK.
- * Uses the elbow's current world position as the pole vector so there is zero elbow flip or wobble.
- */
+// Persistent velocity tracker per fighter+limb
+const prevLimbPos = new Map<string, THREE.Vector3>()
+const limbSpeeds = new Map<string, number>()
+
+function getLimbObject(rig: BoxerRig, limb: WeaponLimb): THREE.Object3D {
+  if (limb === 'leftFist') return rig.leftFist
+  if (limb === 'rightFist') return rig.rightFist
+  if (limb === 'leftFoot') return rig.leftBall
+  return rig.rightBall
+}
+
+function updateLimbVelocities(f: CollidableFighter, dt: number) {
+  const safeDt = Math.max(dt, 0.004)
+  const limbs: WeaponLimb[] = ['leftFist', 'rightFist', 'leftFoot', 'rightFoot']
+  for (const limb of limbs) {
+    const key = `${f.id}_${limb}`
+    getLimbObject(f.rig, limb).getWorldPosition(_posA)
+    const prev = prevLimbPos.get(key)
+    if (prev) {
+      limbSpeeds.set(key, _posA.distanceTo(prev) / safeDt)
+      prev.copy(_posA)
+    } else {
+      prevLimbPos.set(key, _posA.clone())
+      limbSpeeds.set(key, 0)
+    }
+  }
+}
+
+export function resetCollisionVelocities() {
+  prevLimbPos.clear()
+  limbSpeeds.clear()
+}
+
 function snapFistToTarget(rig: BoxerRig, side: 'left' | 'right', worldTarget: THREE.Vector3) {
   const shoulder = side === 'left' ? rig.leftShoulder : rig.rightShoulder
   const elbow = side === 'left' ? rig.leftElbow : rig.rightElbow
@@ -57,31 +94,40 @@ function snapFistToTarget(rig: BoxerRig, side: 'left' | 'right', worldTarget: TH
 }
 
 /**
- * Pure geometric post-pose collision solver.
- * Guarantees fists and bodies never clip into each other with zero ragdoll wobble.
+ * Velocity-Gated Geometric Collision Solver (Fists + Feet).
+ * - Always prevents clipping silently.
+ * - ONLY emits a ColliderHit if the limb is an active weapon moving faster than MIN_HIT_SPEED.
  */
 export function resolveCombatCollisions(
   a: CollidableFighter,
-  b: CollidableFighter
+  b: CollidableFighter,
+  dt: number
 ): ColliderHit[] {
   const hits: ColliderHit[] = []
 
   a.rig.root.updateMatrixWorld(true)
   b.rig.root.updateMatrixWorld(true)
 
+  updateLimbVelocities(a, dt)
+  updateLimbVelocities(b, dt)
+
   // =========================================================================
-  // PASS 1: FIST-VS-FIST DEFLECTION (Weighted by mass + strike momentum)
+  // PASS 1: FIST-VS-FIST DEFLECTION (Silent unless fast clash)
   // =========================================================================
   const sides: ('left' | 'right')[] = ['left', 'right']
   const minFistDist = FIST_RADIUS * 2
 
   for (const sideA of sides) {
-    const fistA = sideA === 'left' ? a.rig.leftFist : a.rig.rightFist
-    const powerA = a.mass * (sideA === 'left' ? (a.isStrikingLeft ? 1.8 : 1.0) : a.isStrikingRight ? 1.8 : 1.0)
+    const limbA: WeaponLimb = sideA === 'left' ? 'leftFist' : 'rightFist'
+    const fistA = getLimbObject(a.rig, limbA)
+    const speedA = limbSpeeds.get(`${a.id}_${limbA}`) ?? 0
+    const powerA = a.mass * (a.activeWeapons.includes(limbA) ? 1.8 : 1.0)
 
     for (const sideB of sides) {
-      const fistB = sideB === 'left' ? b.rig.leftFist : b.rig.rightFist
-      const powerB = b.mass * (sideB === 'left' ? (b.isStrikingLeft ? 1.8 : 1.0) : b.isStrikingRight ? 1.8 : 1.0)
+      const limbB: WeaponLimb = sideB === 'left' ? 'leftFist' : 'rightFist'
+      const fistB = getLimbObject(b.rig, limbB)
+      const speedB = limbSpeeds.get(`${b.id}_${limbB}`) ?? 0
+      const powerB = b.mass * (b.activeWeapons.includes(limbB) ? 1.8 : 1.0)
 
       fistA.getWorldPosition(_posA)
       fistB.getWorldPosition(_posB)
@@ -91,88 +137,118 @@ export function resolveCombatCollisions(
         const overlap = minFistDist - dist
         _normal.subVectors(_posB, _posA).divideScalar(dist)
 
-        // Weaker fist gets pushed further out of the way
         const totalPower = powerA + powerB
-        const pushA = overlap * (powerB / totalPower)
-        const pushB = overlap * (powerA / totalPower)
+        _clamped.copy(_posA).addScaledVector(_normal, -overlap * (powerB / totalPower))
+        snapFistToTarget(a.rig, sideA, _clamped)
 
-        _clampedTarget.copy(_posA).addScaledVector(_normal, -pushA)
-        snapFistToTarget(a.rig, sideA, _clampedTarget)
-
-        _poleB.copy(_posB).addScaledVector(_normal, pushB)
+        _poleB.copy(_posB).addScaledVector(_normal, overlap * (powerA / totalPower))
         snapFistToTarget(b.rig, sideB, _poleB)
 
-        hits.push({
-          attackerId: powerA >= powerB ? a.id : b.id,
-          defenderId: powerA >= powerB ? b.id : a.id,
-          part: 'clash',
-          point: _posA.clone().lerp(_posB, 0.5),
-          normal: _normal.clone(),
-          penetration: overlap,
-        })
+        // Only emit clash sound/sparks if at least one fist was actually swinging fast
+        const maxSpeed = Math.max(speedA, speedB)
+        if (maxSpeed >= MIN_CLASH_SPEED && (a.activeWeapons.includes(limbA) || b.activeWeapons.includes(limbB))) {
+          hits.push({
+            attackerId: powerA >= powerB ? a.id : b.id,
+            defenderId: powerA >= powerB ? b.id : a.id,
+            weapon: powerA >= powerB ? limbA : limbB,
+            part: 'clash',
+            point: _posA.clone().lerp(_posB, 0.5),
+            normal: _normal.clone(),
+            speed: maxSpeed,
+          })
+        }
       }
     }
   }
 
   // =========================================================================
-  // PASS 2: FIST-VS-HEAD & FIST-VS-CHEST SURFACE CLAMPING
+  // PASS 2: WEAPONS (FISTS & FEET) VS HEAD / CHEST / LEGS
   // =========================================================================
-  const checkFistsAgainstBody = (atk: CollidableFighter, def: CollidableFighter) => {
-    // Head center sits slightly behind chinTarget (center of cranium)
+  const checkWeaponsAgainstBody = (atk: CollidableFighter, def: CollidableFighter) => {
     def.rig.chinTarget.getWorldPosition(_headCenter)
     def.rig.chest.getWorldPosition(_chestCenter)
     _chestCenter.y += 0.14
+    def.rig.leftKnee.getWorldPosition(_legCenter)
+    def.rig.rightKnee.getWorldPosition(_posB)
+    _legCenter.lerp(_posB, 0.5)
 
-    const headMinDist = FIST_RADIUS + HEAD_RADIUS * def.rig.archetype.torsoScale
-    const chestMinDist = FIST_RADIUS + CHEST_RADIUS * def.rig.archetype.torsoScale
+    const ts = def.rig.archetype.torsoScale
+    const allLimbs: WeaponLimb[] = ['leftFist', 'rightFist', 'leftFoot', 'rightFoot']
 
-    for (const side of sides) {
-      const fist = side === 'left' ? atk.rig.leftFist : atk.rig.rightFist
-      fist.getWorldPosition(_posA)
+    for (const weapon of allLimbs) {
+      const isFist = weapon === 'leftFist' || weapon === 'rightFist'
+      const isActive = atk.activeWeapons.includes(weapon)
+      const speed = limbSpeeds.get(`${atk.id}_${weapon}`) ?? 0
+      const wRadius = isFist ? FIST_RADIUS : FOOT_RADIUS
 
-      // Check Head Sphere
+      getLimbObject(atk.rig, weapon).getWorldPosition(_posA)
+
+      // 1. Head check
+      const headMin = wRadius + HEAD_RADIUS * ts
       const distHead = _posA.distanceTo(_headCenter)
-      if (distHead < headMinDist && distHead > 0.0001) {
-        const overlap = headMinDist - distHead
+      if (distHead < headMin && distHead > 0.0001) {
         _normal.subVectors(_posA, _headCenter).divideScalar(distHead)
-        _clampedTarget.copy(_headCenter).addScaledVector(_normal, headMinDist)
+        _clamped.copy(_headCenter).addScaledVector(_normal, headMin)
+        if (isFist) snapFistToTarget(atk.rig, weapon === 'leftFist' ? 'left' : 'right', _clamped)
 
-        snapFistToTarget(atk.rig, side, _clampedTarget)
-
-        hits.push({
-          attackerId: atk.id,
-          defenderId: def.id,
-          part: 'head',
-          point: _clampedTarget.clone(),
-          normal: _normal.clone().negate(), // Points into defender
-          penetration: overlap,
-        })
+        if (isActive && speed >= MIN_HIT_SPEED) {
+          hits.push({
+            attackerId: atk.id,
+            defenderId: def.id,
+            weapon,
+            part: 'head',
+            point: _clamped.clone(),
+            normal: _normal.clone().negate(),
+            speed,
+          })
+        }
         continue
       }
 
-      // Check Chest Sphere
+      // 2. Chest / Gut check
+      const chestMin = wRadius + CHEST_RADIUS * ts
       const distChest = _posA.distanceTo(_chestCenter)
-      if (distChest < chestMinDist && distChest > 0.0001) {
-        const overlap = chestMinDist - distChest
+      if (distChest < chestMin && distChest > 0.0001) {
         _normal.subVectors(_posA, _chestCenter).divideScalar(distChest)
-        _clampedTarget.copy(_chestCenter).addScaledVector(_normal, chestMinDist)
+        _clamped.copy(_chestCenter).addScaledVector(_normal, chestMin)
+        if (isFist) snapFistToTarget(atk.rig, weapon === 'leftFist' ? 'left' : 'right', _clamped)
 
-        snapFistToTarget(atk.rig, side, _clampedTarget)
+        if (isActive && speed >= MIN_HIT_SPEED) {
+          hits.push({
+            attackerId: atk.id,
+            defenderId: def.id,
+            weapon,
+            part: 'chest',
+            point: _clamped.clone(),
+            normal: _normal.clone().negate(),
+            speed,
+          })
+        }
+        continue
+      }
 
-        hits.push({
-          attackerId: atk.id,
-          defenderId: def.id,
-          part: 'chest',
-          point: _clampedTarget.clone(),
-          normal: _normal.clone().negate(),
-          penetration: overlap,
-        })
+      // 3. Legs check (for sweeps & low kicks)
+      if (!isFist && isActive && speed >= MIN_HIT_SPEED * 0.85) {
+        const legMin = wRadius + LEG_RADIUS * ts
+        const distLeg = _posA.distanceTo(_legCenter)
+        if (distLeg < legMin && distLeg > 0.0001) {
+          _normal.subVectors(_posA, _legCenter).divideScalar(distLeg)
+          hits.push({
+            attackerId: atk.id,
+            defenderId: def.id,
+            weapon,
+            part: 'legs',
+            point: _posA.clone(),
+            normal: _normal.clone().negate(),
+            speed,
+          })
+        }
       }
     }
   }
 
-  checkFistsAgainstBody(a, b)
-  checkFistsAgainstBody(b, a)
+  checkWeaponsAgainstBody(a, b)
+  checkWeaponsAgainstBody(b, a)
 
   return hits
 }

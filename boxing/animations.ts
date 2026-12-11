@@ -749,7 +749,137 @@ export function applyBoxerPose(
     lShZ = 0.14 + parry * 0.16
     lElbX = -1.46 + parry * 0.36
     lWriZ = parry * 0.32
+
+    } else if (mode === 'roundhouse_kick') {
+    activeStanceFoot = 'left'
+    const u = normU(0.46)
+    const chamber = coilCurve(u, 0.0, 0.24)
+    const whip = kineticPhase(u, 0.16, 1.38)
+
+    hipY = standHipY - 0.03 + whip * 0.04
+    hipRotY = -0.36 * s + chamber * 0.4 + whip * 1.45
+    hipRotZ = -whip * 0.52 // Lean away to counterbalance high kick
+    chestRotZ = -whip * 0.28
+    chestRotY = 0.09 * s - whip * 0.35
+    neckRotY = -(hipRotY + chestRotY) * 0.65
+
+    // Planted pivot leg
+    lHipX = -0.18
+    lHipY = -0.35 * whip
+    lKneeX = 0.22 + chamber * 0.14
+    lHeelLift = whip * 0.12
+
+    // Whipping right leg: chamber knee high -> snap shin across head/ribs
+    rHipX = -0.95 * chamber - 1.48 * whip
+    rHipZ = 0.35 * chamber + 0.95 * whip
+    rHipY = -0.45 * whip
+    rKneeX = 1.65 * chamber + 0.08 * whip // Snaps straight at apex
+    rHeelLift = 0.35 * whip
+
+    // Tight guard while kicking
+    lShX = -1.05
+    lElbX = -1.95
+    rShX = -0.65 + whip * 0.45 // Counter-swing right arm
+    rElbX = -1.65
+  } else if (mode === 'low_sweep') {
+    activeStanceFoot = 'left'
+    const u = normU(0.48)
+    const drop = coilCurve(u, 0.0, 0.22)
+    const sweep = kineticPhase(u, 0.14, 1.35)
+
+    // Drop center of gravity low to the canvas
+    hipY = standHipY - 0.26 * Math.max(drop, sweep)
+    hipRotX = 0.12 + sweep * 0.24
+    hipRotY = -0.36 * s - drop * 0.35 + sweep * 1.65
+    hipRotZ = -sweep * 0.26
+    chestRotX = 0.18 + sweep * 0.22
+    neckRotY = -(hipRotY + chestRotY) * 0.55
+
+    // Deeply bent support leg
+    lHipX = -0.75 * Math.max(drop, sweep)
+    lKneeX = 1.35 * Math.max(drop, sweep)
+    lHeelLift = 0.0
+
+    // Low sweeping right leg cutting across opponent's ankles/knees
+    rHipX = -0.58 * sweep
+    rHipZ = 0.42 * sweep
+    rHipY = -0.65 * sweep
+    rKneeX = 0.14
+    rHeelLift = 0.25 * sweep
+
+    lShX = -0.95
+    lElbX = -1.85
+    rShX = -0.85
+    rElbX = -1.95
+  } else if (mode === 'gut_punch') {
+    activeStanceFoot = 'left'
+    const u = normU(0.38)
+    const coil = coilCurve(u, 0.0, 0.18)
+    const drive = kineticPhase(u, 0.12, 1.35)
+
+    hipZ = -coil * 0.03 + drive * 0.28
+    hipY = standHipY - 0.18 * Math.max(coil, drive)
+    hipRotX = 0.1 + drive * 0.16
+    hipRotY = -0.36 * s - coil * 0.18 + drive * 0.82
+    chestRotX = 0.14 + drive * 0.2
+    chestRotY = 0.09 * s + drive * 0.36
+    neckRotX = -0.18 - drive * 0.12
+    neckRotY = -(hipRotY + chestRotY) * 0.8
+
+    lHipX = -0.45 - drive * 0.22
+    lKneeX = 0.65 + drive * 0.35
+    rHipX = 0.35 + drive * 0.2
+    rKneeX = 0.55
+    rHeelLift = 0.15 + drive * 0.45
+
+    lShX = -0.98
+    lElbX = -2.1
+
+    rightIkBlend = drive
+    hasRightIk = true
+    rightIkUseWorldTarget = true
+    rightIkForearmExtra = 0.08
+    _rightTargetLocal.set(0.04, standHipY + 0.18, 0.86 * reachScale + drive * 0.18)
+    _rightPoleLocal.set(0.28 * reachScale, standHipY - 0.12, 0.2)
+  } else if (mode === 'ground_pound') {
+    // No-mercy diving hammerfists on a downed opponent
+    activeStanceFoot = 'left'
+    const u = normU(0.56)
+    const slam1 = kineticPhase(u, 0.04, 2.1)
+    const slam2 = kineticPhase(u, 0.48, 2.1)
+    const crouch = Math.sin(Math.min(1, u * 1.15) * Math.PI * 0.85)
+
+    hipZ = crouch * 0.24
+    hipY = standHipY - 0.36 * crouch
+    hipRotX = 0.16 + crouch * 0.45
+    hipRotY = -0.2 * s + slam1 * 0.45 - slam2 * 0.45
+    chestRotX = 0.24 + crouch * 0.42
+    chestRotY = slam1 * 0.28 - slam2 * 0.28
+    neckRotX = -0.25
+
+    lHipX = -0.88 * crouch
+    lKneeX = 1.42 * crouch
+    rHipX = 0.22 * crouch
+    rKneeX = 1.18 * crouch
+    rHeelLift = 0.35 * crouch
+
+    rightIkBlend = slam1
+    hasRightIk = true
+    rightIkUseWorldTarget = true
+    rightIkForearmExtra = 0.08
+    _rightTargetLocal.set(0.08, THREE.MathUtils.lerp(standHipY + 0.45, 0.18, slam1), 0.65)
+    _rightPoleLocal.set(0.42, standHipY + 0.25, 0.22)
+
+    leftIkBlend = slam2
+    hasLeftIk = true
+    leftIkUseWorldTarget = true
+    leftIkForearmExtra = 0.08
+    _leftTargetLocal.set(-0.08, THREE.MathUtils.lerp(standHipY + 0.45, 0.18, slam2), 0.65)
+    _leftPoleLocal.set(-0.42, standHipY + 0.25, 0.22)
   }
+
+
+  
 
   // 3. APPLY ROCKED STAGGER DYNAMICS
   if (staggerP > 0.001) {
