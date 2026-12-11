@@ -753,59 +753,57 @@ export function applyBoxerPose(
     } else if (mode === 'roundhouse_kick') {
     activeStanceFoot = 'left'
     const u = normU(0.46)
-    const chamber = coilCurve(u, 0.0, 0.24)
-    const whip = kineticPhase(u, 0.16, 1.38)
+    const chamber = coilCurve(u, 0.0, 0.22)
+    const whip = kineticPhase(u, 0.14, 1.35)
 
-    hipY = standHipY - 0.03 + whip * 0.04
-    hipRotY = -0.36 * s + chamber * 0.4 + whip * 1.45
-    hipRotZ = -whip * 0.52 // Lean away to counterbalance high kick
-    chestRotZ = -whip * 0.28
-    chestRotY = 0.09 * s - whip * 0.35
+    // Pivot support foot & lean torso/hips away so the kicking leg reaches head/chest height
+    hipY = standHipY - 0.04 + whip * 0.05
+    hipRotY = -0.36 * s + chamber * 0.35 + whip * 1.55
+    hipRotZ = -whip * 0.68
+    chestRotZ = -whip * 0.36
+    chestRotY = 0.09 * s - whip * 0.32
     neckRotY = -(hipRotY + chestRotY) * 0.65
 
-    // Planted pivot leg
-    lHipX = -0.18
-    lHipY = -0.35 * whip
-    lKneeX = 0.22 + chamber * 0.14
-    lHeelLift = whip * 0.12
+    lHipX = -0.16
+    lHipY = -0.45 * whip
+    lKneeX = 0.2 + chamber * 0.15
+    lHeelLift = whip * 0.14
 
-    // Whipping right leg: chamber knee high -> snap shin across head/ribs
-    rHipX = -0.95 * chamber - 1.48 * whip
-    rHipZ = 0.35 * chamber + 0.95 * whip
-    rHipY = -0.45 * whip
-    rKneeX = 1.65 * chamber + 0.08 * whip // Snaps straight at apex
-    rHeelLift = 0.35 * whip
+    // Chamber knee high, then whip right leg across at strike height
+    rHipX = -1.15 * chamber - 1.65 * whip
+    rHipZ = 0.45 * chamber + 1.15 * whip
+    rHipY = -0.35 * whip
+    rKneeX = 1.55 * chamber + 0.05 * whip
+    rHeelLift = 0.4 * whip
 
-    // Tight guard while kicking
-    lShX = -1.05
-    lElbX = -1.95
-    rShX = -0.65 + whip * 0.45 // Counter-swing right arm
-    rElbX = -1.65
+    lShX = -1.08
+    lElbX = -2.0
+    rShX = -0.6 + whip * 0.55
+    rElbX = -1.6
   } else if (mode === 'low_sweep') {
     activeStanceFoot = 'left'
     const u = normU(0.48)
-    const drop = coilCurve(u, 0.0, 0.22)
-    const sweep = kineticPhase(u, 0.14, 1.35)
+    const drop = coilCurve(u, 0.0, 0.2)
+    const sweep = kineticPhase(u, 0.14, 1.32)
 
-    // Drop center of gravity low to the canvas
-    hipY = standHipY - 0.26 * Math.max(drop, sweep)
-    hipRotX = 0.12 + sweep * 0.24
-    hipRotY = -0.36 * s - drop * 0.35 + sweep * 1.65
-    hipRotZ = -sweep * 0.26
-    chestRotX = 0.18 + sweep * 0.22
+    // Sink hips low while sweeping the right leg horizontally across the ankle/shin line
+    hipY = standHipY - 0.34 * Math.max(drop, sweep)
+    hipRotX = 0.14 + sweep * 0.22
+    hipRotY = -0.36 * s - drop * 0.25 + sweep * 1.55
+    hipRotZ = -sweep * 0.22
+    chestRotX = 0.2 + sweep * 0.22
     neckRotY = -(hipRotY + chestRotY) * 0.55
 
-    // Deeply bent support leg
-    lHipX = -0.75 * Math.max(drop, sweep)
-    lKneeX = 1.35 * Math.max(drop, sweep)
+    lHipX = -0.82 * Math.max(drop, sweep)
+    lKneeX = 1.48 * Math.max(drop, sweep)
     lHeelLift = 0.0
 
-    // Low sweeping right leg cutting across opponent's ankles/knees
-    rHipX = -0.58 * sweep
-    rHipZ = 0.42 * sweep
-    rHipY = -0.65 * sweep
-    rKneeX = 0.14
-    rHeelLift = 0.25 * sweep
+    // Lift slightly above mat & sweep across opponent's lower legs
+    rHipX = -0.32 * sweep
+    rHipZ = 0.55 * sweep
+    rHipY = -0.75 * sweep
+    rKneeX = 0.28 + 0.12 * sweep
+    rHeelLift = 0.28 * sweep
 
     lShX = -0.95
     lElbX = -1.85
@@ -842,40 +840,40 @@ export function applyBoxerPose(
     _rightTargetLocal.set(0.04, standHipY + 0.18, 0.86 * reachScale + drive * 0.18)
     _rightPoleLocal.set(0.28 * reachScale, standHipY - 0.12, 0.2)
   } else if (mode === 'ground_pound') {
-    // No-mercy diving hammerfists on a downed opponent
+    // Drop low over the downed opponent and drive fists down to mat level
     activeStanceFoot = 'left'
     const u = normU(0.56)
-    const slam1 = kineticPhase(u, 0.04, 2.1)
-    const slam2 = kineticPhase(u, 0.48, 2.1)
-    const crouch = Math.sin(Math.min(1, u * 1.15) * Math.PI * 0.85)
+    const slam1 = kineticPhase(u, 0.04, 2.0)
+    const slam2 = kineticPhase(u, 0.48, 2.0)
+    const crouch = Math.sin(Math.min(1, u * 1.12) * Math.PI * 0.88)
 
-    hipZ = crouch * 0.24
-    hipY = standHipY - 0.36 * crouch
-    hipRotX = 0.16 + crouch * 0.45
+    hipZ = crouch * 0.32
+    hipY = Math.max(0.32, standHipY - 0.52 * crouch)
+    hipRotX = 0.22 + crouch * 0.58
     hipRotY = -0.2 * s + slam1 * 0.45 - slam2 * 0.45
-    chestRotX = 0.24 + crouch * 0.42
+    chestRotX = 0.28 + crouch * 0.52
     chestRotY = slam1 * 0.28 - slam2 * 0.28
-    neckRotX = -0.25
+    neckRotX = -0.32
 
-    lHipX = -0.88 * crouch
-    lKneeX = 1.42 * crouch
-    rHipX = 0.22 * crouch
-    rKneeX = 1.18 * crouch
-    rHeelLift = 0.35 * crouch
+    lHipX = -0.95 * crouch
+    lKneeX = 1.55 * crouch
+    rHipX = 0.28 * crouch
+    rKneeX = 1.35 * crouch
+    rHeelLift = 0.32 * crouch
 
     rightIkBlend = slam1
     hasRightIk = true
     rightIkUseWorldTarget = true
-    rightIkForearmExtra = 0.08
-    _rightTargetLocal.set(0.08, THREE.MathUtils.lerp(standHipY + 0.45, 0.18, slam1), 0.65)
-    _rightPoleLocal.set(0.42, standHipY + 0.25, 0.22)
+    rightIkForearmExtra = 0.1
+    _rightTargetLocal.set(0.06, THREE.MathUtils.lerp(standHipY * 0.65, 0.08, slam1), 0.72)
+    _rightPoleLocal.set(0.38, standHipY * 0.5, 0.24)
 
     leftIkBlend = slam2
     hasLeftIk = true
     leftIkUseWorldTarget = true
-    leftIkForearmExtra = 0.08
-    _leftTargetLocal.set(-0.08, THREE.MathUtils.lerp(standHipY + 0.45, 0.18, slam2), 0.65)
-    _leftPoleLocal.set(-0.42, standHipY + 0.25, 0.22)
+    leftIkForearmExtra = 0.1
+    _leftTargetLocal.set(-0.06, THREE.MathUtils.lerp(standHipY * 0.65, 0.08, slam2), 0.72)
+    _leftPoleLocal.set(-0.38, standHipY * 0.5, 0.24)
   }
 
 

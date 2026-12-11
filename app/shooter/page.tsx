@@ -240,6 +240,7 @@ interface FighterAgent {
 }
 
 interface FighterHudCard {
+  id: string
   name: string
   codeName: string
   specialty: string
@@ -275,6 +276,7 @@ interface HudSnapshot {
 
 function buildFighterCard(p: Participant, portraitUrl: string, streak = 0): FighterHudCard {
   return {
+    id: p.id,
     name: p.name,
     codeName: p.archetype.name,
     specialty: p.specialty.replace(/_/g, ' '),
@@ -419,12 +421,42 @@ function resolveBodySeparation(a: FighterAgent, b: FighterAgent) {
   }
 }
 
+function BotAvatar({
+  p,
+  mounted,
+  sizeClass,
+}: {
+  p: Participant
+  mounted: boolean
+  sizeClass: string
+}) {
+  const src = mounted ? getBotPortrait(p) : ''
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt={p.archetype.name}
+        className={`${sizeClass} rounded object-cover shrink-0 border border-white/15`}
+      />
+    )
+  }
+  return (
+    <div
+      className={`${sizeClass} rounded shrink-0 border border-white/15 bg-slate-800 flex items-center justify-center text-[9px] font-black text-amber-400`}
+    >
+      {p.archetype.name.slice(0, 3)}
+    </div>
+  )
+}
+
 function BracketMatchBox({
   slot,
+  mounted,
   highlightHeroId,
   highlightRivalId,
 }: {
   slot: BracketSlot
+  mounted: boolean
   highlightHeroId: string
   highlightRivalId: string
 }) {
@@ -447,11 +479,7 @@ function BracketMatchBox({
         }`}
       >
         <div className="flex items-center gap-1.5 min-w-0">
-          <img
-            src={getBotPortrait(p)}
-            alt={p.archetype.name}
-            className="w-5 h-5 rounded object-cover shrink-0 border border-white/15"
-          />
+          <BotAvatar p={p} mounted={mounted} sizeClass="w-5 h-5" />
           <span className="truncate">{p.archetype.name}</span>
         </div>
         <span className="text-[9px] font-black uppercase shrink-0">
@@ -479,6 +507,7 @@ export default function UrcArenaPage() {
   const mountRef = useRef<HTMLDivElement>(null)
   const impactFlashRef = useRef<HTMLDivElement>(null)
 
+  const [mounted, setMounted] = useState(false)
   const [playing, setPlaying] = useState(true)
   const [hudHidden, setHudHidden] = useState(false)
   const [bracketOpen, setBracketOpen] = useState(true)
@@ -490,6 +519,10 @@ export default function UrcArenaPage() {
   const [formatKey, setFormatKey] = useState<TournamentFormat>('gauntlet_100')
   const [isRecording, setIsRecording] = useState(false)
   const [recSeconds, setRecSeconds] = useState(0)
+
+  useEffect(() => {
+    setMounted(true)
+  }, [])
 
   const tournamentRef = useRef<TournamentEngine | null>(null)
   if (!tournamentRef.current) {
@@ -1146,6 +1179,7 @@ export default function UrcArenaPage() {
           standings: snap.standings,
           history: snap.history,
           hero: {
+            id: hero.profile.id,
             name: hero.profile.name,
             codeName: hero.profile.archetype.name,
             specialty: hero.profile.specialty.replace(/_/g, ' '),
@@ -1157,6 +1191,7 @@ export default function UrcArenaPage() {
             mode: hero.mode,
           },
           rival: {
+            id: rival.profile.id,
             name: rival.profile.name,
             codeName: rival.profile.archetype.name,
             specialty: rival.profile.specialty.replace(/_/g, ' '),
@@ -1224,7 +1259,6 @@ export default function UrcArenaPage() {
       {/* Left-to-Center-to-Right Bracket Tree + Live Standings Overlay */}
       {!hudHidden && bracketOpen && (
         <div className="absolute inset-0 z-30 bg-slate-950/90 backdrop-blur-md p-4 md:p-6 flex flex-col justify-between overflow-y-auto">
-          {/* Header */}
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/15">
             <div>
               <div className="text-[11px] font-black tracking-[0.22em] text-amber-400 uppercase">
@@ -1248,10 +1282,9 @@ export default function UrcArenaPage() {
             </div>
           </div>
 
-          {/* Main Grid: Left Branch -> Center Matchup/Final -> Right Branch + Standings */}
-          <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.15fr_1fr_0.85fr] gap-4 my-4 flex-1 min-h-0">
-            {/* LEFT SIDE MATCHUPS */}
-            <div className="bg-black/40 border border-sky-400/25 rounded-xl p-3 flex flex-col">
+          <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.1fr_1fr_0.85fr] gap-4 my-4 flex-1 min-h-0">
+            {/* LEFT CONFERENCE */}
+            <div className="bg-black/40 border border-sky-400/25 rounded-xl p-3 flex flex-col min-h-0">
               <div className="text-[10px] font-black uppercase tracking-widest text-sky-400 mb-2">
                 LEFT CONFERENCE ({leftSlots.length})
               </div>
@@ -1261,8 +1294,9 @@ export default function UrcArenaPage() {
                     <BracketMatchBox
                       key={slot.id}
                       slot={slot}
-                      highlightHeroId={hud.hero.name}
-                      highlightRivalId={hud.rival.name}
+                      mounted={mounted}
+                      highlightHeroId={hud.hero.id}
+                      highlightRivalId={hud.rival.id}
                     />
                   ))
                 ) : (
@@ -1275,20 +1309,14 @@ export default function UrcArenaPage() {
 
             {/* CENTER ACTIVE / FINAL SHOWCASE */}
             <div className="bg-gradient-to-b from-amber-950/35 via-slate-900/80 to-slate-950/90 border border-amber-400/40 rounded-xl p-4 flex flex-col justify-center items-center text-center">
-              <div className="text-[10px] font-black uppercase tracking-[0.25em] text-amber-400 mb-1">
+              <div className="text-[10px] font-black uppercase tracking-[0.25em] text-amber-400">
                 {finalSlots.length > 0 ? 'URC CHAMPIONSHIP FINALE' : `ACTIVE BOUT #${hud.boutNumber}`}
               </div>
-              <div className="text-xs text-slate-300 mb-4">{hud.roundLabel}</div>
+              <div className="text-xs text-slate-300 mt-0.5 mb-3">{hud.roundLabel}</div>
 
-              <div className="w-full grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+              <div className="w-full grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
                 <div className="flex flex-col items-center bg-sky-950/40 border border-sky-400/35 rounded-xl p-3">
-                  {hud.hero.portraitUrl && (
-                    <img
-                      src={hud.hero.portraitUrl}
-                      alt={hud.hero.name}
-                      className="w-16 h-16 rounded-lg object-cover border border-sky-400/50 mb-2"
-                    />
-                  )}
+                  <BotAvatar p={initialBout.fighterA} mounted={mounted} sizeClass="w-16 h-16 mb-2" />
                   <div className="text-sm font-black text-white truncate max-w-full">
                     {hud.hero.codeName}
                   </div>
@@ -1297,16 +1325,10 @@ export default function UrcArenaPage() {
                   </div>
                 </div>
 
-                <div className="text-2xl font-black italic text-amber-400">VS</div>
+                <div className="text-2xl font-black italic text-amber-400 px-1">VS</div>
 
                 <div className="flex flex-col items-center bg-orange-950/40 border border-orange-500/35 rounded-xl p-3">
-                  {hud.rival.portraitUrl && (
-                    <img
-                      src={hud.rival.portraitUrl}
-                      alt={hud.rival.name}
-                      className="w-16 h-16 rounded-lg object-cover border border-orange-500/50 mb-2"
-                    />
-                  )}
+                  <BotAvatar p={initialBout.fighterB} mounted={mounted} sizeClass="w-16 h-16 mb-2" />
                   <div className="text-sm font-black text-white truncate max-w-full">
                     {hud.rival.codeName}
                   </div>
@@ -1316,13 +1338,13 @@ export default function UrcArenaPage() {
                 </div>
               </div>
 
-              <div className="mt-4 text-[11px] text-slate-300">
+              <div className="mt-3 text-[11px] text-slate-300">
                 {hud.remainingCount} BOTS REMAINING IN CURRENT RUN
               </div>
             </div>
 
-            {/* RIGHT SIDE MATCHUPS */}
-            <div className="bg-black/40 border border-orange-500/25 rounded-xl p-3 flex flex-col">
+            {/* RIGHT CONFERENCE */}
+            <div className="bg-black/40 border border-orange-500/25 rounded-xl p-3 flex flex-col min-h-0">
               <div className="text-[10px] font-black uppercase tracking-widest text-orange-400 mb-2 text-right">
                 RIGHT CONFERENCE ({rightSlots.length})
               </div>
@@ -1332,8 +1354,9 @@ export default function UrcArenaPage() {
                     <BracketMatchBox
                       key={slot.id}
                       slot={slot}
-                      highlightHeroId={hud.hero.name}
-                      highlightRivalId={hud.rival.name}
+                      mounted={mounted}
+                      highlightHeroId={hud.hero.id}
+                      highlightRivalId={hud.rival.id}
                     />
                   ))
                 ) : (
@@ -1409,7 +1432,7 @@ export default function UrcArenaPage() {
 
             <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-4">
               <div className="flex items-center gap-3.5 bg-sky-950/35 border border-sky-400/30 rounded-xl p-3">
-                {hud.hero.portraitUrl && (
+                {mounted && hud.hero.portraitUrl && (
                   <img
                     src={hud.hero.portraitUrl}
                     alt={hud.hero.name}
@@ -1441,7 +1464,7 @@ export default function UrcArenaPage() {
                   <div className="text-[11px] text-slate-300 truncate">{hud.rival.specialty}</div>
                   <div className="text-[10px] text-slate-400 mt-0.5">HP {hud.rival.maxHp}</div>
                 </div>
-                {hud.rival.portraitUrl && (
+                {mounted && hud.rival.portraitUrl && (
                   <img
                     src={hud.rival.portraitUrl}
                     alt={hud.rival.name}
@@ -1463,7 +1486,7 @@ export default function UrcArenaPage() {
         <>
           <div className="pointer-events-none absolute top-4 left-6 right-6 flex items-start justify-between gap-6 z-10">
             <div className="w-2/5 max-w-md bg-black/70 backdrop-blur-md border border-sky-400/30 rounded-lg p-2.5 flex items-center gap-3">
-              {hud.hero.portraitUrl && (
+              {mounted && hud.hero.portraitUrl && (
                 <img
                   src={hud.hero.portraitUrl}
                   alt={hud.hero.name}
@@ -1528,7 +1551,7 @@ export default function UrcArenaPage() {
                   MOVE: {hud.rival.mode.replace(/_/g, ' ')}
                 </div>
               </div>
-              {hud.rival.portraitUrl && (
+              {mounted && hud.rival.portraitUrl && (
                 <img
                   src={hud.rival.portraitUrl}
                   alt={hud.rival.name}
