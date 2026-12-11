@@ -31,7 +31,7 @@ import {
   resolveCombatCollisions,
   WeaponLimb,
 } from '../../boxing/collisionSolver'
-import { BOT_ROSTER, BotDNA } from '../../boxing/botRoster'
+import { BOT_ROSTER, BotDNA } from '../../boxing/botRoster.ts'
 
 const CANVAS_Y = 0.25
 const FLOOR_SURFACE_Y = CANVAS_Y + 0.02

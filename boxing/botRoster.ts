@@ -1,5 +1,5 @@
 import { AnimState, BoxerArchetype } from './types'
-import { attachMechMeshes } from './characters'
+
 
 export type FightingSpecialty =
   | 'HEADHUNTER'
