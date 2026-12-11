@@ -21,15 +21,107 @@ import { ArenaRecorder } from '../../boxing/arenaRecorder'
 
 type CameraMode = 'auto' | 'free' | 'wide' | 'hero_ots' | 'rival_low' | 'top'
 type DefenseOutcome = 'clean_hit' | 'blocked' | 'rolled' | 'slipped_counter'
+type EnvPresetKey = 'underground' | 'sunset' | 'daylight' | 'neon'
 
-interface Droplet {
+interface EnvPreset {
+  label: string
+  bg: number
+  fogColor: number
+  fogDensity: number
+  hemiSky: number
+  hemiGround: number
+  hemiIntensity: number
+  mainColor: number
+  mainIntensity: number
+  mainPos: [number, number, number]
+  rimAColor: number
+  rimAIntensity: number
+  rimBColor: number
+  rimBIntensity: number
+  exposure: number
+}
+
+const ENV_PRESETS: Record<EnvPresetKey, EnvPreset> = {
+  underground: {
+    label: 'Underground',
+    bg: 0x07090e,
+    fogColor: 0x07090e,
+    fogDensity: 0.026,
+    hemiSky: 0x334155,
+    hemiGround: 0x05070a,
+    hemiIntensity: 0.65,
+    mainColor: 0xf8fafc,
+    mainIntensity: 55,
+    mainPos: [0, 8.8, 0],
+    rimAColor: 0xdc2626,
+    rimAIntensity: 32,
+    rimBColor: 0x38bdf8,
+    rimBIntensity: 28,
+    exposure: 1.08,
+  },
+  sunset: {
+    label: 'Sunset',
+    bg: 0x2b141a,
+    fogColor: 0x3b1a1e,
+    fogDensity: 0.02,
+    hemiSky: 0xfb923c,
+    hemiGround: 0x1c1917,
+    hemiIntensity: 1.15,
+    mainColor: 0xfdba74,
+    mainIntensity: 68,
+    mainPos: [-6, 6.5, 4],
+    rimAColor: 0xf97316,
+    rimAIntensity: 40,
+    rimBColor: 0x818cf8,
+    rimBIntensity: 24,
+    exposure: 1.18,
+  },
+  daylight: {
+    label: 'Daylight',
+    bg: 0x93c5fd,
+    fogColor: 0xbfdbfe,
+    fogDensity: 0.012,
+    hemiSky: 0xe0f2fe,
+    hemiGround: 0x475569,
+    hemiIntensity: 1.6,
+    mainColor: 0xfffbeb,
+    mainIntensity: 78,
+    mainPos: [4, 10, 5],
+    rimAColor: 0xfef3c7,
+    rimAIntensity: 22,
+    rimBColor: 0xbae6fd,
+    rimBIntensity: 22,
+    exposure: 1.12,
+  },
+  neon: {
+    label: 'Cyber Neon',
+    bg: 0x090414,
+    fogColor: 0x110524,
+    fogDensity: 0.028,
+    hemiSky: 0xc026d3,
+    hemiGround: 0x064e3b,
+    hemiIntensity: 0.85,
+    mainColor: 0xe0f2fe,
+    mainIntensity: 48,
+    mainPos: [0, 8.8, 0],
+    rimAColor: 0xe879f9,
+    rimAIntensity: 46,
+    rimBColor: 0x22d3ee,
+    rimBIntensity: 46,
+    exposure: 1.2,
+  },
+}
+
+const ENV_ORDER: EnvPresetKey[] = ['underground', 'sunset', 'daylight', 'neon']
+
+interface SparkParticle {
   mesh: THREE.Mesh
   vel: THREE.Vector3
   life: number
-  isCrimson: boolean
+  isHotSpark: boolean
 }
 
-interface MouthguardParticle {
+interface ArmorShard {
   mesh: THREE.Mesh
   vel: THREE.Vector3
   rotVel: THREE.Vector3
@@ -97,18 +189,17 @@ const STORY_LINES: string[] = [
   'THE SCORE IS SETTLED.',
 ]
 
-// Real-time fast boxing strike speeds + 3- and 4-punch flurries
 const STRIKE_POOL: StrikeTemplate[] = [
   {
     move: 'power_jab',
-    label: 'RAMROD JAB',
+    label: 'PISTON JAB',
     duration: 0.32,
     targetPart: 'chin',
     hitWaves: [{ time: 0.09, limb: 'left', severity: 'light' }],
   },
   {
     move: 'jab_cross',
-    label: '1-2 JAB -> CROSS',
+    label: '1-2 HYDRAULIC CROSS',
     duration: 0.46,
     targetPart: 'chin',
     hitWaves: [
@@ -118,7 +209,7 @@ const STRIKE_POOL: StrikeTemplate[] = [
   },
   {
     move: 'combo_123',
-    label: '3-PUNCH 1-2-HOOK COMBO',
+    label: '3-HIT OVERDRIVE COMBO',
     duration: 0.64,
     targetPart: 'chin',
     hitWaves: [
@@ -129,7 +220,7 @@ const STRIKE_POOL: StrikeTemplate[] = [
   },
   {
     move: 'combo_body_head',
-    label: '4-PUNCH BODY-HEAD FLURRY',
+    label: '4-HIT CHASSIS BREAKER',
     duration: 0.86,
     targetPart: 'chin',
     hitWaves: [
@@ -141,7 +232,7 @@ const STRIKE_POOL: StrikeTemplate[] = [
   },
   {
     move: 'check_hook',
-    label: 'CHECK HOOK',
+    label: 'STEEL CHECK HOOK',
     duration: 0.36,
     targetPart: 'chin',
     hitWaves: [{ time: 0.13, limb: 'left', severity: 'heavy' }],
@@ -149,14 +240,14 @@ const STRIKE_POOL: StrikeTemplate[] = [
   },
   {
     move: 'overhand_right',
-    label: 'OVERHAND RIGHT BOMB',
+    label: 'HAMMER OVERHAND',
     duration: 0.44,
     targetPart: 'chin',
     hitWaves: [{ time: 0.16, limb: 'right', severity: 'crushing' }],
   },
   {
     move: 'body_hook',
-    label: 'LIVER / BODY HOOK',
+    label: 'CORE CRUSHER HOOK',
     duration: 0.4,
     targetPart: 'body',
     hitWaves: [{ time: 0.14, limb: 'left', severity: 'crushing' }],
@@ -171,13 +262,34 @@ const STRIKE_POOL: StrikeTemplate[] = [
   },
   {
     move: 'slip_hook',
-    label: 'SLIP -> HOOK',
+    label: 'SLIP -> COUNTER HOOK',
     duration: 0.44,
     targetPart: 'chin',
     hitWaves: [{ time: 0.17, limb: 'left', severity: 'crushing' }],
     isCounter: true,
   },
 ]
+
+const _fistL = new THREE.Vector3()
+const _fistR = new THREE.Vector3()
+
+/**
+ * Post-pose arm separation pass: prevents bulky mech gauntlets from clipping into each other.
+ */
+function preventArmOverlap(rig: BoxerRig) {
+  rig.root.updateMatrixWorld(true)
+  rig.leftFist.getWorldPosition(_fistL)
+  rig.rightFist.getWorldPosition(_fistR)
+
+  const dist = _fistL.distanceTo(_fistR)
+  const minClearance = 0.24
+  if (dist < minClearance) {
+    const pushOut = (minClearance - dist) * 1.45
+    rig.leftShoulder.rotation.z += pushOut
+    rig.rightShoulder.rotation.z -= pushOut
+    rig.root.updateMatrixWorld(true)
+  }
+}
 
 function pickNextExchange(
   attackerSide: 'hero' | 'rival',
@@ -189,7 +301,6 @@ function pickNextExchange(
   let candidates = forceCounter ? STRIKE_POOL.filter((s) => s.isCounter) : STRIKE_POOL
 
   if (isStoryMode && attackerSide === 'hero' && !forceCounter) {
-    // Viper mixes relentless flurries with sudden single-shot bombs
     candidates = STRIKE_POOL.filter(
       (s) =>
         s.move === 'combo_123' ||
@@ -200,7 +311,6 @@ function pickNextExchange(
         s.move === 'slip_hook'
     )
   } else if (isStoryMode && attackerSide === 'rival') {
-    // Opponent throws wild, desperate swings to survive
     candidates = STRIKE_POOL.filter(
       (s) =>
         s.move === 'overhand_right' ||
@@ -217,7 +327,6 @@ function pickNextExchange(
   let defenseOutcome: DefenseOutcome = 'clean_hit'
 
   if (isStoryMode && attackerSide === 'hero') {
-    // Opponent tries to survive: mostly gets battered, occasionally shells up or ducks one
     const r = Math.random()
     if (r < 0.74) {
       defenderMove = 'idle_guard'
@@ -230,7 +339,6 @@ function pickNextExchange(
       defenseOutcome = 'rolled'
     }
   } else if (isStoryMode && attackerSide === 'rival') {
-    // Opponent swings hard — Viper slips/parries most, blocks some, rarely gets grazed
     const r = Math.random()
     if (r < 0.48) {
       defenderMove = Math.random() < 0.5 ? 'roll_under' : 'pull_back'
@@ -265,7 +373,6 @@ function pickNextExchange(
     }
   }
 
-  // Hard-capped rare knockdowns: max 2 per bout, only after heavy damage + long cooldown
   const hasCrushing = chosen.hitWaves.some((w) => w.severity === 'crushing')
   const isKnockdown =
     canKnockdown &&
@@ -274,12 +381,12 @@ function pickNextExchange(
     defenderDamage.headDamage >= 0.85 &&
     Math.random() < 0.2
 
-  const fighterTag = attackerSide === 'hero' ? 'VIPER' : 'SLUGGER'
+  const fighterTag = attackerSide === 'hero' ? 'VIPER-01' : 'IRON JAW-X'
   const prefix = forceCounter ? 'COUNTER! ' : ''
   const suffix = isKnockdown
-    ? ' · KNOCKDOWN!'
+    ? ' · SYSTEM DOWN!'
     : defenseOutcome === 'blocked'
-      ? ' (BLOCKED)'
+      ? ' (DEFLECTED)'
       : defenseOutcome === 'rolled' || defenseOutcome === 'slipped_counter'
         ? ' (EVADED!)'
         : ''
@@ -307,7 +414,12 @@ function collectRigMaterials(rig: BoxerRig): {
   const seen = new Set<THREE.Material>()
 
   const addUnique = (mat: THREE.Material, target: THREE.MeshStandardMaterial[]) => {
-    if (mat instanceof THREE.MeshStandardMaterial && !seen.has(mat)) {
+    // Skip emissive visor/core materials so we don't dull the glow
+    if (
+      mat instanceof THREE.MeshStandardMaterial &&
+      mat.emissiveIntensity < 0.5 &&
+      !seen.has(mat)
+    ) {
       seen.add(mat)
       target.push(mat)
     }
@@ -327,48 +439,34 @@ function collectRigMaterials(rig: BoxerRig): {
   }
 
   scanSubtree(rig.neck, headMats)
-  scanSubtree(rig.headTop, headMats)
-  if (rig.chinTarget?.parent && rig.chinTarget.parent !== rig.neck) {
-    scanSubtree(rig.chinTarget.parent, headMats)
-  }
-  if (rig.templeTarget?.parent && rig.templeTarget.parent !== rig.neck) {
-    scanSubtree(rig.templeTarget.parent, headMats)
-  }
-
   scanSubtree(rig.chest, bodyMats)
   scanSubtree(rig.lowerSpine, bodyMats)
   scanSubtree(rig.hips, bodyMats)
-  if (
-    rig.bodyTarget?.parent &&
-    rig.bodyTarget.parent !== rig.chest &&
-    rig.bodyTarget.parent !== rig.lowerSpine &&
-    rig.bodyTarget.parent !== rig.hips
-  ) {
-    scanSubtree(rig.bodyTarget.parent, bodyMats)
-  }
 
   return { headMats, bodyMats }
 }
 
-function applyCumulativeBruising(
+/**
+ * Scorches/chars mech armor toward dark gunmetal as damage accumulates.
+ */
+function applyMechScorchDamage(
   mats: { headMats: THREE.MeshStandardMaterial[]; bodyMats: THREE.MeshStandardMaterial[] },
   baseHeadColors: THREE.Color[],
   baseBodyColors: THREE.Color[],
   state: FighterDamageState
 ): void {
-  const bruiseHeadTarget = new THREE.Color(0x4c0d0d)
-  const bruiseBodyTarget = new THREE.Color(0x3b0e1c)
+  const scorchColor = new THREE.Color(0x18181b)
 
   mats.headMats.forEach((mat, idx) => {
     const base = baseHeadColors[idx]
     if (!base) return
-    mat.color.copy(base).lerp(bruiseHeadTarget, Math.min(0.78, state.headDamage * 0.82))
+    mat.color.copy(base).lerp(scorchColor, Math.min(0.62, state.headDamage * 0.65))
   })
 
   mats.bodyMats.forEach((mat, idx) => {
     const base = baseBodyColors[idx]
     if (!base) return
-    mat.color.copy(base).lerp(bruiseBodyTarget, Math.min(0.68, state.bodyDamage * 0.72))
+    mat.color.copy(base).lerp(scorchColor, Math.min(0.55, state.bodyDamage * 0.6))
   })
 }
 
@@ -378,15 +476,15 @@ export default function UndergroundArenaPage() {
   const [playing, setPlaying] = useState(true)
   const [currentTime, setCurrentTime] = useState(0)
   const [hudHidden, setHudHidden] = useState(false)
-  const [comboLabel, setComboLabel] = useState('FIGHTERS READY')
+  const [comboLabel, setComboLabel] = useState('MECHS ONLINE')
   const [audioEnabled, setAudioEnabled] = useState(true)
   const [audioUnlocked, setAudioUnlocked] = useState(false)
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1)
   const [cameraMode, setCameraMode] = useState<CameraMode>('auto')
+  const [envKey, setEnvKey] = useState<EnvPresetKey>('underground')
   const [isRecording, setIsRecording] = useState(false)
   const [recSeconds, setRecSeconds] = useState(0)
 
-  // "Settling Scores" Story Mode state
   const [storyMode, setStoryMode] = useState(false)
   const [storySubtitle, setStorySubtitle] = useState('')
 
@@ -395,6 +493,7 @@ export default function UndergroundArenaPage() {
   const audioEnabledRef = useRef(true)
   const speedRef = useRef<number>(1)
   const cameraModeRef = useRef<CameraMode>('auto')
+  const envKeyRef = useRef<EnvPresetKey>('underground')
   const storyModeRef = useRef(false)
   const triggeredWavesRef = useRef<Set<string>>(new Set())
   const resetBoutRef = useRef(false)
@@ -417,6 +516,10 @@ export default function UndergroundArenaPage() {
   }, [cameraMode])
 
   useEffect(() => {
+    envKeyRef.current = envKey
+  }, [envKey])
+
+  useEffect(() => {
     storyModeRef.current = storyMode
     if (!storyMode) {
       setStorySubtitle('')
@@ -424,6 +527,10 @@ export default function UndergroundArenaPage() {
       setStorySubtitle(STORY_LINES[0])
     }
   }, [storyMode])
+
+  const cycleEnvironment = () => {
+    setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
+  }
 
   const toggleRecording = () => {
     const recorder = recorderRef.current
@@ -443,7 +550,7 @@ export default function UndergroundArenaPage() {
     let raf = 0
 
     // =========================================================
-    // COMBAT FOLEY ENGINE + CONTINUOUS STREAM CLOCK TAP
+    // METALLIC MECH FOLEY ENGINE + STREAM CLOCK TAP
     // =========================================================
     let audioCtx: AudioContext | null = null
     let audioDest: MediaStreamAudioDestinationNode | null = null
@@ -480,57 +587,84 @@ export default function UndergroundArenaPage() {
     window.addEventListener('pointerdown', unlockOnGesture)
     window.addEventListener('keydown', unlockOnGesture)
 
-    const playBrutalImpact = (
+    const playMechImpact = (
       severity: 'light' | 'heavy' | 'crushing' | 'mat_slam' | 'blocked'
     ) => {
       if (!audioEnabledRef.current) return
       ensureAudio()
       if (!audioCtx || audioCtx.state !== 'running') return
       const now = audioCtx.currentTime
-      const pitchScale = Math.max(0.45, Math.min(1.2, speedRef.current))
+      const pitchScale = Math.max(0.5, Math.min(1.25, speedRef.current))
 
-      const osc = audioCtx.createOscillator()
-      const g = audioCtx.createGain()
-      osc.type = severity === 'crushing' || severity === 'mat_slam' ? 'triangle' : 'sine'
+      // 1. Heavy steel chassis sub-bass boom
+      const subOsc = audioCtx.createOscillator()
+      const subGain = audioCtx.createGain()
+      subOsc.type = 'triangle'
       const baseFreq =
         severity === 'mat_slam'
-          ? 80
-          : severity === 'blocked'
+          ? 75
+          : severity === 'crushing'
             ? 110
-            : severity === 'crushing'
-              ? 118
-              : severity === 'heavy'
-                ? 150
-                : 195
+            : severity === 'heavy'
+              ? 140
+              : 175
       const subDur =
-        (severity === 'crushing' || severity === 'mat_slam'
-          ? 0.44
-          : severity === 'blocked'
-            ? 0.11
-            : severity === 'heavy'
-              ? 0.26
-              : 0.13) / Math.max(0.5, pitchScale)
-
-      osc.frequency.setValueAtTime(baseFreq * pitchScale, now)
-      osc.frequency.exponentialRampToValueAtTime(16 * pitchScale, now + subDur)
-      g.gain.setValueAtTime(
+        (severity === 'crushing' || severity === 'mat_slam' ? 0.42 : 0.22) / pitchScale
+      subOsc.frequency.setValueAtTime(baseFreq * pitchScale, now)
+      subOsc.frequency.exponentialRampToValueAtTime(22 * pitchScale, now + subDur)
+      subGain.gain.setValueAtTime(
         severity === 'crushing' || severity === 'mat_slam'
-          ? 0.8
+          ? 0.72
           : severity === 'blocked'
-            ? 0.26
-            : severity === 'heavy'
-              ? 0.56
-              : 0.3,
+            ? 0.25
+            : 0.48,
         now
       )
-      g.gain.exponentialRampToValueAtTime(0.001, now + subDur)
-      osc.connect(g)
-      g.connect(audioCtx.destination)
-      if (audioDest) g.connect(audioDest)
-      osc.start(now)
-      osc.stop(now + subDur + 0.02)
+      subGain.gain.exponentialRampToValueAtTime(0.001, now + subDur)
+      subOsc.connect(subGain)
+      subGain.connect(audioCtx.destination)
+      if (audioDest) subGain.connect(audioDest)
+      subOsc.start(now)
+      subOsc.stop(now + subDur + 0.02)
 
-      const dur = severity === 'crushing' ? 0.22 : 0.11
+      // 2. Metallic armor clang (dual inharmonic steel ring)
+      const clangFreqs =
+        severity === 'blocked'
+          ? [980, 1520]
+          : severity === 'crushing'
+            ? [520, 890]
+            : [680, 1140]
+      const clangDur = severity === 'crushing' ? 0.26 : severity === 'blocked' ? 0.14 : 0.16
+
+      clangFreqs.forEach((freq, i) => {
+        if (!audioCtx) return
+        const mOsc = audioCtx.createOscillator()
+        const mGain = audioCtx.createGain()
+        mOsc.type = i === 0 ? 'square' : 'sawtooth'
+        mOsc.frequency.setValueAtTime(freq * pitchScale, now)
+        mOsc.frequency.exponentialRampToValueAtTime(freq * 0.68 * pitchScale, now + clangDur)
+
+        const bp = audioCtx.createBiquadFilter()
+        bp.type = 'bandpass'
+        bp.frequency.value = freq * 1.15 * pitchScale
+        bp.Q.value = 4.5
+
+        mGain.gain.setValueAtTime(
+          severity === 'crushing' ? 0.24 : severity === 'blocked' ? 0.18 : 0.14,
+          now
+        )
+        mGain.gain.exponentialRampToValueAtTime(0.001, now + clangDur)
+
+        mOsc.connect(bp)
+        bp.connect(mGain)
+        mGain.connect(audioCtx.destination)
+        if (audioDest) mGain.connect(audioDest)
+        mOsc.start(now)
+        mOsc.stop(now + clangDur + 0.02)
+      })
+
+      // 3. Electric spark crackle burst
+      const dur = severity === 'crushing' ? 0.18 : 0.09
       const buf = audioCtx.createBuffer(
         1,
         Math.floor(audioCtx.sampleRate * dur),
@@ -538,32 +672,19 @@ export default function UndergroundArenaPage() {
       )
       const data = buf.getChannelData(0)
       for (let i = 0; i < data.length; i++) {
-        const env = Math.exp(-i / (audioCtx.sampleRate * (severity === 'crushing' ? 0.038 : 0.02)))
+        const env = Math.exp(-i / (audioCtx.sampleRate * 0.025))
         data[i] = (Math.random() * 2 - 1) * env
       }
       const noise = audioCtx.createBufferSource()
       noise.buffer = buf
-
-      const filter = audioCtx.createBiquadFilter()
-      filter.type = 'bandpass'
-      filter.frequency.value =
-        (severity === 'blocked' ? 420 : severity === 'crushing' ? 620 : 1200) * pitchScale
-      filter.Q.value = 1.4
-
+      const hp = audioCtx.createBiquadFilter()
+      hp.type = 'highpass'
+      hp.frequency.value = 1800 * pitchScale
       const nGain = audioCtx.createGain()
-      nGain.gain.setValueAtTime(
-        severity === 'mat_slam'
-          ? 0.18
-          : severity === 'blocked'
-            ? 0.2
-            : severity === 'crushing'
-              ? 0.58
-              : 0.32,
-        now
-      )
+      nGain.gain.setValueAtTime(severity === 'crushing' ? 0.42 : 0.22, now)
       nGain.gain.exponentialRampToValueAtTime(0.001, now + dur)
-      noise.connect(filter)
-      filter.connect(nGain)
+      noise.connect(hp)
+      hp.connect(nGain)
       nGain.connect(audioCtx.destination)
       if (audioDest) nGain.connect(audioDest)
       noise.start(now)
@@ -587,8 +708,9 @@ export default function UndergroundArenaPage() {
     mount.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
+    const fog = new THREE.FogExp2(0x07090e, 0.026)
     scene.background = new THREE.Color(0x07090e)
-    scene.fog = new THREE.FogExp2(0x07090e, 0.026)
+    scene.fog = fog
 
     const camera = new THREE.PerspectiveCamera(
       38,
@@ -631,6 +753,9 @@ export default function UndergroundArenaPage() {
       }
       if (e.code === 'KeyH') setHudHidden((h) => !h)
       if (e.code === 'KeyT') setStoryMode((s) => !s)
+      if (e.code === 'KeyE') {
+        setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
+      }
       if (e.code === 'KeyR') {
         if (recorder.isRecording) {
           recorder.stop()
@@ -660,24 +785,45 @@ export default function UndergroundArenaPage() {
     controls.enabled = false
 
     // =========================================================
-    // FIGHT ARENA & CAGE
+    // DYNAMIC LIGHTING & ARENA
     // =========================================================
-    scene.add(new THREE.HemisphereLight(0x334155, 0x05070a, 0.65))
+    const hemiLight = new THREE.HemisphereLight(0x334155, 0x05070a, 0.65)
+    scene.add(hemiLight)
 
-    const mainOverhead = new THREE.SpotLight(0xf8fafc, 55, 32, Math.PI / 3.4, 0.45, 1.1)
+    const mainOverhead = new THREE.SpotLight(0xf8fafc, 55, 34, Math.PI / 3.4, 0.45, 1.1)
     mainOverhead.position.set(0, 8.8, 0)
     mainOverhead.castShadow = true
     mainOverhead.shadow.mapSize.set(2048, 2048)
     mainOverhead.shadow.bias = -0.0004
     scene.add(mainOverhead)
 
-    const crimsonRim = new THREE.SpotLight(0xdc2626, 32, 26, Math.PI / 3, 0.55, 1.2)
-    crimsonRim.position.set(-6.5, 4.5, 6.5)
-    scene.add(crimsonRim)
+    const rimLightA = new THREE.SpotLight(0xdc2626, 32, 26, Math.PI / 3, 0.55, 1.2)
+    rimLightA.position.set(-6.5, 4.5, 6.5)
+    scene.add(rimLightA)
 
-    const iceRim = new THREE.SpotLight(0x38bdf8, 28, 26, Math.PI / 3, 0.55, 1.2)
-    iceRim.position.set(6.5, 4.5, -6.5)
-    scene.add(iceRim)
+    const rimLightB = new THREE.SpotLight(0x38bdf8, 28, 26, Math.PI / 3, 0.55, 1.2)
+    rimLightB.position.set(6.5, 4.5, -6.5)
+    scene.add(rimLightB)
+
+    const applyEnvironment = (key: EnvPresetKey) => {
+      const p = ENV_PRESETS[key]
+      scene.background = new THREE.Color(p.bg)
+      fog.color.setHex(p.fogColor)
+      fog.density = p.fogDensity
+      hemiLight.color.setHex(p.hemiSky)
+      hemiLight.groundColor.setHex(p.hemiGround)
+      hemiLight.intensity = p.hemiIntensity
+      mainOverhead.color.setHex(p.mainColor)
+      mainOverhead.intensity = p.mainIntensity
+      mainOverhead.position.set(...p.mainPos)
+      rimLightA.color.setHex(p.rimAColor)
+      rimLightA.intensity = p.rimAIntensity
+      rimLightB.color.setHex(p.rimBColor)
+      rimLightB.intensity = p.rimBIntensity
+      renderer.toneMappingExposure = p.exposure
+    }
+    let appliedEnvKey: EnvPresetKey = envKeyRef.current
+    applyEnvironment(appliedEnvKey)
 
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(120, 120),
@@ -689,7 +835,7 @@ export default function UndergroundArenaPage() {
 
     const arenaBase = new THREE.Mesh(
       new THREE.CylinderGeometry(ARENA_RADIUS + 0.35, ARENA_RADIUS + 0.45, CANVAS_Y, 8),
-      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.6, metalness: 0.3 })
+      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.6, metalness: 0.35 })
     )
     arenaBase.position.y = CANVAS_Y / 2
     arenaBase.receiveShadow = true
@@ -699,8 +845,8 @@ export default function UndergroundArenaPage() {
       new THREE.CylinderGeometry(ARENA_RADIUS, ARENA_RADIUS, 0.02, 8),
       new THREE.MeshStandardMaterial({
         color: 0x1c2029,
-        roughness: 0.78,
-        metalness: 0.08,
+        roughness: 0.7,
+        metalness: 0.18,
       })
     )
     fightCanvas.position.y = CANVAS_Y + 0.01
@@ -728,7 +874,7 @@ export default function UndergroundArenaPage() {
     const railMat = new THREE.MeshStandardMaterial({
       color: 0x334155,
       roughness: 0.35,
-      metalness: 0.8,
+      metalness: 0.85,
     })
     const wireMat = new THREE.MeshBasicMaterial({
       color: 0x475569,
@@ -774,7 +920,7 @@ export default function UndergroundArenaPage() {
     }
 
     // =========================================================
-    // BUILD FIGHTERS (NO REFEREE) + ZERO-SLIDE FOOT PIN STATES
+    // BUILD MECH FIGHTERS + FOOT PIN STATES
     // =========================================================
     const hero: BoxerRig = buildBoxer(scene, CHARACTERS.agile)
     const rival: BoxerRig = buildBoxer(scene, CHARACTERS.slugger)
@@ -799,8 +945,8 @@ export default function UndergroundArenaPage() {
       staggerSide: -1,
     }
 
-    const heroPin = createFootPinState(FLOOR_SURFACE_Y, -0.52, 0, Math.PI * 0.5)
-    const rivalPin = createFootPinState(FLOOR_SURFACE_Y, 0.52, 0, -Math.PI * 0.5)
+    const heroPin = createFootPinState(FLOOR_SURFACE_Y, -0.54, 0, Math.PI * 0.5)
+    const rivalPin = createFootPinState(FLOOR_SURFACE_Y, 0.54, 0, -Math.PI * 0.5)
 
     let fightPhase: 'exchange' | 'footwork' = 'exchange'
     let phaseTime = 0
@@ -818,44 +964,45 @@ export default function UndergroundArenaPage() {
       false
     )
 
-    const mouthguardGeo = new THREE.TorusGeometry(0.032, 0.011, 8, 14, Math.PI * 1.15)
-    const mouthguardMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      roughness: 0.25,
-      metalness: 0.05,
+    // Flying metallic armor shards (replaces mouthguard)
+    const shardGeo = new THREE.BoxGeometry(0.065, 0.018, 0.045)
+    const shardMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      roughness: 0.2,
+      metalness: 0.92,
     })
-    const mouthguards: MouthguardParticle[] = []
+    const armorShards: ArmorShard[] = []
 
-    const spawnFlyingMouthguard = (origin: THREE.Vector3, impulseDir: THREE.Vector3) => {
-      const mesh = new THREE.Mesh(mouthguardGeo, mouthguardMat)
+    const spawnArmorShard = (origin: THREE.Vector3, impulseDir: THREE.Vector3) => {
+      const mesh = new THREE.Mesh(shardGeo, shardMat)
       mesh.position.copy(origin)
       mesh.castShadow = true
       const vel = impulseDir
         .clone()
-        .multiplyScalar(3.8 + Math.random() * 1.5)
+        .multiplyScalar(4.0 + Math.random() * 1.8)
         .add(
           new THREE.Vector3(
-            (Math.random() - 0.5) * 1.8,
-            2.6 + Math.random() * 1.3,
-            (Math.random() - 0.5) * 1.8
+            (Math.random() - 0.5) * 2.2,
+            2.6 + Math.random() * 1.4,
+            (Math.random() - 0.5) * 2.2
           )
         )
       const rotVel = new THREE.Vector3(
-        (Math.random() - 0.5) * 26,
-        (Math.random() - 0.5) * 26,
-        (Math.random() - 0.5) * 26
+        (Math.random() - 0.5) * 30,
+        (Math.random() - 0.5) * 30,
+        (Math.random() - 0.5) * 30
       )
       scene.add(mesh)
-      mouthguards.push({ mesh, vel, rotVel, life: 1.6 })
+      armorShards.push({ mesh, vel, rotVel, life: 1.7 })
     }
 
     const resetBout = () => {
-      heroPin.worldPos.set(-0.52, FLOOR_SURFACE_Y, 0)
+      heroPin.worldPos.set(-0.54, FLOOR_SURFACE_Y, 0)
       heroPin.facingYaw = Math.PI * 0.5
       heroPin.hasLockedFoot = false
       heroPin.plantedFoot = 'none'
 
-      rivalPin.worldPos.set(0.52, FLOOR_SURFACE_Y, 0)
+      rivalPin.worldPos.set(0.54, FLOOR_SURFACE_Y, 0)
       rivalPin.facingYaw = -Math.PI * 0.5
       rivalPin.hasLockedFoot = false
       rivalPin.plantedFoot = 'none'
@@ -867,10 +1014,10 @@ export default function UndergroundArenaPage() {
       rivalDamage.bodyDamage = 0
       rivalDamage.staggerTimer = 0
 
-      for (const mg of mouthguards) {
-        scene.remove(mg.mesh)
+      for (const sh of armorShards) {
+        scene.remove(sh.mesh)
       }
-      mouthguards.length = 0
+      armorShards.length = 0
 
       fightPhase = 'exchange'
       phaseTime = 0
@@ -888,86 +1035,90 @@ export default function UndergroundArenaPage() {
     }
 
     // =========================================================
-    // SWEAT/CRIMSON SPRAY & PERSISTENT CANVAS SPLATTERS
+    // WELDING SPARKS & HYDRAULIC OIL SPLATTERS
     // =========================================================
-    const droplets: Droplet[] = []
-    const dropGeo = new THREE.SphereGeometry(0.024, 6, 6)
-    const sweatMat = new THREE.MeshStandardMaterial({
-      color: 0xf1f5f9,
+    const sparks: SparkParticle[] = []
+    const sparkGeo = new THREE.BoxGeometry(0.014, 0.014, 0.065)
+    const hotSparkMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf97316,
+      emissiveIntensity: 3.8,
       roughness: 0.1,
-      transparent: true,
-      opacity: 0.85,
     })
-    const crimsonMat = new THREE.MeshStandardMaterial({
-      color: 0x881313,
-      roughness: 0.18,
+    const arcSparkMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 3.4,
+      roughness: 0.1,
     })
 
-    const splatterGeo = new THREE.CircleGeometry(0.14, 10)
-    const splatters: THREE.Mesh[] = []
-    let splatterIdx = 0
+    const oilGeo = new THREE.CircleGeometry(0.14, 10)
+    const oilSplatters: THREE.Mesh[] = []
+    let oilIdx = 0
     for (let i = 0; i < 85; i++) {
       const m = new THREE.Mesh(
-        splatterGeo,
+        oilGeo,
         new THREE.MeshStandardMaterial({
-          color: 0x450a0a,
-          roughness: 0.22,
+          color: 0x050507,
+          roughness: 0.08,
+          metalness: 0.45,
           transparent: true,
-          opacity: 0.86,
+          opacity: 0.88,
         })
       )
       m.rotation.x = -Math.PI / 2
       m.visible = false
       scene.add(m)
-      splatters.push(m)
+      oilSplatters.push(m)
     }
 
-    const leaveCanvasSplatter = (x: number, z: number, scale: number) => {
-      const s = splatters[splatterIdx % splatters.length]
-      splatterIdx++
+    const leaveOilSplatter = (x: number, z: number, scale: number) => {
+      const s = oilSplatters[oilIdx % oilSplatters.length]
+      oilIdx++
       s.position.set(
         x + (Math.random() - 0.5) * 0.42,
         FLOOR_SURFACE_Y + 0.002,
         z + (Math.random() - 0.5) * 0.42
       )
-      s.scale.setScalar(scale * (0.7 + Math.random() * 1.25))
+      s.scale.setScalar(scale * (0.7 + Math.random() * 1.2))
       s.visible = true
     }
 
-    const spawnVisceralSpray = (
+    const spawnMechSparks = (
       worldHitPos: THREE.Vector3,
       impulseDir: THREE.Vector3,
-      severity: 'light' | 'heavy' | 'crushing'
+      severity: 'light' | 'heavy' | 'crushing' | 'blocked'
     ) => {
-      const count = severity === 'crushing' ? 52 : severity === 'heavy' ? 28 : 14
+      const count =
+        severity === 'crushing' ? 54 : severity === 'heavy' ? 30 : severity === 'blocked' ? 22 : 14
       for (let i = 0; i < count; i++) {
-        const isCrimson = severity === 'crushing' ? i % 5 !== 0 : i % 3 !== 0
-        const mesh = new THREE.Mesh(dropGeo, isCrimson ? crimsonMat : sweatMat)
+        const isHotSpark = i % 4 !== 0
+        const mesh = new THREE.Mesh(sparkGeo, isHotSpark ? hotSparkMat : arcSparkMat)
         mesh.position.copy(worldHitPos)
 
-        const spread = severity === 'crushing' ? 5.2 : 3.1
+        const spread = severity === 'crushing' ? 6.4 : 4.2
         const vel = impulseDir
           .clone()
-          .multiplyScalar((severity === 'crushing' ? 6.8 : 4.2) + Math.random() * 2.8)
+          .multiplyScalar((severity === 'crushing' ? 7.2 : 4.6) + Math.random() * 3.0)
           .add(
             new THREE.Vector3(
               (Math.random() - 0.5) * spread,
-              1.0 + Math.random() * 3.1,
+              1.1 + Math.random() * 3.2,
               (Math.random() - 0.5) * spread
             )
           )
 
         scene.add(mesh)
-        droplets.push({
+        sparks.push({
           mesh,
           vel,
-          life: 0.4 + Math.random() * 0.28,
-          isCrimson,
+          life: 0.28 + Math.random() * 0.24,
+          isHotSpark,
         })
       }
 
-      if (severity !== 'light') {
-        leaveCanvasSplatter(worldHitPos.x, worldHitPos.z, severity === 'crushing' ? 1.85 : 1.05)
+      if (severity === 'heavy' || severity === 'crushing') {
+        leaveOilSplatter(worldHitPos.x, worldHitPos.z, severity === 'crushing' ? 1.8 : 1.0)
       }
     }
 
@@ -998,6 +1149,11 @@ export default function UndergroundArenaPage() {
 
       const rawDt = Math.min((now - lastFrame) / 1000, 0.05)
       lastFrame = now
+
+      if (envKeyRef.current !== appliedEnvKey) {
+        appliedEnvKey = envKeyRef.current
+        applyEnvironment(appliedEnvKey)
+      }
 
       if (resetBoutRef.current) {
         resetBoutRef.current = false
@@ -1040,49 +1196,52 @@ export default function UndergroundArenaPage() {
       const isIntro = t < INTRO_DURATION
       const isStory = storyModeRef.current
 
-      // Update sweat/crimson droplets
-      for (let i = droplets.length - 1; i >= 0; i--) {
-        const d = droplets[i]
-        d.life -= rawDt
-        d.vel.y -= 16.5 * rawDt
-        d.mesh.position.addScaledVector(d.vel, rawDt)
+      // Update welding sparks
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const sp = sparks[i]
+        sp.life -= rawDt
+        sp.vel.y -= 14.0 * rawDt
+        sp.mesh.position.addScaledVector(sp.vel, rawDt)
+        sp.mesh.lookAt(
+          sp.mesh.position.x + sp.vel.x,
+          sp.mesh.position.y + sp.vel.y,
+          sp.mesh.position.z + sp.vel.z
+        )
 
-        if (d.mesh.position.y <= FLOOR_SURFACE_Y + 0.005) {
-          if (d.isCrimson && Math.random() < 0.45) {
-            leaveCanvasSplatter(d.mesh.position.x, d.mesh.position.z, 0.65)
-          }
-          scene.remove(d.mesh)
-          droplets.splice(i, 1)
-          continue
+        if (sp.mesh.position.y <= FLOOR_SURFACE_Y + 0.008) {
+          sp.mesh.position.y = FLOOR_SURFACE_Y + 0.008
+          sp.vel.y = Math.abs(sp.vel.y) * 0.45
+          sp.vel.x *= 0.72
+          sp.vel.z *= 0.72
         }
 
-        if (d.life <= 0) {
-          scene.remove(d.mesh)
-          droplets.splice(i, 1)
+        if (sp.life <= 0) {
+          scene.remove(sp.mesh)
+          sparks.splice(i, 1)
         }
       }
 
-      // Update flying mouthguards
-      for (let i = mouthguards.length - 1; i >= 0; i--) {
-        const mg = mouthguards[i]
-        mg.life -= rawDt
-        mg.vel.y -= 14.8 * rawDt
-        mg.mesh.position.addScaledVector(mg.vel, rawDt)
-        mg.mesh.rotation.x += mg.rotVel.x * rawDt
-        mg.mesh.rotation.y += mg.rotVel.y * rawDt
-        mg.mesh.rotation.z += mg.rotVel.z * rawDt
+      // Update spinning armor shards
+      for (let i = armorShards.length - 1; i >= 0; i--) {
+        const sh = armorShards[i]
+        sh.life -= rawDt
+        sh.vel.y -= 15.2 * rawDt
+        sh.mesh.position.addScaledVector(sh.vel, rawDt)
+        sh.mesh.rotation.x += sh.rotVel.x * rawDt
+        sh.mesh.rotation.y += sh.rotVel.y * rawDt
+        sh.mesh.rotation.z += sh.rotVel.z * rawDt
 
-        if (mg.mesh.position.y <= FLOOR_SURFACE_Y + 0.025) {
-          mg.mesh.position.y = FLOOR_SURFACE_Y + 0.025
-          mg.vel.y = Math.abs(mg.vel.y) * 0.42
-          mg.vel.x *= 0.68
-          mg.vel.z *= 0.68
-          mg.rotVel.multiplyScalar(0.65)
+        if (sh.mesh.position.y <= FLOOR_SURFACE_Y + 0.02) {
+          sh.mesh.position.y = FLOOR_SURFACE_Y + 0.02
+          sh.vel.y = Math.abs(sh.vel.y) * 0.38
+          sh.vel.x *= 0.65
+          sh.vel.z *= 0.65
+          sh.rotVel.multiplyScalar(0.6)
         }
 
-        if (mg.life <= 0) {
-          scene.remove(mg.mesh)
-          mouthguards.splice(i, 1)
+        if (sh.life <= 0) {
+          scene.remove(sh.mesh)
+          armorShards.splice(i, 1)
         }
       }
 
@@ -1119,6 +1278,7 @@ export default function UndergroundArenaPage() {
         const heroFoot = applyBoxerPose(hero, t, 'idle_guard', blendRate, undefined, undefined, {
           stanceSign: 1,
         })
+        preventArmOverlap(hero)
         pinStanceFootAndGround(
           hero,
           heroFoot,
@@ -1132,6 +1292,7 @@ export default function UndergroundArenaPage() {
         const rivalFoot = applyBoxerPose(rival, t, 'idle_guard', blendRate, undefined, undefined, {
           stanceSign: -1,
         })
+        preventArmOverlap(rival)
         pinStanceFootAndGround(
           rival,
           rivalFoot,
@@ -1149,7 +1310,7 @@ export default function UndergroundArenaPage() {
         const perpZ = dirX * circleDir
 
         const orbitSpeed = 2.4 * simDt
-        const closeSpeed = (fighterDist > 1.02 ? 2.6 : fighterDist < 0.84 ? -1.4 : 0.2) * simDt
+        const closeSpeed = (fighterDist > 1.04 ? 2.6 : fighterDist < 0.86 ? -1.4 : 0.2) * simDt
 
         attackerPin.worldPos.x +=
           perpX * orbitSpeed + (beat.attackerSide === 'hero' ? dirX : -dirX) * closeSpeed
@@ -1162,7 +1323,7 @@ export default function UndergroundArenaPage() {
         defenderPin.hasLockedFoot = false
 
         const atkMove: AnimState =
-          fighterDist > 1.12
+          fighterDist > 1.14
             ? 'walk_natural'
             : circleDir === 1
               ? 'strafe_left'
@@ -1189,6 +1350,7 @@ export default function UndergroundArenaPage() {
           undefined,
           defDynamics
         )
+        preventArmOverlap(defender)
         pinStanceFootAndGround(
           defender,
           defFoot,
@@ -1214,6 +1376,7 @@ export default function UndergroundArenaPage() {
           undefined,
           atkDynamics
         )
+        preventArmOverlap(attacker)
         pinStanceFootAndGround(
           attacker,
           atkFoot,
@@ -1224,7 +1387,7 @@ export default function UndergroundArenaPage() {
           0.2
         )
 
-        const inPocket = fighterDist >= 0.82 && fighterDist <= 1.08
+        const inPocket = fighterDist >= 0.84 && fighterDist <= 1.1
         if ((phaseTime >= footworkDuration && inPocket) || phaseTime >= 0.95) {
           fightPhase = 'exchange'
           phaseTime = 0
@@ -1250,6 +1413,7 @@ export default function UndergroundArenaPage() {
             undefined,
             defDynamics
           )
+          preventArmOverlap(defender)
           pinStanceFootAndGround(
             defender,
             defFoot,
@@ -1284,8 +1448,7 @@ export default function UndergroundArenaPage() {
         defender.root.updateMatrixWorld(true)
         targetMarker.getWorldPosition(tempTargetPos)
 
-        // Step into punching range so blows land flush
-        if (phaseTime < 0.14 && fighterDist > 0.88) {
+        if (phaseTime < 0.14 && fighterDist > 0.9) {
           const stepRate = 1.8 * simDt
           const invDist = fighterDist > 0.001 ? 1 / fighterDist : 1
           const fwdX = (beat.attackerSide === 'hero' ? sepDx : -sepDx) * invDist
@@ -1316,6 +1479,7 @@ export default function UndergroundArenaPage() {
           atkTarget,
           atkDynamics
         )
+        preventArmOverlap(attacker)
         pinStanceFootAndGround(
           attacker,
           atkFoot,
@@ -1383,7 +1547,6 @@ export default function UndergroundArenaPage() {
           const activeTargetMarker = isBodyShot ? defender.bodyTarget : defender.chinTarget
           activeTargetMarker.getWorldPosition(tempTargetPos)
 
-          // 1. Check defender's forearm/glove guard spheres first (real 3D block)
           defender.leftFist.getWorldPosition(tempGuardA)
           defender.rightFist.getWorldPosition(tempGuardB)
           const distToGuard = Math.min(
@@ -1392,8 +1555,8 @@ export default function UndergroundArenaPage() {
           )
           const distToHurtbox = tempStrikePos.distanceTo(tempTargetPos)
 
-          const hurtboxRadius = isBodyShot ? 0.28 : 0.24
-          const guardRadius = beat.defenderMove === 'high_guard_block' ? 0.24 : 0.15
+          const hurtboxRadius = isBodyShot ? 0.29 : 0.25
+          const guardRadius = beat.defenderMove === 'high_guard_block' ? 0.25 : 0.16
 
           const hitGuard = !isEvaded && distToGuard <= guardRadius && distToGuard < distToHurtbox
           const hitClean = !isEvaded && distToHurtbox <= hurtboxRadius
@@ -1433,36 +1596,36 @@ export default function UndergroundArenaPage() {
             defenderDamage.bodyDamage = Math.min(1, defenderDamage.bodyDamage + dmgGain * 1.2)
           }
 
-          // Advance Settling Scores taunt line on Viper's heavy/crushing landed blows
           if (isStory && beat.attackerSide === 'hero' && !isBlocked && hw.severity !== 'light') {
             setStorySubtitle(STORY_LINES[storyLineIdx % STORY_LINES.length])
             storyLineIdx++
           }
 
-          // Rock fighters violently on their feet on heavy/crushing chin shots
           if (!isBlocked && !beat.isKnockdown && !isBodyShot) {
             if (hw.severity === 'crushing' || (hw.severity === 'heavy' && Math.random() < 0.55)) {
               defenderDamage.staggerTimer = STAGGER_DURATION
               defenderDamage.staggerSide = defenderDamage.staggerSide === 1 ? -1 : 1
             }
             if (hw.severity === 'crushing' && Math.random() < 0.72) {
-              spawnFlyingMouthguard(tempContactPos, tempStrikeDir)
+              spawnArmorShard(tempContactPos, tempStrikeDir)
             }
           }
 
           if (!isBlocked) {
-            spawnVisceralSpray(tempContactPos, tempStrikeDir, hw.severity)
-            playBrutalImpact(hw.severity)
+            spawnMechSparks(tempContactPos, tempStrikeDir, hw.severity)
+            playMechImpact(hw.severity)
             camShake =
               hw.severity === 'crushing' ? 0.24 : hw.severity === 'heavy' ? 0.12 : 0.05
             camPunchZoom = hw.severity === 'crushing' ? 6.8 : 3.0
             if (hw.severity === 'crushing') {
-              hitStopTimer = 0.028 // crisp bone-crunch freeze without feeling slow
-              impactFlashAlpha = 0.42
+              hitStopTimer = 0.028
+              impactFlashAlpha = 0.38
             }
           } else {
-            playBrutalImpact('blocked')
-            camShake = 0.045
+            // Metal-on-metal block still throws welding sparks!
+            spawnMechSparks(tempContactPos, tempStrikeDir, 'blocked')
+            playMechImpact('blocked')
+            camShake = 0.05
           }
         }
 
@@ -1474,7 +1637,7 @@ export default function UndergroundArenaPage() {
           playingRef.current
         ) {
           triggeredWavesRef.current.add(slamKey)
-          playBrutalImpact('mat_slam')
+          playMechImpact('mat_slam')
           camShake = 0.15
         }
 
@@ -1497,7 +1660,6 @@ export default function UndergroundArenaPage() {
           }
 
           globalBeatCount++
-          // Hard cap: max 2 knockdowns in the entire bout, spaced at least 24 exchanges apart
           const canKD = totalKnockdowns < MAX_KNOCKDOWNS_PER_BOUT && beatsSinceLastKD >= 24
 
           const shouldInstantCounter =
@@ -1511,7 +1673,6 @@ export default function UndergroundArenaPage() {
             fightPhase = 'exchange'
             phaseTime = 0
           } else {
-            // In Story Mode, Viper dominates (~66%), but Slugger actively fires back (~34%)
             const nextAttacker: 'hero' | 'rival' = isStory
               ? Math.random() < 0.66
                 ? 'hero'
@@ -1529,7 +1690,6 @@ export default function UndergroundArenaPage() {
             const nextDefDmg = nextAttacker === 'hero' ? rivalDamage : heroDamage
             activeExchange = pickNextExchange(nextAttacker, nextDefDmg, false, isStory, canKD)
 
-            // Unpredictable, relentless pacing: chain back-to-back flurries often
             const chainImmediately =
               !beat.isKnockdown &&
               (nextDefDmg.staggerTimer > 0 || Math.random() < (isStory ? 0.68 : 0.52))
@@ -1547,8 +1707,8 @@ export default function UndergroundArenaPage() {
         }
       }
 
-      applyCumulativeBruising(heroMats, heroBaseHeadColors, heroBaseBodyColors, heroDamage)
-      applyCumulativeBruising(rivalMats, rivalBaseHeadColors, rivalBaseBodyColors, rivalDamage)
+      applyMechScorchDamage(heroMats, heroBaseHeadColors, heroBaseBodyColors, heroDamage)
+      applyMechScorchDamage(rivalMats, rivalBaseHeadColors, rivalBaseBodyColors, rivalDamage)
 
       // Anti-clipping separation
       hero.root.updateMatrixWorld(true)
@@ -1559,7 +1719,7 @@ export default function UndergroundArenaPage() {
       const hdx = rivalWorldHip.x - heroWorldHip.x
       const hdz = rivalWorldHip.z - heroWorldHip.z
       const hipDist = Math.hypot(hdx, hdz)
-      const minHipDist = isDefenderDown ? 1.25 : 0.82
+      const minHipDist = isDefenderDown ? 1.28 : 0.86
       if (hipDist < minHipDist && hipDist > 0.001) {
         const push = (minHipDist - hipDist) * 0.52
         const nx = hdx / hipDist
@@ -1714,12 +1874,12 @@ export default function UndergroundArenaPage() {
         lastUiSync = now
         setCurrentTime(t)
         if (isIntro) {
-          setComboLabel(isStory ? 'SETTLING SCORES · LOCKED IN' : 'FIGHTERS READY')
+          setComboLabel(isStory ? 'SETTLING SCORES · LOCKED IN' : 'MECHS ONLINE')
         } else {
-          const statusPrefix = defenderDamage.staggerTimer > 0 ? 'ROCKED · ' : ''
+          const statusPrefix = defenderDamage.staggerTimer > 0 ? 'SYSTEM STAGGER · ' : ''
           setComboLabel(
             fightPhase === 'footwork'
-              ? `${statusPrefix}FOOTWORK · CUTTING OFF THE RING`
+              ? `${statusPrefix}THRUSTERS · CLOSING RANGE`
               : `${statusPrefix}${beat.label}`
           )
         }
@@ -1780,14 +1940,14 @@ export default function UndergroundArenaPage() {
         }}
       />
 
-      {/* Crimson Crushing-Impact Edge Flash */}
+      {/* Amber/Orange Spark Impact Edge Flash */}
       <div
         ref={impactFlashRef}
         style={{
           position: 'absolute',
           inset: 0,
           background:
-            'radial-gradient(circle at center, transparent 42%, rgba(185, 28, 28, 0.72) 100%)',
+            'radial-gradient(circle at center, transparent 42%, rgba(234, 88, 12, 0.72) 100%)',
           opacity: 0,
           pointerEvents: 'none',
         }}
@@ -1846,7 +2006,7 @@ export default function UndergroundArenaPage() {
             style={{
               display: 'inline-block',
               background: 'rgba(0, 0, 0, 0.78)',
-              borderLeft: '4px solid #ef4444',
+              borderLeft: '4px solid #f97316',
               padding: '10px 22px',
               borderRadius: 6,
               color: '#fef08a',
@@ -1898,6 +2058,24 @@ export default function UndergroundArenaPage() {
                 }}
               >
                 {playing ? 'Pause' : 'Play'}
+              </button>
+
+              {/* Environment / Time-of-Day Toggle */}
+              <button
+                onClick={cycleEnvironment}
+                title="Cycle Arena Environment / Time of Day (Key: E)"
+                style={{
+                  background: '#1e293b',
+                  color: '#38bdf8',
+                  border: '1px solid #0284c7',
+                  borderRadius: 8,
+                  padding: '7px 12px',
+                  fontSize: 12,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                Env: {ENV_PRESETS[envKey].label} (E)
               </button>
 
               {/* Settling Scores Story Mode Toggle */}
@@ -2051,14 +2229,14 @@ export default function UndergroundArenaPage() {
                   style={{
                     width: `${Math.min(100, (currentTime / TOTAL_DURATION) * 100)}%`,
                     height: '100%',
-                    background: '#ef4444',
+                    background: '#f97316',
                   }}
                 />
               </div>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ fontSize: 12, color: '#ef4444', fontWeight: 800 }}>{comboLabel}</span>
+              <span style={{ fontSize: 12, color: '#f97316', fontWeight: 800 }}>{comboLabel}</span>
               <button
                 onClick={() => setHudHidden(true)}
                 style={{
