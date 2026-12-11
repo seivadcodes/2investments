@@ -220,7 +220,7 @@ const STRIKE_SPECS: Partial<Record<AnimState, StrikeSpec>> = {
     windows: [[0.24, 0.5]],
   },
   roundhouse_kick: {
-    duration: 0.48,
+    duration: 0.65,
     staminaCost: 18,
     damage: 24,
     hitStop: 0.062,
