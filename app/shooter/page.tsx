@@ -28,6 +28,8 @@ import {
   ImpactSeverity,
 } from '../../boxing/directorBot'
 import {
+  BracketSlot,
+  FighterRecord,
   TournamentEngine,
   TournamentFormat,
 } from '../../boxing/tournamentEngine'
@@ -258,6 +260,15 @@ interface HudSnapshot {
   roundTime: number
   statusText: string
   preFightVisible: boolean
+  bracketSlots: BracketSlot[]
+  standings: FighterRecord[]
+  history: {
+    boutNumber: number
+    roundLabel: string
+    winnerName: string
+    loserName: string
+    durationSec: number
+  }[]
   hero: FighterHudCard
   rival: FighterHudCard
 }
@@ -408,12 +419,69 @@ function resolveBodySeparation(a: FighterAgent, b: FighterAgent) {
   }
 }
 
+function BracketMatchBox({
+  slot,
+  highlightHeroId,
+  highlightRivalId,
+}: {
+  slot: BracketSlot
+  highlightHeroId: string
+  highlightRivalId: string
+}) {
+  const renderRow = (p: Participant, side: 'A' | 'B') => {
+    const isWon = slot.winnerId === p.id
+    const isLost = slot.loserId === p.id
+    const isFightingNow =
+      slot.isActive || p.id === highlightHeroId || p.id === highlightRivalId
+
+    return (
+      <div
+        className={`flex items-center justify-between gap-2 px-2 py-1 rounded text-[11px] ${
+          isWon
+            ? 'bg-emerald-950/70 border border-emerald-400/50 text-emerald-200 font-bold'
+            : isLost
+              ? 'bg-black/40 text-slate-500 line-through opacity-60'
+              : isFightingNow
+                ? 'bg-amber-500/20 border border-amber-400/50 text-white font-semibold'
+                : 'bg-white/5 text-slate-200'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <img
+            src={getBotPortrait(p)}
+            alt={p.archetype.name}
+            className="w-5 h-5 rounded object-cover shrink-0 border border-white/15"
+          />
+          <span className="truncate">{p.archetype.name}</span>
+        </div>
+        <span className="text-[9px] font-black uppercase shrink-0">
+          {isWon ? 'ADV' : isLost ? 'KO' : side === 'A' ? 'L' : 'R'}
+        </span>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className={`rounded-lg p-1.5 border space-y-1 ${
+        slot.isActive
+          ? 'bg-amber-950/35 border-amber-400 shadow-md shadow-amber-500/10'
+          : 'bg-slate-900/80 border-white/10'
+      }`}
+    >
+      {renderRow(slot.fighterA, 'A')}
+      {renderRow(slot.fighterB, 'B')}
+    </div>
+  )
+}
+
 export default function UrcArenaPage() {
   const mountRef = useRef<HTMLDivElement>(null)
   const impactFlashRef = useRef<HTMLDivElement>(null)
 
   const [playing, setPlaying] = useState(true)
   const [hudHidden, setHudHidden] = useState(false)
+  const [bracketOpen, setBracketOpen] = useState(true)
   const [audioEnabled, setAudioEnabled] = useState(true)
   const [audioUnlocked, setAudioUnlocked] = useState(false)
   const [playbackSpeed, setPlaybackSpeed] = useState(1)
@@ -440,12 +508,17 @@ export default function UrcArenaPage() {
     roundTime: 0,
     statusText: `${initialSnap.roundLabel} — ${initialBout.fighterA.archetype.name} VS ${initialBout.fighterB.archetype.name}`,
     preFightVisible: true,
+    bracketSlots: initialSnap.bracketSlots,
+    standings: initialSnap.standings,
+    history: initialSnap.history,
     hero: buildFighterCard(initialBout.fighterA, '', 0),
     rival: buildFighterCard(initialBout.fighterB, '', 0),
   }))
 
   const playingRef = useRef(playing)
   playingRef.current = playing
+  const bracketOpenRef = useRef(bracketOpen)
+  bracketOpenRef.current = bracketOpen
   const audioEnabledRef = useRef(audioEnabled)
   audioEnabledRef.current = audioEnabled
   const speedRef = useRef(playbackSpeed)
@@ -555,6 +628,7 @@ export default function UrcArenaPage() {
         setPlaying((p) => !p)
       }
       if (e.code === 'KeyH') setHudHidden((h) => !h)
+      if (e.code === 'KeyB') setBracketOpen((b) => !b)
       if (e.code === 'KeyE') {
         setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
       }
@@ -885,6 +959,7 @@ export default function UrcArenaPage() {
         engine.reset(nextFmt, PARTICIPANTS)
         const b = engine.getCurrentBout()
         loadBoutIntoArena(b.fighterA, b.fighterB)
+        setBracketOpen(true)
       }
 
       if (clashCooldown > 0) clashCooldown -= rawDt
@@ -892,7 +967,7 @@ export default function UrcArenaPage() {
       let simDt = 0
       if (hitStopTimer > 0) {
         hitStopTimer -= rawDt
-      } else if (playingRef.current) {
+      } else if (playingRef.current && !bracketOpenRef.current) {
         if (preFightTimer > 0) {
           preFightTimer = Math.max(0, preFightTimer - rawDt)
         } else {
@@ -1066,7 +1141,10 @@ export default function UrcArenaPage() {
           upNextText: snap.upNextText,
           roundTime,
           statusText,
-          preFightVisible: preFightTimer > 0,
+          preFightVisible: preFightTimer > 0 && !bracketOpenRef.current,
+          bracketSlots: snap.bracketSlots,
+          standings: snap.standings,
+          history: snap.history,
           hero: {
             name: hero.profile.name,
             codeName: hero.profile.archetype.name,
@@ -1119,6 +1197,11 @@ export default function UrcArenaPage() {
   const formatClock = (sec: number) =>
     `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
 
+  const leftSlots = hud.bracketSlots.filter((s) => s.side === 'left')
+  const rightSlots = hud.bracketSlots.filter((s) => s.side === 'right')
+  const finalSlots = hud.bracketSlots.filter((s) => s.side === 'final')
+  const topStandings = hud.standings.filter((r) => r.wins > 0 || r.losses > 0).slice(0, 12)
+
   return (
     <div className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-black overflow-hidden font-sans select-none text-white">
       <div
@@ -1138,8 +1221,181 @@ export default function UrcArenaPage() {
         }}
       />
 
+      {/* Left-to-Center-to-Right Bracket Tree + Live Standings Overlay */}
+      {!hudHidden && bracketOpen && (
+        <div className="absolute inset-0 z-30 bg-slate-950/90 backdrop-blur-md p-4 md:p-6 flex flex-col justify-between overflow-y-auto">
+          {/* Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/15">
+            <div>
+              <div className="text-[11px] font-black tracking-[0.22em] text-amber-400 uppercase">
+                URC · {hud.formatLabel} · {hud.roundLabel}
+              </div>
+              <div className="text-sm text-slate-300 mt-0.5">{hud.upNextText}</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={cycleTournamentFormat}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/50"
+              >
+                Switch Format (T)
+              </button>
+              <button
+                onClick={() => setBracketOpen(false)}
+                className="px-4 py-1.5 rounded-lg text-xs font-black bg-emerald-500 text-black uppercase tracking-wider"
+              >
+                Enter Cage (B)
+              </button>
+            </div>
+          </div>
+
+          {/* Main Grid: Left Branch -> Center Matchup/Final -> Right Branch + Standings */}
+          <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.15fr_1fr_0.85fr] gap-4 my-4 flex-1 min-h-0">
+            {/* LEFT SIDE MATCHUPS */}
+            <div className="bg-black/40 border border-sky-400/25 rounded-xl p-3 flex flex-col">
+              <div className="text-[10px] font-black uppercase tracking-widest text-sky-400 mb-2">
+                LEFT CONFERENCE ({leftSlots.length})
+              </div>
+              <div className="space-y-2 overflow-y-auto pr-1 flex-1">
+                {leftSlots.length > 0 ? (
+                  leftSlots.map((slot) => (
+                    <BracketMatchBox
+                      key={slot.id}
+                      slot={slot}
+                      highlightHeroId={hud.hero.name}
+                      highlightRivalId={hud.rival.name}
+                    />
+                  ))
+                ) : (
+                  <div className="text-xs text-slate-500 py-6 text-center">
+                    ADVANCING TO FINALS
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* CENTER ACTIVE / FINAL SHOWCASE */}
+            <div className="bg-gradient-to-b from-amber-950/35 via-slate-900/80 to-slate-950/90 border border-amber-400/40 rounded-xl p-4 flex flex-col justify-center items-center text-center">
+              <div className="text-[10px] font-black uppercase tracking-[0.25em] text-amber-400 mb-1">
+                {finalSlots.length > 0 ? 'URC CHAMPIONSHIP FINALE' : `ACTIVE BOUT #${hud.boutNumber}`}
+              </div>
+              <div className="text-xs text-slate-300 mb-4">{hud.roundLabel}</div>
+
+              <div className="w-full grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+                <div className="flex flex-col items-center bg-sky-950/40 border border-sky-400/35 rounded-xl p-3">
+                  {hud.hero.portraitUrl && (
+                    <img
+                      src={hud.hero.portraitUrl}
+                      alt={hud.hero.name}
+                      className="w-16 h-16 rounded-lg object-cover border border-sky-400/50 mb-2"
+                    />
+                  )}
+                  <div className="text-sm font-black text-white truncate max-w-full">
+                    {hud.hero.codeName}
+                  </div>
+                  <div className="text-[10px] text-sky-300 uppercase truncate max-w-full">
+                    {hud.hero.specialty}
+                  </div>
+                </div>
+
+                <div className="text-2xl font-black italic text-amber-400">VS</div>
+
+                <div className="flex flex-col items-center bg-orange-950/40 border border-orange-500/35 rounded-xl p-3">
+                  {hud.rival.portraitUrl && (
+                    <img
+                      src={hud.rival.portraitUrl}
+                      alt={hud.rival.name}
+                      className="w-16 h-16 rounded-lg object-cover border border-orange-500/50 mb-2"
+                    />
+                  )}
+                  <div className="text-sm font-black text-white truncate max-w-full">
+                    {hud.rival.codeName}
+                  </div>
+                  <div className="text-[10px] text-orange-400 uppercase truncate max-w-full">
+                    {hud.rival.specialty}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 text-[11px] text-slate-300">
+                {hud.remainingCount} BOTS REMAINING IN CURRENT RUN
+              </div>
+            </div>
+
+            {/* RIGHT SIDE MATCHUPS */}
+            <div className="bg-black/40 border border-orange-500/25 rounded-xl p-3 flex flex-col">
+              <div className="text-[10px] font-black uppercase tracking-widest text-orange-400 mb-2 text-right">
+                RIGHT CONFERENCE ({rightSlots.length})
+              </div>
+              <div className="space-y-2 overflow-y-auto pr-1 flex-1">
+                {rightSlots.length > 0 ? (
+                  rightSlots.map((slot) => (
+                    <BracketMatchBox
+                      key={slot.id}
+                      slot={slot}
+                      highlightHeroId={hud.hero.name}
+                      highlightRivalId={hud.rival.name}
+                    />
+                  ))
+                ) : (
+                  <div className="text-xs text-slate-500 py-6 text-center">
+                    ADVANCING TO FINALS
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* STANDINGS & RECENT KOs */}
+            <div className="bg-black/50 border border-white/15 rounded-xl p-3 flex flex-col min-h-0">
+              <div className="text-[10px] font-black uppercase tracking-widest text-amber-400 mb-2">
+                URC STANDINGS & KOs
+              </div>
+              <div className="space-y-1.5 overflow-y-auto flex-1 pr-1">
+                {topStandings.length > 0 ? (
+                  topStandings.map((row, idx) => (
+                    <div
+                      key={row.id}
+                      className="flex items-center justify-between text-[11px] bg-white/5 rounded px-2 py-1"
+                    >
+                      <span className="truncate font-semibold text-slate-200">
+                        #{idx + 1} {row.codeName}
+                      </span>
+                      <span className="text-[10px] font-mono text-emerald-300 shrink-0 ml-2">
+                        {row.wins}W-{row.losses}L · {row.kos}KO
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-xs text-slate-500 py-4 text-center">
+                    NO BOUTS COMPLETED YET
+                  </div>
+                )}
+
+                {hud.history.length > 0 && (
+                  <div className="pt-2 mt-2 border-t border-white/10 space-y-1">
+                    <div className="text-[9px] font-bold uppercase tracking-widest text-slate-400">
+                      RECENT RESULTS
+                    </div>
+                    {hud.history.slice(0, 6).map((h) => (
+                      <div key={h.boutNumber} className="text-[10px] text-slate-300 truncate">
+                        <span className="text-emerald-400 font-bold">{h.winnerName}</span> KO{' '}
+                        <span className="text-slate-500">{h.loserName}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="text-center text-[11px] text-slate-400">
+            Press <span className="text-white font-bold">B</span> anytime to toggle bracket/standings ·
+            Press <span className="text-white font-bold">T</span> to switch tournament format
+          </div>
+        </div>
+      )}
+
       {/* Pre-Fight URC VS Face-Off Card */}
-      {!hudHidden && hud.preFightVisible && (
+      {!hudHidden && !bracketOpen && hud.preFightVisible && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 backdrop-blur-[2px] z-20 px-4">
           <div className="w-full max-w-3xl bg-slate-950/90 border border-amber-500/40 rounded-2xl p-6 shadow-2xl">
             <div className="text-center mb-4">
@@ -1152,7 +1408,6 @@ export default function UrcArenaPage() {
             </div>
 
             <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-4">
-              {/* Corner A */}
               <div className="flex items-center gap-3.5 bg-sky-950/35 border border-sky-400/30 rounded-xl p-3">
                 {hud.hero.portraitUrl && (
                   <img
@@ -1171,14 +1426,12 @@ export default function UrcArenaPage() {
                 </div>
               </div>
 
-              {/* Center VS */}
               <div className="flex flex-col items-center justify-center px-2">
                 <span className="text-3xl font-black italic tracking-tighter text-amber-400">
                   VS
                 </span>
               </div>
 
-              {/* Corner B */}
               <div className="flex items-center justify-end gap-3.5 bg-orange-950/35 border border-orange-500/30 rounded-xl p-3 text-right">
                 <div className="min-w-0">
                   <div className="text-[10px] font-bold uppercase tracking-widest text-orange-400">
@@ -1209,7 +1462,6 @@ export default function UrcArenaPage() {
       {!hudHidden && (
         <>
           <div className="pointer-events-none absolute top-4 left-6 right-6 flex items-start justify-between gap-6 z-10">
-            {/* Corner A Bar + Portrait */}
             <div className="w-2/5 max-w-md bg-black/70 backdrop-blur-md border border-sky-400/30 rounded-lg p-2.5 flex items-center gap-3">
               {hud.hero.portraitUrl && (
                 <img
@@ -1241,7 +1493,6 @@ export default function UrcArenaPage() {
               </div>
             </div>
 
-            {/* Center URC Tournament Scoreboard */}
             <div className="flex flex-col items-center bg-black/75 backdrop-blur-md border border-amber-500/30 rounded-lg px-5 py-2 min-w-[260px]">
               <span className="text-[10px] uppercase tracking-widest text-amber-400 font-bold">
                 URC · {hud.roundLabel} · BOUT #{hud.boutNumber}
@@ -1255,7 +1506,6 @@ export default function UrcArenaPage() {
               </span>
             </div>
 
-            {/* Corner B Bar + Portrait */}
             <div className="w-2/5 max-w-md bg-black/70 backdrop-blur-md border border-orange-500/30 rounded-lg p-2.5 flex items-center justify-end gap-3">
               <div className="flex-1 min-w-0">
                 <div className="flex justify-between text-xs uppercase tracking-wider mb-1">
@@ -1288,7 +1538,6 @@ export default function UrcArenaPage() {
             </div>
           </div>
 
-          {/* Bottom Controls + Camera Dock */}
           <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-2 bg-black/80 backdrop-blur-md border border-white/15 rounded-xl px-3 py-2 max-w-[95vw] z-10">
             <button
               onClick={() => setPlaying((p) => !p)}
@@ -1297,6 +1546,12 @@ export default function UrcArenaPage() {
               }`}
             >
               {playing ? 'Pause' : 'Play'}
+            </button>
+            <button
+              onClick={() => setBracketOpen((b) => !b)}
+              className="px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/50"
+            >
+              Bracket & Standings (B)
             </button>
             <button
               onClick={cycleTournamentFormat}
