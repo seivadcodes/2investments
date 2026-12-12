@@ -227,7 +227,17 @@ const STRIKE_SPECS: Partial<Record<AnimState, StrikeSpec>> = {
     target: 'head',
     hand: 'rightFoot',
     severity: 'crushing',
-    windows: [[0.24, 0.54]],
+    windows: [[0.32, 0.56]],
+  },
+  front_kick: {
+    duration: 0.62,
+    staminaCost: 16,
+    damage: 22,
+    hitStop: 0.058,
+    target: 'head',
+    hand: 'rightFoot',
+    severity: 'crushing',
+    windows: [[0.28, 0.52]],
   },
   low_sweep: {
     duration: 0.48,
@@ -415,9 +425,10 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
 
   if (dist > 1.15 && dist < 1.55 && Math.random() < 0.65) {
     const kickChoice = pickWeighted<AnimState>([
-      ['roundhouse_kick', (self.profile.moveWeights.roundhouse_kick ?? 2) * 1.4],
-      ['low_sweep', (self.profile.moveWeights.low_sweep ?? 1.5) * 1.3],
-      ['walk_natural', 1.8],
+      ['roundhouse_kick', (self.profile.moveWeights.roundhouse_kick ?? 2) * 1.3],
+      ['front_kick', (self.profile.moveWeights.front_kick ?? 1.8) * 1.4],
+      ['low_sweep', (self.profile.moveWeights.low_sweep ?? 1.5) * 1.2],
+      ['walk_natural', 1.6],
     ])
     setFighterAction(self, kickChoice, STRIKE_SPECS[kickChoice]?.duration ?? 0.28)
     return
@@ -558,7 +569,6 @@ export default function UrcArenaPage() {
   const impactFlashRef = useRef<HTMLDivElement>(null)
 
   const [mounted, setMounted] = useState(false)
-  // Start in setup/bracket review mode so user can choose format/fighters without instant round start
   const [setupOpen, setSetupOpen] = useState(true)
   const [playing, setPlaying] = useState(false)
   const [hudHidden, setHudHidden] = useState(false)
@@ -1163,7 +1173,7 @@ export default function UrcArenaPage() {
         }
 
         const clampedT = spec ? Math.min(f.actionTime, f.actionDuration * 0.995) : f.actionTime
-        const blendRate = 1 - Math.exp(-32 * Math.max(simDt, 0.008))
+        const blendRate = 1 - Math.exp(-48 * Math.max(simDt, 0.008))
         const stanceFoot = applyBoxerPose(f.rig, clampedT, f.mode, blendRate, undefined, strikeTarget, {
           staggerProgress: f.staggerProgress,
           staggerSide: f.staggerSide,
@@ -1331,10 +1341,9 @@ export default function UrcArenaPage() {
         }}
       />
 
-      {/* Format Selection & Bracket Setup Overlay (Opens First + Lets You Pick Format Before Fighting) */}
+      {/* Format Selection & Bracket Setup Overlay */}
       {!hudHidden && setupOpen && (
         <div className="absolute inset-0 z-30 bg-slate-950/90 backdrop-blur-md p-4 md:p-6 flex flex-col justify-between overflow-y-auto">
-          {/* Header & Format Selector Pills */}
           <div className="space-y-3 pb-3 border-b border-white/15">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -1383,9 +1392,7 @@ export default function UrcArenaPage() {
             </div>
           </div>
 
-          {/* Bracket Tree + Standings Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.1fr_1fr_0.85fr] gap-4 my-4 flex-1 min-h-0">
-            {/* LEFT CONFERENCE */}
             <div className="bg-black/40 border border-sky-400/25 rounded-xl p-3 flex flex-col min-h-0">
               <div className="text-[10px] font-black uppercase tracking-widest text-sky-400 mb-2">
                 LEFT CONFERENCE ({leftSlots.length})
@@ -1409,7 +1416,6 @@ export default function UrcArenaPage() {
               </div>
             </div>
 
-            {/* CENTER ACTIVE / FINAL SHOWCASE */}
             <div className="bg-gradient-to-b from-amber-950/35 via-slate-900/80 to-slate-950/90 border border-amber-400/40 rounded-xl p-4 flex flex-col justify-center items-center text-center">
               <div className="text-[10px] font-black uppercase tracking-[0.25em] text-amber-400">
                 {finalSlots.length > 0 ? 'URC CHAMPIONSHIP FINALE' : `STAGED BOUT #${hud.boutNumber}`}
@@ -1443,7 +1449,6 @@ export default function UrcArenaPage() {
               <div className="mt-3 text-[11px] text-slate-300">{hud.upNextText}</div>
             </div>
 
-            {/* RIGHT CONFERENCE */}
             <div className="bg-black/40 border border-orange-500/25 rounded-xl p-3 flex flex-col min-h-0">
               <div className="text-[10px] font-black uppercase tracking-widest text-orange-400 mb-2 text-right">
                 RIGHT CONFERENCE ({rightSlots.length})
@@ -1467,7 +1472,6 @@ export default function UrcArenaPage() {
               </div>
             </div>
 
-            {/* STANDINGS & RECENT KOs */}
             <div className="bg-black/50 border border-white/15 rounded-xl p-3 flex flex-col min-h-0">
               <div className="text-[10px] font-black uppercase tracking-widest text-amber-400 mb-2">
                 URC STANDINGS & KOs

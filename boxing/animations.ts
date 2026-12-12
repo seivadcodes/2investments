@@ -749,7 +749,7 @@ export function applyBoxerPose(
     lShZ = 0.14 + parry * 0.16
     lElbX = -1.46 + parry * 0.36
     lWriZ = parry * 0.32
-} else if (mode === 'roundhouse_kick') {
+  } else if (mode === 'roundhouse_kick') {
     activeStanceFoot = isOrtho ? 'left' : 'right'
     const u = normU(0.65)
 
@@ -798,7 +798,57 @@ export function applyBoxerPose(
     lElbX = -1.85 + (!isOrtho ? 0.65 * snap : 0)
     rShX = -1.25 + (isOrtho ? 1.05 * snap : 0)
     rElbX = -1.85 + (isOrtho ? 0.65 * snap : 0)
-  
+  } else if (mode === 'front_kick') {
+    activeStanceFoot = isOrtho ? 'left' : 'right'
+    const u = normU(0.62)
+
+    // 0.00-0.22 chamber knee | 0.22-0.46 thrust to face | 0.54-1.00 retract
+    const chamber = smoothstep(0.0, 0.22, u) * (1 - smoothstep(0.68, 1.0, u))
+    const thrust = smoothstep(0.2, 0.44, u) * (1 - smoothstep(0.54, 0.82, u))
+
+    // Square hips & lean torso back for high-kick counterbalance
+    hipY = standHipY - 0.14 * thrust
+    hipZ = 0.06 * thrust
+    hipRotY = THREE.MathUtils.lerp(-0.36 * s, 0.04 * s, Math.max(chamber, thrust))
+    hipRotZ = 0.08 * s * thrust
+    lSpineRotX = 0.04 - 0.78 * thrust
+    lSpineRotY = 0.08 * s * thrust
+    chestRotX = 0.06 - 0.12 * thrust
+    neckRotX = -0.14 + 0.32 * thrust
+
+    // Kicking leg: tight high chamber -> full straight-leg snap (-2.4 rad)
+    const kHipX = -(1.45 * chamber + 0.95 * thrust)
+    const kHipY = -0.04 * s * thrust
+    const kHipZ = 0.34 * s * thrust
+    const kKneeX = 1.85 * chamber - 1.9 * thrust
+
+    if (isOrtho) {
+      lHipX = -0.26 - 0.06 * thrust
+      lKneeX = 0.36 + 0.14 * thrust
+      lHeelLift = 0.08 * thrust
+
+      rHipX = kHipX
+      rHipY = kHipY
+      rHipZ = kHipZ
+      rKneeX = kKneeX
+      rHeelLift = -0.25 * thrust
+    } else {
+      rHipX = -0.26 - 0.06 * thrust
+      rKneeX = 0.36 + 0.14 * thrust
+      rHeelLift = 0.08 * thrust
+
+      lHipX = kHipX
+      lHipY = kHipY
+      lHipZ = kHipZ
+      lKneeX = kKneeX
+      lHeelLift = -0.25 * thrust
+    }
+
+    // Tight guard + slight rear-arm whip for balance
+    lShX = -0.92 + (!isOrtho ? 0.55 * thrust : 0)
+    lElbX = -1.52 + (!isOrtho ? 0.35 * thrust : 0)
+    rShX = -0.76 + (isOrtho ? 0.55 * thrust : 0)
+    rElbX = -2.16 + (isOrtho ? 0.45 * thrust : 0)
   } else if (mode === 'low_sweep') {
     activeStanceFoot = 'left'
     const u = normU(0.48)
