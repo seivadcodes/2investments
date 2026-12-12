@@ -423,18 +423,18 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
     return
   }
 
-  if (dist > 1.15 && dist < 1.55 && Math.random() < 0.65) {
+  if (dist > 0.98 && dist < 1.65 && Math.random() < 0.72) {
     const kickChoice = pickWeighted<AnimState>([
+      ['front_kick', (self.profile.moveWeights.front_kick ?? 2.4) * 1.5],
       ['roundhouse_kick', (self.profile.moveWeights.roundhouse_kick ?? 2) * 1.3],
-      ['front_kick', (self.profile.moveWeights.front_kick ?? 1.8) * 1.4],
-      ['low_sweep', (self.profile.moveWeights.low_sweep ?? 1.5) * 1.2],
-      ['walk_natural', 1.6],
+      ['low_sweep', (self.profile.moveWeights.low_sweep ?? 1.5) * 1.1],
+      ['walk_natural', 1.2],
     ])
     setFighterAction(self, kickChoice, STRIKE_SPECS[kickChoice]?.duration ?? 0.28)
     return
   }
 
-  if (dist >= 1.55) {
+  if (dist >= 1.65) {
     setFighterAction(self, 'walk_natural', 0.3)
     return
   }
@@ -1173,7 +1173,11 @@ export default function UrcArenaPage() {
         }
 
         const clampedT = spec ? Math.min(f.actionTime, f.actionDuration * 0.995) : f.actionTime
-        const blendRate = 1 - Math.exp(-48 * Math.max(simDt, 0.008))
+        const isSnapKick = f.mode === 'front_kick' || f.mode === 'roundhouse_kick'
+        const blendRate = isSnapKick
+          ? 1 - Math.exp(-90 * Math.max(simDt, 0.008))
+          : 1 - Math.exp(-48 * Math.max(simDt, 0.008))
+
         const stanceFoot = applyBoxerPose(f.rig, clampedT, f.mode, blendRate, undefined, strikeTarget, {
           staggerProgress: f.staggerProgress,
           staggerSide: f.staggerSide,

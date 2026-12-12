@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import { BoxerRig } from '../../boxing/types'
 import { PARTICIPANTS } from '../../boxing/characters'
 import { buildBoxer } from '../../boxing/buildBoxer'
@@ -25,6 +26,23 @@ const ARENA_RADIUS = 4.5
 const RING_WALK_LIMIT = 3.25
 
 type StanceFoot = 'left' | 'right' | 'none'
+type GizmoMode = 'rotate' | 'translate' | 'off'
+
+type BoneKey =
+  | 'hips'
+  | 'lowerSpine'
+  | 'chest'
+  | 'neck'
+  | 'leftShoulder'
+  | 'leftElbow'
+  | 'rightShoulder'
+  | 'rightElbow'
+  | 'leftHip'
+  | 'leftKnee'
+  | 'leftAnkle'
+  | 'rightHip'
+  | 'rightKnee'
+  | 'rightAnkle'
 
 interface Vec3 {
   x: number
@@ -73,6 +91,23 @@ const JOINT_GROUPS: { id: JointGroupId; label: string }[] = [
   { id: 'leftLeg', label: 'Left Leg' },
   { id: 'rightLeg', label: 'Right Leg' },
 ]
+
+const BONE_TO_GROUP: Record<BoneKey, JointGroupId> = {
+  hips: 'hips',
+  lowerSpine: 'spine',
+  chest: 'spine',
+  neck: 'spine',
+  leftShoulder: 'leftArm',
+  leftElbow: 'leftArm',
+  rightShoulder: 'rightArm',
+  rightElbow: 'rightArm',
+  leftHip: 'leftLeg',
+  leftKnee: 'leftLeg',
+  leftAnkle: 'leftLeg',
+  rightHip: 'rightLeg',
+  rightKnee: 'rightLeg',
+  rightAnkle: 'rightLeg',
+}
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -172,6 +207,26 @@ function samplePoseFromRig(rig: BoxerRig): PoseData {
   }
 }
 
+/** Clamp hip offset so the body stays within natural leg reach of the pinned foot */
+function clampHipToLegReach(p: PoseData, rig: BoxerRig | null, stanceFoot: StanceFoot): PoseData {
+  if (!rig || stanceFoot === 'none') return p
+  const maxLeg = (rig.archetype.thighLen + rig.archetype.shinLen) * 0.98
+  const maxHoriz = maxLeg * 0.62
+
+  const horizDist = Math.hypot(p.hipPos.x, p.hipPos.z)
+  if (horizDist > maxHoriz) {
+    const scale = maxHoriz / horizDist
+    p.hipPos.x = round3(p.hipPos.x * scale)
+    p.hipPos.z = round3(p.hipPos.z * scale)
+  }
+
+  // Max vertical height shrinks as you lean/step horizontally (Pythagorean leg reach)
+  const clampedHoriz = Math.hypot(p.hipPos.x, p.hipPos.z)
+  const maxY = Math.sqrt(Math.max(0.15, maxLeg * maxLeg - clampedHoriz * clampedHoriz)) + 0.05
+  p.hipPos.y = round3(Math.max(0.24, Math.min(maxY, p.hipPos.y)))
+  return p
+}
+
 function applyPoseDataToRig(rig: BoxerRig, p: PoseData) {
   rig.hips.position.set(p.hipPos.x, p.hipPos.y, p.hipPos.z)
   rig.hips.rotation.set(p.hips.x, p.hips.y, p.hips.z)
@@ -227,7 +282,7 @@ function interpolateKeyframes(
     if (u >= a.u && u <= b.u) {
       const span = Math.max(0.0001, b.u - a.u)
       const rawT = (u - a.u) / span
-      const t = rawT * rawT * (3 - 2 * rawT) // smoothstep
+      const t = rawT * rawT * (3 - 2 * rawT)
       return {
         stanceFoot: rawT < 0.5 ? a.stanceFoot : b.stanceFoot,
         pose: {
@@ -300,6 +355,9 @@ export default function UrcAnimatorPage() {
   const [envKey, setEnvKey] = useState<EnvPresetKey>('underground')
   const [activeGroup, setActiveGroup] = useState<JointGroupId>('rightLeg')
   const [stanceFoot, setStanceFoot] = useState<StanceFoot>('left')
+  const [lockFoot, setLockFoot] = useState(true)
+  const [selectedBone, setSelectedBone] = useState<BoneKey | null>('rightHip')
+  const [gizmoMode, setGizmoMode] = useState<GizmoMode>('rotate')
   const [copyStatus, setCopyStatus] = useState<string | null>(null)
 
   const [currentPose, setCurrentPose] = useState<PoseData>(() => defaultIdlePose())
@@ -327,16 +385,27 @@ export default function UrcAnimatorPage() {
   poseRef.current = currentPose
   const stanceFootRef = useRef(stanceFoot)
   stanceFootRef.current = stanceFoot
+  const lockFootRef = useRef(lockFoot)
+  lockFootRef.current = lockFoot
+  const selectedBoneRef = useRef(selectedBone)
+  selectedBoneRef.current = selectedBone
+  const gizmoModeRef = useRef(gizmoMode)
+  gizmoModeRef.current = gizmoMode
   const keyframesRef = useRef(keyframes)
   keyframesRef.current = keyframes
   const rigRef = useRef<BoxerRig | null>(null)
+  const isGizmoDraggingRef = useRef(false)
+  const resetPinNonceRef = useRef(0)
 
   const updatePose = (updater: (p: PoseData) => void) => {
     setPlaying(false)
     setCurrentPose((prev) => {
       const next = clonePose(prev)
       updater(next)
-      // Auto-update keyframe if we are sitting directly on one
+      if (lockFootRef.current) {
+        clampHipToLegReach(next, rigRef.current, stanceFootRef.current)
+      }
+      poseRef.current = next
       const curU = uRef.current
       setKeyframes((kfs) =>
         kfs.map((kf) =>
@@ -392,16 +461,19 @@ export default function UrcAnimatorPage() {
   }
 
   const resetCurrentPoseToIdle = () => {
-    const idle = defaultIdlePose()
     if (rigRef.current) {
       applyBoxerPose(rigRef.current, 0, 'idle_guard', 1, undefined, undefined, {
         stanceSign: 1,
       })
       const sampled = samplePoseFromRig(rigRef.current)
       setCurrentPose(sampled)
+      poseRef.current = sampled
+      resetPinNonceRef.current++
       return
     }
+    const idle = defaultIdlePose()
     setCurrentPose(idle)
+    poseRef.current = idle
   }
 
   const buildExportJson = () => {
@@ -443,6 +515,24 @@ export default function UrcAnimatorPage() {
     a.click()
     URL.revokeObjectURL(url)
   }
+
+  // Hotkeys: E = Rotate, W = Move (Translate), Q = Off
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+      if (e.code === 'KeyE') setGizmoMode('rotate')
+      if (e.code === 'KeyW') {
+        if (!selectedBoneRef.current) {
+          setSelectedBone('hips')
+          setActiveGroup('hips')
+        }
+        setGizmoMode('translate')
+      }
+      if (e.code === 'KeyQ') setGizmoMode('off')
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   useEffect(() => {
     const mount = mountRef.current
@@ -505,8 +595,158 @@ export default function UrcAnimatorPage() {
       -Math.PI * 0.5
     )
 
+    // Map bone keys to actual THREE.Group objects on the rig
+    const boneMap: Record<BoneKey, THREE.Group> = {
+      hips: rig.hips,
+      lowerSpine: rig.lowerSpine,
+      chest: rig.chest,
+      neck: rig.neck,
+      leftShoulder: rig.leftShoulder,
+      leftElbow: rig.leftElbow,
+      rightShoulder: rig.rightShoulder,
+      rightElbow: rig.rightElbow,
+      leftHip: rig.leftHip,
+      leftKnee: rig.leftKnee,
+      leftAnkle: rig.leftAnkle,
+      rightHip: rig.rightHip,
+      rightKnee: rig.rightKnee,
+      rightAnkle: rig.rightAnkle,
+    }
+    const objToBoneKey = new Map<THREE.Object3D, BoneKey>()
+    ;(Object.keys(boneMap) as BoneKey[]).forEach((k) => {
+      objToBoneKey.set(boneMap[k], k)
+    })
+
+    // Record resting local position of every bone so translate-gizmo drags stay attached
+    const restLocalPos = new Map<BoneKey, THREE.Vector3>()
+    ;(Object.keys(boneMap) as BoneKey[]).forEach((k) => {
+      restLocalPos.set(k, boneMap[k].position.clone())
+    })
+
+    // Setup TransformControls (Gizmos)
+    const tc = new TransformControls(camera, renderer.domElement)
+    tc.setSpace('local')
+    tc.setSize(0.75)
+    const tcHelper =
+      typeof (tc as unknown as { getHelper?: () => THREE.Object3D }).getHelper === 'function'
+        ? (tc as unknown as { getHelper: () => THREE.Object3D }).getHelper()
+        : (tc as unknown as THREE.Object3D)
+    scene.add(tcHelper)
+
+    const dragStartWorldPos = new THREE.Vector3()
+    const dragStartQuat = new THREE.Quaternion()
+
+    tc.addEventListener('dragging-changed', (event) => {
+      const dragging = Boolean((event as { value?: boolean }).value)
+      isGizmoDraggingRef.current = dragging
+      const activeBone = selectedBoneRef.current
+      if (dragging && activeBone && activeBone !== 'hips') {
+        const obj = boneMap[activeBone]
+        obj.getWorldPosition(dragStartWorldPos)
+        obj.getWorldQuaternion(dragStartQuat)
+      }
+    })
+
+    tc.addEventListener('objectChange', () => {
+      if (!isGizmoDraggingRef.current) return
+      setPlaying(false)
+
+      const activeBone = selectedBoneRef.current
+      if (activeBone && activeBone !== 'hips' && gizmoModeRef.current === 'translate') {
+        const obj = boneMap[activeBone]
+        const restPos = restLocalPos.get(activeBone)
+        const currentWorldPos = new THREE.Vector3()
+        obj.getWorldPosition(currentWorldPos)
+
+        // Restore resting local position so bone length is preserved, and tilt toward drag offset
+        if (restPos) {
+          obj.position.copy(restPos)
+        }
+        obj.updateMatrixWorld(true)
+
+        const parentObj = obj.parent
+        const originWorld = new THREE.Vector3()
+        obj.getWorldPosition(originWorld)
+
+        const dragVec = currentWorldPos.clone().sub(originWorld)
+        if (dragVec.lengthSq() > 1e-6 && parentObj) {
+          const toStart = dragStartWorldPos.clone().sub(originWorld)
+          const toNow = currentWorldPos.clone().sub(originWorld)
+          if (toStart.lengthSq() > 1e-6 && toNow.lengthSq() > 1e-6) {
+            const deltaQuat = new THREE.Quaternion().setFromUnitVectors(
+              toStart.normalize(),
+              toNow.normalize()
+            )
+            const nextWorldQuat = deltaQuat.multiply(dragStartQuat)
+            const parentWorldQuat = new THREE.Quaternion()
+            parentObj.getWorldQuaternion(parentWorldQuat)
+            obj.quaternion.copy(parentWorldQuat.invert().multiply(nextWorldQuat))
+            dragStartWorldPos.copy(currentWorldPos)
+            dragStartQuat.copy(nextWorldQuat)
+          }
+        }
+      }
+
+      const sampled = samplePoseFromRig(rig)
+      if (lockFootRef.current) {
+        clampHipToLegReach(sampled, rig, stanceFootRef.current)
+        rig.hips.position.set(sampled.hipPos.x, sampled.hipPos.y, sampled.hipPos.z)
+      }
+      poseRef.current = sampled
+      setCurrentPose(sampled)
+      const curU = uRef.current
+      setKeyframes((kfs) =>
+        kfs.map((kf) =>
+          Math.abs(kf.u - curU) < 0.015 ? { ...kf, pose: clonePose(sampled) } : kf
+        )
+      )
+    })
+
+    // Raycaster for clicking any body part in 3D to attach the gizmo
+    const raycaster = new THREE.Raycaster()
+    const pointer = new THREE.Vector2()
+    let downPos = { x: 0, y: 0 }
+
+    const onPointerDown = (e: PointerEvent) => {
+      downPos = { x: e.clientX, y: e.clientY }
+    }
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (isGizmoDraggingRef.current) return
+      // Ignore camera orbit drags
+      if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 5) return
+
+      const rect = renderer.domElement.getBoundingClientRect()
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
+
+      raycaster.setFromCamera(pointer, camera)
+      const hits = raycaster.intersectObject(rig.root, true)
+      for (const hit of hits) {
+        let cur: THREE.Object3D | null = hit.object
+        while (cur) {
+          const found = objToBoneKey.get(cur)
+          if (found) {
+            setSelectedBone(found)
+            setActiveGroup(BONE_TO_GROUP[found])
+            if (gizmoModeRef.current === 'off') setGizmoMode('rotate')
+            return
+          }
+          cur = cur.parent
+        }
+      }
+    }
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown)
+    renderer.domElement.addEventListener('pointerup', onPointerUp)
+
     let simTime = 0
     let appliedEnv = envRef.current
+    let lastDist = distRef.current
+    let lastStanceFoot = stanceFootRef.current
+    let lastResetNonce = resetPinNonceRef.current
+    let lastAttachedBone: BoneKey | null = null
+    let lastGizmoMode: GizmoMode = 'off'
     let lastFrame = performance.now()
     let lastUiSync = 0
 
@@ -523,11 +763,38 @@ export default function UrcAnimatorPage() {
         director.setEnvironment(appliedEnv)
       }
 
+      // Sync Gizmo attachment & mode (move arrows work on any selected bone)
+      const wantBone =
+        playingRef.current || gizmoModeRef.current === 'off' ? null : selectedBoneRef.current
+      const wantMode: GizmoMode = gizmoModeRef.current
+
+      if (wantBone !== lastAttachedBone || wantMode !== lastGizmoMode) {
+        lastAttachedBone = wantBone
+        lastGizmoMode = wantMode
+        if (wantBone && wantMode !== 'off') {
+          tc.attach(boneMap[wantBone])
+          tc.setMode(wantMode)
+        } else {
+          tc.detach()
+        }
+      }
+
+      // Only reset foot anchor when distance, stanceFoot, or manual reset changes
       const halfD = Math.max(0.4, Math.min(1.6, distRef.current * 0.5))
-      pin.worldPos.set(-halfD, FLOOR_SURFACE_Y, 0)
-      pin.hasLockedFoot = false
-      dummyPin.worldPos.set(halfD, FLOOR_SURFACE_Y, 0)
-      dummyPin.hasLockedFoot = false
+      if (
+        distRef.current !== lastDist ||
+        stanceFootRef.current !== lastStanceFoot ||
+        resetPinNonceRef.current !== lastResetNonce ||
+        !lockFootRef.current
+      ) {
+        lastDist = distRef.current
+        lastStanceFoot = stanceFootRef.current
+        lastResetNonce = resetPinNonceRef.current
+        pin.worldPos.set(-halfD, FLOOR_SURFACE_Y, 0)
+        pin.hasLockedFoot = false
+        dummyPin.worldPos.set(halfD, FLOOR_SURFACE_Y, 0)
+        dummyPin.hasLockedFoot = false
+      }
 
       // Dummy
       if (dummyDownRef.current) {
@@ -550,7 +817,7 @@ export default function UrcAnimatorPage() {
         )
       }
 
-      // Active fighter pose: playback interpolation vs manual posing
+      // Active fighter pose
       let activePose = poseRef.current
       let activeFoot = stanceFootRef.current
 
@@ -566,7 +833,10 @@ export default function UrcAnimatorPage() {
         }
       }
 
-      applyPoseDataToRig(rig, activePose)
+      if (!isGizmoDraggingRef.current) {
+        applyPoseDataToRig(rig, activePose)
+      }
+
       pinStanceFootAndGround(
         rig,
         activeFoot,
@@ -577,13 +847,16 @@ export default function UrcAnimatorPage() {
         1
       )
 
-      director.update(rawDt, simTime, {
-        fighterA: rig,
-        fighterB: dummyRig,
-        cameraMode: 'free',
-        isDefenderDown: dummyDownRef.current,
-        cutIndex: 0,
-      })
+      // Pause camera orbit updates while dragging a gizmo
+      if (!isGizmoDraggingRef.current) {
+        director.update(rawDt, simTime, {
+          fighterA: rig,
+          fighterB: dummyRig,
+          cameraMode: 'free',
+          isDefenderDown: dummyDownRef.current,
+          cutIndex: 0,
+        })
+      }
 
       renderer.render(scene, camera)
     }
@@ -600,7 +873,10 @@ export default function UrcAnimatorPage() {
     return () => {
       cancelled = true
       cancelAnimationFrame(raf)
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown)
+      renderer.domElement.removeEventListener('pointerup', onPointerUp)
       window.removeEventListener('resize', onResize)
+      tc.dispose()
       director.dispose()
       renderer.dispose()
       mount.innerHTML = ''
@@ -613,7 +889,7 @@ export default function UrcAnimatorPage() {
     <div className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-black overflow-hidden font-sans select-none text-white">
       <div ref={mountRef} className="w-full h-full cursor-grab" />
 
-      {/* Top Bar: Move Info + Export */}
+      {/* Top Bar: Move Info + Gizmo Controls + Export */}
       <div className="absolute top-4 left-4 right-4 flex flex-wrap items-center justify-between gap-3 z-10 pointer-events-none">
         <div className="pointer-events-auto flex items-center gap-3 bg-black/80 backdrop-blur-md border border-amber-500/40 rounded-xl px-4 py-2">
           <div>
@@ -641,6 +917,48 @@ export default function UrcAnimatorPage() {
               </label>
             </div>
           </div>
+        </div>
+
+        {/* Gizmo Mode Selector */}
+        <div className="pointer-events-auto flex items-center gap-1.5 bg-black/80 backdrop-blur-md border border-purple-500/40 rounded-xl px-3 py-2 text-xs">
+          <span className="text-[10px] font-black uppercase tracking-wider text-purple-300 mr-1">
+            Gizmo:
+          </span>
+          <button
+            onClick={() => setGizmoMode('rotate')}
+            className={`px-2.5 py-1 rounded font-bold ${
+              gizmoMode === 'rotate' ? 'bg-purple-600 text-white' : 'bg-slate-800 text-slate-300'
+            }`}
+          >
+            Rotate (E)
+          </button>
+          <button
+            onClick={() => {
+              if (!selectedBone) {
+                setSelectedBone('hips')
+                setActiveGroup('hips')
+              }
+              setGizmoMode('translate')
+            }}
+            className={`px-2.5 py-1 rounded font-bold ${
+              gizmoMode === 'translate' ? 'bg-purple-600 text-white' : 'bg-slate-800 text-slate-300'
+            }`}
+          >
+            Move Arrows (W)
+          </button>
+          <button
+            onClick={() => setGizmoMode('off')}
+            className={`px-2.5 py-1 rounded font-bold ${
+              gizmoMode === 'off' ? 'bg-slate-600 text-white' : 'bg-slate-800 text-slate-300'
+            }`}
+          >
+            Off (Q)
+          </button>
+          {selectedBone && gizmoMode !== 'off' && (
+            <span className="ml-1.5 text-[11px] font-mono text-amber-300">
+              [{selectedBone}]
+            </span>
+          )}
         </div>
 
         <div className="pointer-events-auto flex flex-wrap items-center gap-2 bg-black/80 backdrop-blur-md border border-white/15 rounded-xl px-3 py-2">
@@ -681,13 +999,13 @@ export default function UrcAnimatorPage() {
       <div className="absolute left-4 top-24 bottom-28 w-72 bg-black/85 backdrop-blur-md border border-white/15 rounded-xl p-3 flex flex-col gap-3 z-10">
         <div className="flex items-center justify-between">
           <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
-            POSE JOINTS
+            POSE JOINTS (OR CLICK 3D)
           </span>
           <button
             onClick={resetCurrentPoseToIdle}
             className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/15"
           >
-            Reset to Idle
+            Reset Idle
           </button>
         </div>
 
@@ -696,7 +1014,15 @@ export default function UrcAnimatorPage() {
           {JOINT_GROUPS.map((g) => (
             <button
               key={g.id}
-              onClick={() => setActiveGroup(g.id)}
+              onClick={() => {
+                setActiveGroup(g.id)
+                if (g.id === 'hips') setSelectedBone('hips')
+                if (g.id === 'spine') setSelectedBone('chest')
+                if (g.id === 'leftArm') setSelectedBone('leftShoulder')
+                if (g.id === 'rightArm') setSelectedBone('rightShoulder')
+                if (g.id === 'leftLeg') setSelectedBone('leftHip')
+                if (g.id === 'rightLeg') setSelectedBone('rightHip')
+              }}
               className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition ${
                 activeGroup === g.id
                   ? 'bg-amber-500 text-black'
@@ -713,7 +1039,7 @@ export default function UrcAnimatorPage() {
           {activeGroup === 'hips' && (
             <>
               <SliderRow label="Hip Pos X" value={currentPose.hipPos.x} min={-0.6} max={0.6} onChange={(v) => updatePose((p) => { p.hipPos.x = v })} />
-              <SliderRow label="Hip Pos Y (Height)" value={currentPose.hipPos.y} min={0.2} max={1.3} onChange={(v) => updatePose((p) => { p.hipPos.y = v })} />
+              <SliderRow label="Hip Pos Y (Height)" value={currentPose.hipPos.y} min={0.24} max={1.2} onChange={(v) => updatePose((p) => { p.hipPos.y = v })} />
               <SliderRow label="Hip Pos Z (Step)" value={currentPose.hipPos.z} min={-0.6} max={0.8} onChange={(v) => updatePose((p) => { p.hipPos.z = v })} />
               <div className="border-t border-white/10 pt-2" />
               <SliderRow label="Hips Rot X (Pitch)" value={currentPose.hips.x} min={-1.8} max={1.8} onChange={(v) => updatePose((p) => { p.hips.x = v })} />
@@ -781,7 +1107,7 @@ export default function UrcAnimatorPage() {
           )}
         </div>
 
-        {/* Stance Foot & Dummy Distance */}
+        {/* Stance Foot Lock & Dummy Distance */}
         <div className="border-t border-white/10 pt-2 space-y-2">
           <div className="flex items-center justify-between text-[11px]">
             <span className="text-slate-400">Pinned Foot:</span>
@@ -798,6 +1124,19 @@ export default function UrcAnimatorPage() {
                 </button>
               ))}
             </div>
+          </div>
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-slate-400">Foot Lock & Reach Clamp:</span>
+            <button
+              onClick={() => setLockFoot((l) => !l)}
+              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                lockFoot
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/50'
+                  : 'bg-slate-800 text-slate-400 border border-white/10'
+              }`}
+            >
+              {lockFoot ? 'LOCKED' : 'FREE'}
+            </button>
           </div>
           <SliderRow label="Dummy Distance (m)" value={distance} min={0.7} max={2.2} step={0.05} onChange={setDistance} />
         </div>
