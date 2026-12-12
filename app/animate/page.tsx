@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { BoxerRig } from '../../boxing/types'
 import { PARTICIPANTS } from '../../boxing/characters'
 import { buildBoxer } from '../../boxing/buildBoxer'
@@ -11,6 +12,7 @@ import {
   enforceFloorContact,
   FootPinState,
   pinStanceFootAndGround,
+  solveArmPoleIK,
 } from '../../boxing/ik'
 import { applyBoxerPose, applyKnockdownFallPose } from '../../boxing/animations'
 import {
@@ -27,6 +29,36 @@ const RING_WALK_LIMIT = 3.25
 
 type StanceFoot = 'left' | 'right' | 'none'
 type GizmoMode = 'rotate' | 'translate' | 'off'
+type StrikeLimb = 'leftFist' | 'rightFist' | 'leftFoot' | 'rightFoot'
+
+const MOVE_CATEGORIES = [
+  'jab',
+  'cross',
+  'hook',
+  'uppercut',
+  'combo',
+  'kick',
+  'knee',
+  'elbow',
+  'dodge',
+  'block',
+  'hit_react',
+  'knockdown',
+  'taunt',
+  'strike',
+] as const
+
+const ALL_STYLE_TAGS = [
+  'snappy',
+  'heavy',
+  'power',
+  'technical',
+  'brawler',
+  'flashy',
+  'combo',
+  'lead_side',
+  'rear_side',
+] as const
 
 type BoneKey =
   | 'hips'
@@ -220,7 +252,6 @@ function clampHipToLegReach(p: PoseData, rig: BoxerRig | null, stanceFoot: Stanc
     p.hipPos.z = round3(p.hipPos.z * scale)
   }
 
-  // Max vertical height shrinks as you lean/step horizontally (Pythagorean leg reach)
   const clampedHoriz = Math.hypot(p.hipPos.x, p.hipPos.z)
   const maxY = Math.sqrt(Math.max(0.15, maxLeg * maxLeg - clampedHoriz * clampedHoriz)) + 0.05
   p.hipPos.y = round3(Math.max(0.24, Math.min(maxY, p.hipPos.y)))
@@ -251,6 +282,606 @@ function applyPoseDataToRig(rig: BoxerRig, p: PoseData) {
   rig.rightHip.rotation.set(p.rightHip.x, p.rightHip.y, p.rightHip.z)
   rig.rightKnee.rotation.set(p.rightKneeX, 0, 0)
   rig.rightAnkle.rotation.set(p.rightAnkleX, 0, 0)
+}
+
+/** Analytical Pole-Vector 2-Bone IK Solver for BoxerRig Legs (+X positive knee bend) */
+function solveLegPoleIK(
+  hip: THREE.Object3D,
+  knee: THREE.Object3D,
+  worldAnkleTarget: THREE.Vector3,
+  worldKneePoleTarget: THREE.Vector3,
+  len1: number,
+  len2: number
+) {
+  if (!hip.parent) return
+  hip.parent.updateMatrixWorld(true)
+
+  const localTarget = hip.parent.worldToLocal(worldAnkleTarget.clone())
+  const localPole = hip.parent.worldToLocal(worldKneePoleTarget.clone())
+
+  const rootPos = hip.position
+  const toTarget = localTarget.sub(rootPos)
+  const rawDist = toTarget.length()
+  if (rawDist < 0.0001) return
+
+  const maxReach = (len1 + len2) * 0.992
+  const minReach = Math.abs(len1 - len2) + 0.02
+  const d = THREE.MathUtils.clamp(rawDist, minReach, maxReach)
+  const targetDir = toTarget.divideScalar(rawDist)
+
+  const cosAlpha = THREE.MathUtils.clamp(
+    (len1 * len1 + d * d - len2 * len2) / (2 * len1 * d),
+    -1,
+    1
+  )
+  const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha))
+
+  const cosBeta = THREE.MathUtils.clamp(
+    (len1 * len1 + len2 * len2 - d * d) / (2 * len1 * len2),
+    -1,
+    1
+  )
+  const beta = Math.acos(cosBeta)
+
+  const toPole = localPole.sub(rootPos)
+  const bendDir = toPole.addScaledVector(targetDir, -toPole.dot(targetDir))
+  if (bendDir.lengthSq() < 1e-4) {
+    bendDir.set(0, 0, 1)
+    bendDir.addScaledVector(targetDir, -bendDir.dot(targetDir))
+  }
+  bendDir.normalize()
+
+  const upperDir = targetDir
+    .clone()
+    .multiplyScalar(cosAlpha)
+    .addScaledVector(bendDir, sinAlpha)
+    .normalize()
+
+  const yAxis = upperDir.clone().negate()
+  const xAxis = new THREE.Vector3().crossVectors(bendDir, upperDir)
+  if (xAxis.lengthSq() < 1e-6) {
+    xAxis.set(1, 0, 0)
+  } else {
+    xAxis.normalize()
+  }
+  const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize()
+
+  const rotMat = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis)
+  hip.quaternion.setFromRotationMatrix(rotMat)
+  knee.rotation.set(Math.PI - beta, 0, 0)
+}
+
+/**
+ * Computes exact ankle.rotation.x from knee's true 3D world orientation so the boot sole
+ * sits at `targetWorldPitch` above horizontal (0 = flat on the mat).
+ */
+function solveExactAnkleX(knee: THREE.Object3D, targetWorldPitch = 0): number {
+  knee.updateMatrixWorld(true)
+  const q = new THREE.Quaternion()
+  knee.getWorldQuaternion(q)
+
+  const kneeYWorld = new THREE.Vector3(0, 1, 0).applyQuaternion(q)
+  const kneeZWorld = new THREE.Vector3(0, 0, 1).applyQuaternion(q)
+
+  const A = kneeZWorld.y
+  const B = -kneeYWorld.y
+  const R = Math.hypot(A, B)
+  if (R < 1e-5) return 0
+
+  const sinTarget = THREE.MathUtils.clamp(Math.sin(targetWorldPitch), -R * 0.99, R * 0.99)
+  const phi = Math.atan2(B, A)
+  const ax = phi + Math.acos(sinTarget / R)
+  const wrapped = Math.atan2(Math.sin(ax), Math.cos(ax))
+  return round3(THREE.MathUtils.clamp(wrapped, -1.1, 0.9))
+}
+
+/** Solve local XYZ Euler angles on a BoxerRig spine/neck bone so its child offset aligns with targetWorldDir */
+function solveLocalEulerToward(
+  bone: THREE.Object3D,
+  restChildPos: THREE.Vector3,
+  targetWorldDir: THREE.Vector3
+): Vec3 {
+  const parent = bone.parent
+  if (!parent || restChildPos.lengthSq() < 1e-6 || targetWorldDir.lengthSq() < 1e-6) {
+    return { x: 0, y: 0, z: 0 }
+  }
+  const parentWorldQuat = new THREE.Quaternion()
+  parent.getWorldQuaternion(parentWorldQuat)
+
+  const localRestDir = restChildPos.clone().normalize()
+  const localTargetDir = targetWorldDir
+    .clone()
+    .normalize()
+    .applyQuaternion(parentWorldQuat.clone().invert())
+    .normalize()
+
+  const q = new THREE.Quaternion().setFromUnitVectors(localRestDir, localTargetDir)
+  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ')
+  return { x: round3(e.x), y: round3(e.y), z: round3(e.z) }
+}
+
+/** Zero-effort auto-classifier: infers combat category and style tags from filename + motion physics */
+function autoClassifyMove(
+  fileName: string,
+  durationSec: number,
+  strikeLimb: StrikeLimb,
+  keyframes: Keyframe[]
+): { category: string; tags: string[] } {
+  const lower = fileName.toLowerCase()
+  const tags = new Set<string>()
+
+  const isExplicitKick = /kick|roundhouse|sweep|knee/.test(lower)
+  const isExplicitPunch = /punch|fist|jab|cross|hook|uppercut|box|fight/.test(lower)
+
+  let category =
+    strikeLimb.includes('Foot') && !isExplicitPunch
+      ? 'kick'
+      : durationSec > 1.8
+        ? 'combo'
+        : 'strike'
+
+  if (/jab/.test(lower)) category = 'jab'
+  else if (/cross|straight/.test(lower)) category = 'cross'
+  else if (/hook/.test(lower)) category = 'hook'
+  else if (/uppercut/.test(lower)) category = 'uppercut'
+  else if (/combo|fight|flurry/.test(lower) || durationSec > 1.8) category = 'combo'
+  else if (isExplicitKick) category = /knee/.test(lower) ? 'knee' : 'kick'
+  else if (/elbow/.test(lower)) category = 'elbow'
+  else if (/dodge|slip|duck|weave|evade/.test(lower)) category = 'dodge'
+  else if (/block|parry/.test(lower)) category = 'block'
+  else if (/knockdown|fall|ko|death/.test(lower)) category = 'knockdown'
+  else if (/hit|react|hurt|stagger/.test(lower)) category = 'hit_react'
+  else if (/taunt|victory|idle/.test(lower)) category = 'taunt'
+
+  if (category === 'combo') tags.add('combo')
+  if (durationSec <= 0.65) tags.add('snappy')
+  else if (durationSec >= 1.1 && category !== 'combo') tags.add('heavy')
+
+  const maxHipTwist = Math.max(...keyframes.map((k) => Math.abs(k.pose.hips.y)))
+  if (maxHipTwist > 0.75) tags.add('power')
+  else tags.add('technical')
+
+  if (/spin|flying|jump|tornado|backflip/.test(lower)) tags.add('flashy')
+  if (/brawl|haymaker|wild|street|fight/.test(lower)) tags.add('brawler')
+  if (strikeLimb.startsWith('left')) tags.add('lead_side')
+  else tags.add('rear_side')
+
+  return { category, tags: Array.from(tags) }
+}
+
+/** Parse a Mixamo .fbx clip and retarget sampled frames into BoxerRig Keyframe[] */
+async function importMixamoFbxToKeyframes(
+  file: File,
+  rig: BoxerRig
+): Promise<{
+  durationSec: number
+  keyframes: Keyframe[]
+  impactU: number
+  strikeLimb: StrikeLimb
+  category: string
+  tags: string[]
+}> {
+  const buffer = await file.arrayBuffer()
+  const fbx = new FBXLoader().parse(buffer, '')
+  const clip = fbx.animations[0]
+  if (!clip) {
+    throw new Error('No animation clip found inside this FBX file.')
+  }
+
+  const allNodes: THREE.Object3D[] = []
+  fbx.traverse((obj) => allNodes.push(obj))
+
+  const getWorldPos = (boneName: string): THREE.Vector3 | null => {
+    const pattern = new RegExp(`(?:^|:|mixamorig\\d*)${boneName}$`)
+    const node = allNodes.find((o) => pattern.test(o.name))
+    if (!node) return null
+    const v = new THREE.Vector3()
+    node.getWorldPosition(v)
+    return v
+  }
+
+  const prevRootPos = rig.root.position.clone()
+  const prevRootRot = rig.root.rotation.clone()
+  rig.root.position.set(0, 0, 0)
+  rig.root.rotation.set(0, 0, 0)
+
+  const mixer = new THREE.AnimationMixer(fbx)
+  mixer.clipAction(clip).play()
+
+  mixer.setTime(0)
+  fbx.updateMatrixWorld(true)
+
+  const mHips0 = getWorldPos('Hips') ?? new THREE.Vector3(0, 94, 0)
+  const mLUpleg0 = getWorldPos('LeftUpLeg') ?? new THREE.Vector3(10, 90, 0)
+  const mRUpleg0 = getWorldPos('RightUpLeg') ?? new THREE.Vector3(-10, 90, 0)
+  const mLFoot0 = getWorldPos('LeftFoot') ?? new THREE.Vector3(10, 5, 0)
+  const mRFoot0 = getWorldPos('RightFoot') ?? new THREE.Vector3(-10, 5, 0)
+  const mLToe0 = getWorldPos('LeftToeBase')
+  const mRToe0 = getWorldPos('RightToeBase')
+
+  const mFloorY = Math.min(
+    mLFoot0.y,
+    mRFoot0.y,
+    mLToe0 ? mLToe0.y : Infinity,
+    mRToe0 ? mRToe0.y : Infinity
+  )
+  const mixamoHipH = Math.max(0.01, mHips0.y - mFloorY)
+  const boxerHipH = rig.archetype.thighLen + rig.archetype.shinLen
+  const scale = boxerHipH / mixamoHipH
+
+  const right0 = mRUpleg0.clone().sub(mLUpleg0)
+  right0.y = 0
+  if (right0.lengthSq() < 1e-6) right0.set(-1, 0, 0)
+  right0.normalize()
+  const fwd0 = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), right0).normalize()
+  const yaw0 = Math.atan2(fwd0.x, fwd0.z)
+  const cosY = Math.cos(-yaw0)
+  const sinY = Math.sin(-yaw0)
+
+  const toRigSpace = (v: THREE.Vector3): THREE.Vector3 => {
+    const dx = v.x - mHips0.x
+    const dy = v.y - mFloorY
+    const dz = v.z - mHips0.z
+    const alignedX = dx * cosY + dz * sinY
+    const alignedZ = -dx * sinY + dz * cosY
+    return new THREE.Vector3(-alignedX * scale, dy * scale, alignedZ * scale)
+  }
+
+  const calcFootSlope = (ankle: THREE.Vector3 | null, toe: THREE.Vector3 | null) => {
+    if (!ankle || !toe) return -0.45
+    const a = toRigSpace(ankle)
+    const t = toRigSpace(toe)
+    const d = t.sub(a)
+    return Math.atan2(d.y, Math.max(0.02, Math.hypot(d.x, d.z)))
+  }
+  const restLeftAnkleY = toRigSpace(mLFoot0).y
+  const restRightAnkleY = toRigSpace(mRFoot0).y
+  const restLeftFootSlope = calcFootSlope(mLFoot0, mLToe0)
+  const restRightFootSlope = calcFootSlope(mRFoot0, mRToe0)
+
+  const boxerUpperArm = rig.archetype.upperArmLen
+  const boxerForeArm = Math.max(0.05, rig.archetype.forearmLen - 0.04)
+  const boxerArmReach = boxerUpperArm + boxerForeArm
+
+  const boxerThigh = rig.archetype.thighLen
+  const boxerShin = Math.max(0.05, rig.archetype.shinLen - 0.032)
+  const boxerLegReach = boxerThigh + boxerShin
+
+  const sampleCount = Math.min(48, Math.max(12, Math.round(clip.duration * 16)))
+  const keyframes: Keyframe[] = []
+
+  const leftFootPts: THREE.Vector3[] = []
+  const rightFootPts: THREE.Vector3[] = []
+  const limbTraj: Record<StrikeLimb, THREE.Vector3[]> = {
+    leftFist: [],
+    rightFist: [],
+    leftFoot: [],
+    rightFoot: [],
+  }
+
+  for (let i = 0; i < sampleCount; i++) {
+    const u = round3(i / (sampleCount - 1))
+    mixer.setTime(u * clip.duration)
+    fbx.updateMatrixWorld(true)
+
+    const p = defaultIdlePose()
+
+    const rHips = getWorldPos('Hips')
+    const rSpine = getWorldPos('Spine')
+    const rChest = getWorldPos('Spine2') ?? getWorldPos('Spine1') ?? rSpine
+    const rNeck = getWorldPos('Neck')
+    const rHead = getWorldPos('Head')
+    const rHeadTop = getWorldPos('HeadTop_End')
+
+    const rLArm = getWorldPos('LeftArm')
+    const rLFore = getWorldPos('LeftForeArm')
+    const rLHand = getWorldPos('LeftHand')
+
+    const rRArm = getWorldPos('RightArm')
+    const rRFore = getWorldPos('RightForeArm')
+    const rRHand = getWorldPos('RightHand')
+
+    const rLUpLeg = getWorldPos('LeftUpLeg')
+    const rLLeg = getWorldPos('LeftLeg')
+    const rLFoot = getWorldPos('LeftFoot')
+    const rLToe = getWorldPos('LeftToeBase')
+
+    const rRUpLeg = getWorldPos('RightUpLeg')
+    const rRLeg = getWorldPos('RightLeg')
+    const rRFoot = getWorldPos('RightFoot')
+    const rRToe = getWorldPos('RightToeBase')
+
+    const hips = rHips ? toRigSpace(rHips) : new THREE.Vector3(0, 0.88, 0)
+    const spine = rSpine ? toRigSpace(rSpine) : hips.clone().add(new THREE.Vector3(0, 0.1, 0))
+    const chest = rChest ? toRigSpace(rChest) : spine.clone().add(new THREE.Vector3(0, 0.18, 0))
+    const neck = rNeck ? toRigSpace(rNeck) : chest.clone().add(new THREE.Vector3(0, 0.28, 0))
+    const head = rHead ? toRigSpace(rHead) : neck.clone().add(new THREE.Vector3(0, 0.1, 0.04))
+    const headTop = rHeadTop
+      ? toRigSpace(rHeadTop)
+      : head.clone().add(new THREE.Vector3(0, 0.22, -0.02))
+
+    // 1. Hip translation
+    p.hipPos = {
+      x: round3(hips.x),
+      y: round3(Math.max(0.24, hips.y)),
+      z: round3(hips.z),
+    }
+
+    // 2. Pelvis orientation
+    let pelvisRight = new THREE.Vector3(1, 0, 0)
+    if (rLUpLeg && rRUpLeg) {
+      const lHipPos = toRigSpace(rLUpLeg)
+      const rHipPos = toRigSpace(rRUpLeg)
+      pelvisRight = rHipPos.clone().sub(lHipPos).normalize()
+      const torsoUpRaw = chest.clone().sub(hips).normalize()
+      const pelvisForward = new THREE.Vector3().crossVectors(pelvisRight, torsoUpRaw).normalize()
+      const pelvisUp = new THREE.Vector3().crossVectors(pelvisForward, pelvisRight).normalize()
+      const basis = new THREE.Matrix4().makeBasis(pelvisRight, pelvisUp, pelvisForward)
+      const hipEuler = new THREE.Euler().setFromRotationMatrix(basis, 'XYZ')
+      p.hips = {
+        x: round3(hipEuler.x),
+        y: round3(hipEuler.y),
+        z: round3(hipEuler.z),
+      }
+    } else {
+      p.hips = { x: 0, y: 0, z: 0 }
+    }
+
+    applyPoseDataToRig(rig, {
+      ...p,
+      lowerSpine: { x: 0, y: 0, z: 0 },
+      chest: { x: 0, y: 0, z: 0 },
+      neck: { x: 0, y: 0, z: 0 },
+      leftShoulder: { x: 0, y: 0, z: 0 },
+      leftElbowX: 0,
+      rightShoulder: { x: 0, y: 0, z: 0 },
+      rightElbowX: 0,
+      leftHip: { x: 0, y: 0, z: 0 },
+      leftKneeX: 0,
+      leftAnkleX: 0,
+      rightHip: { x: 0, y: 0, z: 0 },
+      rightKneeX: 0,
+      rightAnkleX: 0,
+    })
+    rig.root.updateMatrixWorld(true)
+
+    // 3. Spine, Upper-Torso Punch Twist & Head Chain
+    const upperBend = solveLocalEulerToward(
+      rig.lowerSpine,
+      rig.chest.position,
+      neck.clone().sub(chest)
+    )
+    let shoulderTwistY = 0
+    if (rLArm && rRArm) {
+      const shoulderRight = toRigSpace(rRArm).sub(toRigSpace(rLArm))
+      shoulderRight.y = 0
+      const pelvFlat = pelvisRight.clone()
+      pelvFlat.y = 0
+      if (shoulderRight.lengthSq() > 1e-5 && pelvFlat.lengthSq() > 1e-5) {
+        shoulderRight.normalize()
+        pelvFlat.normalize()
+        const crossY = new THREE.Vector3().crossVectors(pelvFlat, shoulderRight).y
+        const dot = THREE.MathUtils.clamp(pelvFlat.dot(shoulderRight), -1, 1)
+        shoulderTwistY = Math.atan2(crossY, dot)
+      }
+    }
+
+    p.lowerSpine = {
+      x: round3(upperBend.x * 0.45),
+      y: round3(shoulderTwistY * 0.35),
+      z: round3(upperBend.z * 0.45),
+    }
+    rig.lowerSpine.rotation.set(p.lowerSpine.x, p.lowerSpine.y, p.lowerSpine.z)
+    rig.root.updateMatrixWorld(true)
+
+    p.chest = {
+      x: round3(upperBend.x * 0.55),
+      y: round3(shoulderTwistY * 0.65),
+      z: round3(upperBend.z * 0.55),
+    }
+    rig.chest.rotation.set(p.chest.x, p.chest.y, p.chest.z)
+    rig.root.updateMatrixWorld(true)
+
+    const headUpVec = headTop.clone().sub(head)
+    p.neck = solveLocalEulerToward(
+      rig.neck,
+      new THREE.Vector3(0, 0.305, 0),
+      headUpVec.lengthSq() > 1e-5 ? headUpVec : new THREE.Vector3(0, 1, 0)
+    )
+    rig.neck.rotation.set(p.neck.x, p.neck.y, p.neck.z)
+    rig.root.updateMatrixWorld(true)
+
+    // 4. Arms via analytical Pole-Vector 2-Bone IK
+    if (rLArm && rLFore && rLHand) {
+      const mSh = toRigSpace(rLArm)
+      const mEl = toRigSpace(rLFore)
+      const mWr = toRigSpace(rLHand)
+      const mReach = Math.max(0.01, mEl.distanceTo(mSh) + mWr.distanceTo(mEl))
+      const armScale = boxerArmReach / mReach
+
+      const rigShWorld = new THREE.Vector3()
+      rig.leftShoulder.getWorldPosition(rigShWorld)
+      const targetW = rigShWorld.clone().add(mWr.clone().sub(mSh).multiplyScalar(armScale))
+      const poleW = rigShWorld.clone().add(mEl.clone().sub(mSh).multiplyScalar(armScale))
+
+      solveArmPoleIK(rig.leftShoulder, rig.leftElbow, targetW, poleW, boxerUpperArm, boxerForeArm, 1)
+      p.leftShoulder = {
+        x: round3(rig.leftShoulder.rotation.x),
+        y: round3(rig.leftShoulder.rotation.y),
+        z: round3(rig.leftShoulder.rotation.z),
+      }
+      p.leftElbowX = round3(rig.leftElbow.rotation.x)
+      limbTraj.leftFist.push(mWr)
+    } else {
+      limbTraj.leftFist.push(new THREE.Vector3())
+    }
+
+    if (rRArm && rRFore && rRHand) {
+      const mSh = toRigSpace(rRArm)
+      const mEl = toRigSpace(rRFore)
+      const mWr = toRigSpace(rRHand)
+      const mReach = Math.max(0.01, mEl.distanceTo(mSh) + mWr.distanceTo(mEl))
+      const armScale = boxerArmReach / mReach
+
+      const rigShWorld = new THREE.Vector3()
+      rig.rightShoulder.getWorldPosition(rigShWorld)
+      const targetW = rigShWorld.clone().add(mWr.clone().sub(mSh).multiplyScalar(armScale))
+      const poleW = rigShWorld.clone().add(mEl.clone().sub(mSh).multiplyScalar(armScale))
+
+      solveArmPoleIK(rig.rightShoulder, rig.rightElbow, targetW, poleW, boxerUpperArm, boxerForeArm, 1)
+      p.rightShoulder = {
+        x: round3(rig.rightShoulder.rotation.x),
+        y: round3(rig.rightShoulder.rotation.y),
+        z: round3(rig.rightShoulder.rotation.z),
+      }
+      p.rightElbowX = round3(rig.rightElbow.rotation.x)
+      limbTraj.rightFist.push(mWr)
+    } else {
+      limbTraj.rightFist.push(new THREE.Vector3())
+    }
+
+    // 5. Legs via analytical Pole-Vector 2-Bone IK + Exact World-Quaternion Flat-Foot Ankle
+    if (rLUpLeg && rLLeg && rLFoot) {
+      const mHp = toRigSpace(rLUpLeg)
+      const mKn = toRigSpace(rLLeg)
+      const mAn = toRigSpace(rLFoot)
+      leftFootPts.push(mAn.clone())
+      limbTraj.leftFoot.push(mAn.clone())
+
+      const mReach = Math.max(0.01, mKn.distanceTo(mHp) + mAn.distanceTo(mKn))
+      const legScale = boxerLegReach / mReach
+
+      const rigHpWorld = new THREE.Vector3()
+      rig.leftHip.getWorldPosition(rigHpWorld)
+      const ankleTargetW = rigHpWorld.clone().add(mAn.clone().sub(mHp).multiplyScalar(legScale))
+      const kneePoleW = rigHpWorld.clone().add(mKn.clone().sub(mHp).multiplyScalar(legScale))
+
+      solveLegPoleIK(rig.leftHip, rig.leftKnee, ankleTargetW, kneePoleW, boxerThigh, boxerShin)
+      rig.root.updateMatrixWorld(true)
+
+      p.leftHip = {
+        x: round3(rig.leftHip.rotation.x),
+        y: round3(rig.leftHip.rotation.y),
+        z: round3(rig.leftHip.rotation.z),
+      }
+      p.leftKneeX = round3(rig.leftKnee.rotation.x)
+
+      const lift = Math.max(0, mAn.y - restLeftAnkleY)
+      const liftBlend = THREE.MathUtils.smoothstep(lift, 0.025, 0.12)
+      const desiredPitch = (calcFootSlope(rLFoot, rLToe) - restLeftFootSlope) * liftBlend
+      p.leftAnkleX = solveExactAnkleX(rig.leftKnee, desiredPitch)
+    } else {
+      leftFootPts.push(new THREE.Vector3())
+      limbTraj.leftFoot.push(new THREE.Vector3())
+    }
+
+    if (rRUpLeg && rRLeg && rRFoot) {
+      const mHp = toRigSpace(rRUpLeg)
+      const mKn = toRigSpace(rRLeg)
+      const mAn = toRigSpace(rRFoot)
+      rightFootPts.push(mAn.clone())
+      limbTraj.rightFoot.push(mAn.clone())
+
+      const mReach = Math.max(0.01, mKn.distanceTo(mHp) + mAn.distanceTo(mKn))
+      const legScale = boxerLegReach / mReach
+
+      const rigHpWorld = new THREE.Vector3()
+      rig.rightHip.getWorldPosition(rigHpWorld)
+      const ankleTargetW = rigHpWorld.clone().add(mAn.clone().sub(mHp).multiplyScalar(legScale))
+      const kneePoleW = rigHpWorld.clone().add(mKn.clone().sub(mHp).multiplyScalar(legScale))
+
+      solveLegPoleIK(rig.rightHip, rig.rightKnee, ankleTargetW, kneePoleW, boxerThigh, boxerShin)
+      rig.root.updateMatrixWorld(true)
+
+      p.rightHip = {
+        x: round3(rig.rightHip.rotation.x),
+        y: round3(rig.rightHip.rotation.y),
+        z: round3(rig.rightHip.rotation.z),
+      }
+      p.rightKneeX = round3(rig.rightKnee.rotation.x)
+
+      const lift = Math.max(0, mAn.y - restRightAnkleY)
+      const liftBlend = THREE.MathUtils.smoothstep(lift, 0.025, 0.12)
+      const desiredPitch = (calcFootSlope(rRFoot, rRToe) - restRightFootSlope) * liftBlend
+      p.rightAnkleX = solveExactAnkleX(rig.rightKnee, desiredPitch)
+    } else {
+      rightFootPts.push(new THREE.Vector3())
+      limbTraj.rightFoot.push(new THREE.Vector3())
+    }
+
+    const rawFoot: StanceFoot =
+      rLFoot && rRFoot ? (rLFoot.y <= rRFoot.y ? 'left' : 'right') : 'left'
+
+    keyframes.push({
+      id: `mixamo_${i}`,
+      u,
+      stanceFoot: rawFoot,
+      pose: p,
+    })
+  }
+
+  // Lock stanceFoot to whichever foot stays planted across the move
+  const calcFootTravel = (pts: THREE.Vector3[]) => {
+    if (pts.length < 2) return 0
+    let travel = 0
+    let maxLift = 0
+    const baseY = pts[0].y
+    for (let i = 1; i < pts.length; i++) {
+      travel += pts[i].distanceTo(pts[i - 1])
+      maxLift = Math.max(maxLift, pts[i].y - baseY)
+    }
+    return travel + maxLift * 2
+  }
+  const leftTravel = calcFootTravel(leftFootPts)
+  const rightTravel = calcFootTravel(rightFootPts)
+  if (leftTravel < 0.16 && rightTravel > leftTravel * 1.35) {
+    keyframes.forEach((kf) => (kf.stanceFoot = 'left'))
+  } else if (rightTravel < 0.16 && leftTravel > rightTravel * 1.35) {
+    keyframes.forEach((kf) => (kf.stanceFoot = 'right'))
+  }
+
+  // Auto-detect peak strike limb and impactU from interior frames (excludes end-of-clip settle)
+  const lowerName = file.name.toLowerCase()
+  const isPunchName = /punch|fist|jab|cross|hook|uppercut|box|fight/.test(lowerName)
+  const candidateLimbs: StrikeLimb[] = isPunchName
+    ? ['leftFist', 'rightFist']
+    : ['leftFist', 'rightFist', 'leftFoot', 'rightFoot']
+
+  let bestLimb: StrikeLimb = 'leftFist'
+  let bestScore = -1
+  let bestIdx = Math.floor(sampleCount * 0.5)
+
+  candidateLimbs.forEach((limb) => {
+    const pts = limbTraj[limb]
+    for (let i = 1; i < pts.length - 1; i++) {
+      const speed = pts[i].distanceTo(pts[i - 1])
+      const heightBonus = limb.includes('Foot') ? Math.max(0, pts[i].y - 0.35) * 0.4 : 0
+      const forwardBonus = Math.max(0, pts[i].z - 0.25) * 0.25
+      const score = speed + heightBonus + forwardBonus
+      if (score > bestScore) {
+        bestScore = score
+        bestLimb = limb
+        bestIdx = i
+      }
+    }
+  })
+
+  const impactU = keyframes[bestIdx]?.u ?? 0.5
+  const durationSec = round3(Math.max(0.15, clip.duration))
+  const { category, tags } = autoClassifyMove(file.name, durationSec, bestLimb, keyframes)
+
+  rig.root.position.copy(prevRootPos)
+  rig.root.rotation.copy(prevRootRot)
+  rig.root.updateMatrixWorld(true)
+
+  return {
+    durationSec,
+    keyframes,
+    impactU,
+    strikeLimb: bestLimb,
+    category,
+    tags,
+  }
 }
 
 function lerpVec3(a: Vec3, b: Vec3, t: number): Vec3 {
@@ -344,9 +975,14 @@ function SliderRow({
 
 export default function UrcAnimatorPage() {
   const mountRef = useRef<HTMLDivElement>(null)
+  const fbxInputRef = useRef<HTMLInputElement>(null)
 
   const [moveName, setMoveName] = useState('custom_move')
+  const [category, setCategory] = useState('strike')
+  const [autoTags, setAutoTags] = useState<string[]>([])
   const [duration, setDuration] = useState(0.65)
+  const [impactU, setImpactU] = useState(0.5)
+  const [strikeLimb, setStrikeLimb] = useState<StrikeLimb>('leftFist')
   const [u, setU] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(0.5)
@@ -359,6 +995,8 @@ export default function UrcAnimatorPage() {
   const [selectedBone, setSelectedBone] = useState<BoneKey | null>('rightHip')
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>('rotate')
   const [copyStatus, setCopyStatus] = useState<string | null>(null)
+  const [saveStatus, setSaveStatus] = useState<string | null>(null)
+  const [importStatus, setImportStatus] = useState<string | null>(null)
 
   const [currentPose, setCurrentPose] = useState<PoseData>(() => defaultIdlePose())
   const [keyframes, setKeyframes] = useState<Keyframe[]>(() => [
@@ -366,7 +1004,6 @@ export default function UrcAnimatorPage() {
     { id: 'kf_end', u: 1, stanceFoot: 'left', pose: defaultIdlePose() },
   ])
 
-  // Refs for 60fps loop
   const playingRef = useRef(playing)
   playingRef.current = playing
   const uRef = useRef(u)
@@ -396,6 +1033,10 @@ export default function UrcAnimatorPage() {
   const rigRef = useRef<BoxerRig | null>(null)
   const isGizmoDraggingRef = useRef(false)
   const resetPinNonceRef = useRef(0)
+
+  const toggleTag = (tag: string) => {
+    setAutoTags((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]))
+  }
 
   const updatePose = (updater: (p: PoseData) => void) => {
     setPlaying(false)
@@ -476,28 +1117,94 @@ export default function UrcAnimatorPage() {
     poseRef.current = idle
   }
 
-  const buildExportJson = () => {
+  const handleImportMixamo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || !rigRef.current) return
+
+    setPlaying(false)
+    setImportStatus('Importing...')
+    try {
+      const {
+        durationSec,
+        keyframes: imported,
+        impactU: detImpact,
+        strikeLimb: detLimb,
+        category: detCat,
+        tags: detTags,
+      } = await importMixamoFbxToKeyframes(file, rigRef.current)
+
+      const cleanName = file.name
+        .replace(/\.fbx$/i, '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_|_$/g, '')
+
+      setMoveName(cleanName || 'mixamo_move')
+      setCategory(detCat)
+      setAutoTags(detTags)
+      setDuration(durationSec)
+      setImpactU(detImpact)
+      setStrikeLimb(detLimb)
+      setKeyframes(imported)
+      setU(0)
+      uRef.current = 0
+      const firstPose = clonePose(imported[0].pose)
+      setCurrentPose(firstPose)
+      poseRef.current = firstPose
+      setStanceFoot(imported[0].stanceFoot)
+      resetPinNonceRef.current++
+      setImportStatus(`Loaded ${imported.length} KFs!`)
+      setTimeout(() => setImportStatus(null), 2200)
+    } catch (err) {
+      console.error('Mixamo import failed:', err)
+      setImportStatus('FBX Error')
+      setTimeout(() => setImportStatus(null), 2200)
+    }
+  }
+
+  const buildExportPayload = () => {
     const sorted = [...keyframes].sort((a, b) => a.u - b.u)
-    return JSON.stringify(
-      {
-        moveName,
-        durationSec: duration,
-        targetDistanceM: distance,
-        dummyDown,
-        keyframes: sorted.map((kf) => ({
-          u: round3(kf.u),
-          stanceFoot: kf.stanceFoot,
-          pose: kf.pose,
-        })),
-      },
-      null,
-      2
-    )
+    return {
+      moveName,
+      category,
+      tags: autoTags,
+      durationSec: duration,
+      impactU,
+      strikeLimb,
+      targetDistanceM: distance,
+      dummyDown,
+      keyframes: sorted.map((kf) => ({
+        u: round3(kf.u),
+        stanceFoot: kf.stanceFoot,
+        pose: kf.pose,
+      })),
+    }
+  }
+
+  const handleSaveToLibrary = async () => {
+    setSaveStatus('Saving...')
+    try {
+      const res = await fetch('/api/animations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildExportPayload()),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Save failed')
+      setSaveStatus(`Saved! (${data.totalAnimations})`)
+      setTimeout(() => setSaveStatus(null), 2500)
+    } catch (err) {
+      console.error('Save to library failed:', err)
+      setSaveStatus('Save Error')
+      setTimeout(() => setSaveStatus(null), 2500)
+    }
   }
 
   const handleCopyJson = async () => {
     try {
-      await navigator.clipboard.writeText(buildExportJson())
+      await navigator.clipboard.writeText(JSON.stringify(buildExportPayload(), null, 2))
       setCopyStatus('Copied!')
       setTimeout(() => setCopyStatus(null), 1800)
     } catch {
@@ -506,17 +1213,6 @@ export default function UrcAnimatorPage() {
     }
   }
 
-  const handleDownloadJson = () => {
-    const blob = new Blob([buildExportJson()], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${moveName || 'animation'}_keyframes.json`
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-
-  // Hotkeys: E = Rotate, W = Move (Translate), Q = Off
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
@@ -595,7 +1291,6 @@ export default function UrcAnimatorPage() {
       -Math.PI * 0.5
     )
 
-    // Map bone keys to actual THREE.Group objects on the rig
     const boneMap: Record<BoneKey, THREE.Group> = {
       hips: rig.hips,
       lowerSpine: rig.lowerSpine,
@@ -617,13 +1312,11 @@ export default function UrcAnimatorPage() {
       objToBoneKey.set(boneMap[k], k)
     })
 
-    // Record resting local position of every bone so translate-gizmo drags stay attached
     const restLocalPos = new Map<BoneKey, THREE.Vector3>()
     ;(Object.keys(boneMap) as BoneKey[]).forEach((k) => {
       restLocalPos.set(k, boneMap[k].position.clone())
     })
 
-    // Setup TransformControls (Gizmos)
     const tc = new TransformControls(camera, renderer.domElement)
     tc.setSpace('local')
     tc.setSize(0.75)
@@ -658,7 +1351,6 @@ export default function UrcAnimatorPage() {
         const currentWorldPos = new THREE.Vector3()
         obj.getWorldPosition(currentWorldPos)
 
-        // Restore resting local position so bone length is preserved, and tilt toward drag offset
         if (restPos) {
           obj.position.copy(restPos)
         }
@@ -702,7 +1394,6 @@ export default function UrcAnimatorPage() {
       )
     })
 
-    // Raycaster for clicking any body part in 3D to attach the gizmo
     const raycaster = new THREE.Raycaster()
     const pointer = new THREE.Vector2()
     let downPos = { x: 0, y: 0 }
@@ -713,7 +1404,6 @@ export default function UrcAnimatorPage() {
 
     const onPointerUp = (e: PointerEvent) => {
       if (isGizmoDraggingRef.current) return
-      // Ignore camera orbit drags
       if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 5) return
 
       const rect = renderer.domElement.getBoundingClientRect()
@@ -763,7 +1453,6 @@ export default function UrcAnimatorPage() {
         director.setEnvironment(appliedEnv)
       }
 
-      // Sync Gizmo attachment & mode (move arrows work on any selected bone)
       const wantBone =
         playingRef.current || gizmoModeRef.current === 'off' ? null : selectedBoneRef.current
       const wantMode: GizmoMode = gizmoModeRef.current
@@ -779,7 +1468,6 @@ export default function UrcAnimatorPage() {
         }
       }
 
-      // Only reset foot anchor when distance, stanceFoot, or manual reset changes
       const halfD = Math.max(0.4, Math.min(1.6, distRef.current * 0.5))
       if (
         distRef.current !== lastDist ||
@@ -847,7 +1535,6 @@ export default function UrcAnimatorPage() {
         1
       )
 
-      // Pause camera orbit updates while dragging a gizmo
       if (!isGizmoDraggingRef.current) {
         director.update(rawDt, simTime, {
           fighterA: rig,
@@ -889,33 +1576,103 @@ export default function UrcAnimatorPage() {
     <div className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-black overflow-hidden font-sans select-none text-white">
       <div ref={mountRef} className="w-full h-full cursor-grab" />
 
-      {/* Top Bar: Move Info + Gizmo Controls + Export */}
-      <div className="absolute top-4 left-4 right-4 flex flex-wrap items-center justify-between gap-3 z-10 pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-3 bg-black/80 backdrop-blur-md border border-amber-500/40 rounded-xl px-4 py-2">
-          <div>
-            <div className="text-[10px] font-black tracking-[0.2em] text-amber-400 uppercase">
+      {/* Hidden Mixamo FBX File Input */}
+      <input
+        ref={fbxInputRef}
+        type="file"
+        accept=".fbx"
+        onChange={handleImportMixamo}
+        className="hidden"
+      />
+
+      {/* Top Bar: Move Info + Auto-Tags + Gizmo Controls + Save to Library */}
+      <div className="absolute top-4 left-4 right-4 flex flex-wrap items-start justify-between gap-3 z-10 pointer-events-none">
+        <div className="pointer-events-auto bg-black/80 backdrop-blur-md border border-amber-500/40 rounded-xl px-4 py-2.5 space-y-2 max-w-md">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-black tracking-[0.2em] text-amber-400 uppercase">
               URC KEYFRAME ANIMATOR
-            </div>
-            <div className="flex items-center gap-2 mt-1">
+            </span>
+            <span className="text-[10px] font-mono text-slate-400">
+              {keyframes.length} KFs
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={moveName}
+              onChange={(e) => setMoveName(e.target.value)}
+              className="bg-slate-900 border border-white/20 rounded px-2 py-0.5 text-xs font-mono text-white w-36"
+              placeholder="move_name"
+            />
+            <label className="text-[11px] text-slate-300 flex items-center gap-1">
+              Dur(s):
               <input
-                value={moveName}
-                onChange={(e) => setMoveName(e.target.value)}
-                className="bg-slate-900 border border-white/20 rounded px-2 py-0.5 text-xs font-mono text-white w-36"
-                placeholder="move_name"
+                type="number"
+                step={0.05}
+                min={0.15}
+                max={10}
+                value={duration}
+                onChange={(e) => setDuration(Number(e.target.value) || 0.6)}
+                className="w-14 bg-slate-900 border border-white/20 rounded px-1.5 py-0.5 text-xs font-mono text-white"
               />
-              <label className="text-[11px] text-slate-300 flex items-center gap-1">
-                Dur(s):
-                <input
-                  type="number"
-                  step={0.05}
-                  min={0.15}
-                  max={3}
-                  value={duration}
-                  onChange={(e) => setDuration(Number(e.target.value) || 0.6)}
-                  className="w-14 bg-slate-900 border border-white/20 rounded px-1.5 py-0.5 text-xs font-mono text-white"
-                />
-              </label>
-            </div>
+            </label>
+            <label className="text-[11px] text-slate-300 flex items-center gap-1">
+              Hit(u):
+              <input
+                type="number"
+                step={0.05}
+                min={0}
+                max={1}
+                value={impactU}
+                onChange={(e) => setImpactU(Number(e.target.value) || 0.5)}
+                className="w-14 bg-slate-900 border border-white/20 rounded px-1.5 py-0.5 text-xs font-mono text-white"
+              />
+            </label>
+          </div>
+
+          {/* Auto-Detected Combat Slot, Limb & One-Click Style Tag Chips */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/10">
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="bg-amber-500/20 border border-amber-500/40 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold text-amber-300"
+              title="Auto-detected move category (click to override)"
+            >
+              {MOVE_CATEGORIES.map((c) => (
+                <option key={c} value={c} className="bg-slate-900 text-white">
+                  {c}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={strikeLimb}
+              onChange={(e) => setStrikeLimb(e.target.value as StrikeLimb)}
+              className="bg-sky-500/20 border border-sky-500/40 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold text-sky-300"
+              title="Auto-detected striking limb"
+            >
+              <option value="leftFist" className="bg-slate-900 text-white">leftFist</option>
+              <option value="rightFist" className="bg-slate-900 text-white">rightFist</option>
+              <option value="leftFoot" className="bg-slate-900 text-white">leftFoot</option>
+              <option value="rightFoot" className="bg-slate-900 text-white">rightFoot</option>
+            </select>
+
+            {ALL_STYLE_TAGS.map((tag) => {
+              const active = autoTags.includes(tag)
+              return (
+                <button
+                  key={tag}
+                  onClick={() => toggleTag(tag)}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition ${
+                    active
+                      ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/50'
+                      : 'bg-white/5 text-slate-400 border border-white/10 hover:bg-white/10'
+                  }`}
+                >
+                  {tag}
+                </button>
+              )
+            })}
           </div>
         </div>
 
@@ -961,7 +1718,20 @@ export default function UrcAnimatorPage() {
           )}
         </div>
 
+        {/* Import / Save to Library / Copy JSON */}
         <div className="pointer-events-auto flex flex-wrap items-center gap-2 bg-black/80 backdrop-blur-md border border-white/15 rounded-xl px-3 py-2">
+          <button
+            onClick={() => fbxInputRef.current?.click()}
+            className="px-3 py-1 rounded-md text-xs font-black bg-amber-500 hover:bg-amber-400 text-black"
+          >
+            {importStatus ?? 'Import Mixamo FBX'}
+          </button>
+          <button
+            onClick={handleSaveToLibrary}
+            className="px-3 py-1 rounded-md text-xs font-black bg-emerald-500 hover:bg-emerald-400 text-black"
+          >
+            {saveStatus ?? 'Save to Library'}
+          </button>
           <button
             onClick={() => setDummyDown((d) => !d)}
             className={`px-2.5 py-1 rounded-md text-xs font-bold border ${
@@ -986,17 +1756,11 @@ export default function UrcAnimatorPage() {
           >
             {copyStatus ?? 'Copy JSON'}
           </button>
-          <button
-            onClick={handleDownloadJson}
-            className="px-3 py-1 rounded-md text-xs font-black bg-emerald-500 hover:bg-emerald-400 text-black"
-          >
-            Download JSON
-          </button>
         </div>
       </div>
 
       {/* Left Panel: Joint Pose Controls */}
-      <div className="absolute left-4 top-24 bottom-28 w-72 bg-black/85 backdrop-blur-md border border-white/15 rounded-xl p-3 flex flex-col gap-3 z-10">
+      <div className="absolute left-4 top-36 bottom-28 w-72 bg-black/85 backdrop-blur-md border border-white/15 rounded-xl p-3 flex flex-col gap-3 z-10">
         <div className="flex items-center justify-between">
           <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
             POSE JOINTS (OR CLICK 3D)

@@ -17,6 +17,13 @@ import {
   applyKnockdownFallPose,
   applyTechnicalStandUpPose,
 } from '../../boxing/animations'
+import {
+  applyKeyframedMove,
+  initCustomAnimationLibrary,
+  LoadedCustomClip,
+  pickCustomClipForAction,
+  preloadClipsForFighters,
+} from '../../boxing/customClipPlayer'
 import { ArenaRecorder } from '../../boxing/arenaRecorder'
 import {
   CAMERA_OPTIONS,
@@ -99,7 +106,7 @@ interface StrikeSpec {
   damage: number
   hitStop: number
   target: 'head' | 'body' | 'legs'
-  hand: 'left' | 'right' | 'both' | 'rightFoot'
+  hand: 'left' | 'right' | 'both' | 'leftFoot' | 'rightFoot'
   severity: 'light' | 'heavy' | 'crushing'
   windows: [number, number][]
   tripsOnHit?: boolean
@@ -266,6 +273,48 @@ const STRIKE_SPECS: Partial<Record<AnimState, StrikeSpec>> = {
   },
 }
 
+/** Converts a saved Mixamo/Keyframe clip's metadata into a live combat StrikeSpec. */
+function buildStrikeSpecFromClip(clip: LoadedCustomClip): StrikeSpec | undefined {
+  if (['dodge', 'block', 'taunt', 'hit_react'].includes(clip.category)) {
+    return undefined
+  }
+
+  const isHeavy = clip.tags.includes('heavy') || clip.tags.includes('power')
+  const isCombo = clip.category === 'combo' || clip.tags.includes('combo')
+  const isKick = clip.strikeLimb === 'leftFoot' || clip.strikeLimb === 'rightFoot'
+
+  const hand: StrikeSpec['hand'] = isCombo
+    ? 'both'
+    : clip.strikeLimb === 'leftFist'
+      ? 'left'
+      : clip.strikeLimb === 'rightFist'
+        ? 'right'
+        : clip.strikeLimb === 'leftFoot'
+          ? 'leftFoot'
+          : 'rightFoot'
+
+  const hitU = THREE.MathUtils.clamp(clip.impactU, 0.08, 0.92)
+  const windows: [number, number][] = isCombo
+    ? [
+        [Math.max(0.06, hitU * 0.35 - 0.07), Math.min(0.95, hitU * 0.35 + 0.08)],
+        [Math.max(0.08, hitU * 0.7 - 0.07), Math.min(0.95, hitU * 0.7 + 0.08)],
+        [Math.max(0.1, hitU - 0.08), Math.min(0.96, hitU + 0.1)],
+      ]
+    : [[Math.max(0.06, hitU - 0.12), Math.min(0.95, hitU + 0.14)]]
+
+  return {
+    duration: clip.durationSec,
+    staminaCost: isCombo ? 20 : isKick ? 17 : isHeavy ? 16 : 9,
+    damage: isCombo ? 7 : isKick ? 22 : isHeavy ? 18 : 8,
+    hitStop: isHeavy || isKick ? 0.05 : 0.03,
+    target: 'head',
+    hand,
+    severity: isHeavy || isKick ? 'crushing' : 'heavy',
+    windows,
+    hitsDowned: clip.dummyDown,
+  }
+}
+
 interface FighterAgent {
   side: 'hero' | 'rival'
   profile: Participant
@@ -278,6 +327,8 @@ interface FighterAgent {
   headDamage: number
   bodyDamage: number
   mode: AnimState
+  activeClip: LoadedCustomClip | null
+  activeStrikeSpec: StrikeSpec | undefined
   actionTime: number
   actionDuration: number
   hitWindowsUsed: Set<number>
@@ -370,11 +421,20 @@ function pickWeighted<T>(items: [T, number][]): T {
   return items[0][0]
 }
 
-function setFighterAction(f: FighterAgent, mode: AnimState, duration?: number) {
-  const spec = STRIKE_SPECS[mode]
+function setFighterAction(
+  f: FighterAgent,
+  mode: AnimState,
+  duration?: number,
+  customClip: LoadedCustomClip | null = null
+) {
+  const clipSpec = customClip ? buildStrikeSpecFromClip(customClip) : undefined
+  const spec = customClip ? clipSpec : STRIKE_SPECS[mode]
+
   f.mode = mode
+  f.activeClip = customClip
+  f.activeStrikeSpec = spec
   f.actionTime = 0
-  f.actionDuration = duration ?? spec?.duration ?? 0.4
+  f.actionDuration = customClip ? customClip.durationSec : (duration ?? spec?.duration ?? 0.4)
   f.hitWindowsUsed.clear()
   if (spec) {
     f.stamina = Math.max(0, f.stamina - spec.staminaCost)
@@ -387,7 +447,8 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
       if (dist > 1.05) {
         setFighterAction(self, 'walk_natural', 0.24)
       } else {
-        setFighterAction(self, 'ground_pound', 0.56)
+        const clip = pickCustomClipForAction('ground_pound', self.profile, dist)
+        setFighterAction(self, 'ground_pound', 0.56, clip)
       }
       return
     }
@@ -395,7 +456,7 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
     return
   }
 
-  const oppSpec = STRIKE_SPECS[opp.mode]
+  const oppSpec = opp.activeStrikeSpec
   const oppU = opp.actionDuration > 0 ? opp.actionTime / opp.actionDuration : 1
 
   if (oppSpec && oppU > 0.04 && oppU < 0.4 && dist < 1.38 && self.stamina > 10) {
@@ -407,7 +468,8 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
         ['pull_back', 2.0],
         ['parry_deflect', 2.0],
       ])
-      setFighterAction(self, def, def === 'high_guard_block' ? 0.42 : undefined)
+      const clip = pickCustomClipForAction(def, self.profile, dist)
+      setFighterAction(self, def, def === 'high_guard_block' ? 0.42 : undefined, clip)
       return
     }
   }
@@ -430,7 +492,11 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
       ['low_sweep', (self.profile.moveWeights.low_sweep ?? 1.5) * 1.1],
       ['walk_natural', 1.2],
     ])
-    setFighterAction(self, kickChoice, STRIKE_SPECS[kickChoice]?.duration ?? 0.28)
+    const clip =
+      kickChoice === 'walk_natural'
+        ? null
+        : pickCustomClipForAction(kickChoice, self.profile, dist)
+    setFighterAction(self, kickChoice, STRIKE_SPECS[kickChoice]?.duration ?? 0.28, clip)
     return
   }
 
@@ -440,7 +506,8 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
   }
 
   if (dist < 1.12 && (self.profile.moveWeights.gut_punch ?? 0) > 0 && Math.random() < 0.22) {
-    setFighterAction(self, 'gut_punch', STRIKE_SPECS.gut_punch?.duration ?? 0.38)
+    const clip = pickCustomClipForAction('gut_punch', self.profile, dist)
+    setFighterAction(self, 'gut_punch', STRIKE_SPECS.gut_punch?.duration ?? 0.38, clip)
     return
   }
 
@@ -450,7 +517,9 @@ function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
   pool.push(['strafe_left', 0.9], ['strafe_right', 0.9])
 
   const chosen = pickWeighted(pool)
-  setFighterAction(self, chosen, STRIKE_SPECS[chosen]?.duration ?? 0.36)
+  const isLocomotion = chosen === 'strafe_left' || chosen === 'strafe_right' || chosen === 'walk_natural' || chosen === 'idle_guard'
+  const clip = isLocomotion ? null : pickCustomClipForAction(chosen, self.profile, dist)
+  setFighterAction(self, chosen, STRIKE_SPECS[chosen]?.duration ?? 0.36, clip)
 }
 
 function resolveBodySeparation(a: FighterAgent, b: FighterAgent) {
@@ -583,6 +652,7 @@ export default function UrcArenaPage() {
 
   useEffect(() => {
     setMounted(true)
+    void initCustomAnimationLibrary()
   }, [])
 
   const tournamentRef = useRef<TournamentEngine | null>(null)
@@ -788,6 +858,8 @@ export default function UrcArenaPage() {
         headDamage: 0,
         bodyDamage: 0,
         mode: 'idle_guard',
+        activeClip: null,
+        activeStrikeSpec: undefined,
         actionTime: 0,
         actionDuration: 0.35,
         hitWindowsUsed: new Set(),
@@ -809,6 +881,7 @@ export default function UrcArenaPage() {
     let rival = spawnAgent('rival', startBout.fighterB, 0.95, -Math.PI * 0.5, 0)
     let heroPortrait = getBotPortrait(hero.profile)
     let rivalPortrait = getBotPortrait(rival.profile)
+    void preloadClipsForFighters([hero.profile, rival.profile])
 
     let preFightTimer = PREFIGHT_DURATION
     let roundTime = 0
@@ -855,6 +928,7 @@ export default function UrcArenaPage() {
       rival = spawnAgent('rival', nextB, 0.95, -Math.PI * 0.5, rivalStreak)
       heroPortrait = getBotPortrait(hero.profile)
       rivalPortrait = getBotPortrait(rival.profile)
+      void preloadClipsForFighters([hero.profile, rival.profile])
 
       const snap = engine.getSnapshot()
       statusText = `${snap.roundLabel} — ${hero.profile.archetype.name} VS ${rival.profile.archetype.name}`
@@ -887,8 +961,8 @@ export default function UrcArenaPage() {
 
     const checkMidAirClash = () => {
       if (clashCooldown > 0) return
-      const specA = STRIKE_SPECS[hero.mode]
-      const specB = STRIKE_SPECS[rival.mode]
+      const specA = hero.activeStrikeSpec
+      const specB = rival.activeStrikeSpec
       if (!specA || !specB) return
 
       const aHands = [hero.rig.leftFist, hero.rig.rightFist]
@@ -914,7 +988,7 @@ export default function UrcArenaPage() {
     }
 
     const checkStrikeHit = (attacker: FighterAgent, defender: FighterAgent) => {
-      const spec = STRIKE_SPECS[attacker.mode]
+      const spec = attacker.activeStrikeSpec
       if (!spec) return
       if (defender.knockdownState !== 'none' && !spec.hitsDowned) return
 
@@ -937,11 +1011,13 @@ export default function UrcArenaPage() {
         const weapons =
           spec.hand === 'rightFoot'
             ? [attacker.rig.rightBall]
-            : spec.hand === 'left'
-              ? [attacker.rig.leftFist]
-              : spec.hand === 'right'
-                ? [attacker.rig.rightFist]
-                : [attacker.rig.leftFist, attacker.rig.rightFist]
+            : spec.hand === 'leftFoot'
+              ? [attacker.rig.leftBall]
+              : spec.hand === 'left'
+                ? [attacker.rig.leftFist]
+                : spec.hand === 'right'
+                  ? [attacker.rig.rightFist]
+                  : [attacker.rig.leftFist, attacker.rig.rightFist]
 
         for (const w of weapons) {
           w.getWorldPosition(_weaponPos)
@@ -1142,7 +1218,7 @@ export default function UrcArenaPage() {
           return
         }
 
-        if (!STRIKE_SPECS[f.mode]) {
+        if (!f.activeStrikeSpec) {
           f.stamina = Math.min(f.maxStamina, f.stamina + 20 * simDt)
         }
         f.staggerProgress = Math.max(0, f.staggerProgress - 1.35 * simDt)
@@ -1164,7 +1240,7 @@ export default function UrcArenaPage() {
           f.pin.hasLockedFoot = false
         }
 
-        const spec = STRIKE_SPECS[f.mode]
+        const spec = f.activeStrikeSpec
         let strikeTarget: THREE.Vector3 | undefined
         if (spec) {
           const tObj = spec.target === 'body' ? opp.rig.bodyTarget : opp.rig.chinTarget
@@ -1178,13 +1254,23 @@ export default function UrcArenaPage() {
           ? 1 - Math.exp(-90 * Math.max(simDt, 0.008))
           : 1 - Math.exp(-48 * Math.max(simDt, 0.008))
 
-        const stanceFoot = applyBoxerPose(f.rig, clampedT, f.mode, blendRate, undefined, strikeTarget, {
-          staggerProgress: f.staggerProgress,
-          staggerSide: f.staggerSide,
-          fatigue: 1 - f.stamina / f.maxStamina,
-          stanceSign: 1,
-          animDuration: f.actionDuration,
-        })
+        let stanceFoot: 'left' | 'right' | 'none'
+        if (f.activeClip) {
+          const u = THREE.MathUtils.clamp(
+            f.actionTime / Math.max(0.05, f.actionDuration),
+            0,
+            1
+          )
+          stanceFoot = applyKeyframedMove(f.rig, u, f.activeClip, blendRate, 1)
+        } else {
+          stanceFoot = applyBoxerPose(f.rig, clampedT, f.mode, blendRate, undefined, strikeTarget, {
+            staggerProgress: f.staggerProgress,
+            staggerSide: f.staggerSide,
+            fatigue: 1 - f.stamina / f.maxStamina,
+            stanceSign: 1,
+            animDuration: f.actionDuration,
+          })
+        }
         preventArmOverlap(f.rig)
 
         const stiffness = 140
@@ -1234,9 +1320,9 @@ export default function UrcArenaPage() {
         beatIndex: cutIndex,
         phaseTime: hero.actionTime,
         duration: hero.actionDuration,
-        isExchange: Boolean(STRIKE_SPECS[hero.mode] || STRIKE_SPECS[rival.mode]),
+        isExchange: Boolean(hero.activeStrikeSpec || rival.activeStrikeSpec),
         isKnockdown: isAnyDown,
-        attackerSide: STRIKE_SPECS[hero.mode] ? 'hero' : 'rival',
+        attackerSide: hero.activeStrikeSpec ? 'hero' : 'rival',
         targetPart: 'chin',
         hitWaves: [],
       })
@@ -1277,7 +1363,7 @@ export default function UrcArenaPage() {
             maxHp: hero.maxHp,
             stamina: hero.stamina,
             streak: hero.streak,
-            mode: hero.mode,
+            mode: hero.activeClip ? hero.activeClip.moveName : hero.mode,
           },
           rival: {
             id: rival.profile.id,
@@ -1289,7 +1375,7 @@ export default function UrcArenaPage() {
             maxHp: rival.maxHp,
             stamina: rival.stamina,
             streak: rival.streak,
-            mode: rival.mode,
+            mode: rival.activeClip ? rival.activeClip.moveName : rival.mode,
           },
         })
       }
