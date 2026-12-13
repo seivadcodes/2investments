@@ -119,6 +119,13 @@ export interface DirectorUpdateState {
   cameraMode: CameraMode
   isDefenderDown: boolean
   cutIndex: number
+  isPreFight?: boolean
+  isSlowMo?: boolean
+  isBoutEnd?: boolean
+  attackerSide?: 'hero' | 'rival' | null
+  isHeavyAttack?: boolean
+  downSide?: 'hero' | 'rival' | null
+  winnerSide?: 'hero' | 'rival' | null
 }
 
 interface SparkParticle {
@@ -320,15 +327,27 @@ export class DirectorBot {
   private scorchRegistry = new Map<BoxerRig, ScorchEntry>()
   private scorchColor = new THREE.Color(0x18181b)
 
-  // Smooth Broadcast Camera State
+  // Broadcast Switcher Camera State
   private camShake = 0
   private camPunchZoom = 0
+  private camRoll = 0
   private impactFlashAlpha = 0
   private prevCamMode: CameraMode = 'auto'
   private smoothedRingAngle = 0
-  private activeAutoShot = 0
+
+  private activeAutoShot:
+    | 'master'
+    | 'tight_pocket'
+    | 'low_power'
+    | 'high_corner'
+    | 'ko_orbit'
+    | 'staredown'
+    | 'victory' = 'master'
   private autoShotHoldTimer = 0
   private lastCutIndex = 0
+  private koOrbitAngle = 0
+  private lastImpactPos = new THREE.Vector3(0, 1.2, 0)
+  private impactFocusTimer = 0
 
   private currentCamPos = new THREE.Vector3(0, 2.2, 4.2)
   private currentLookAt = new THREE.Vector3(0, 1.15, 0)
@@ -640,6 +659,10 @@ export class DirectorBot {
     this.spawnSparks(pos, dir, severity)
     this.playImpactSound(severity === 'clash' ? 'blocked' : severity)
 
+    this.lastImpactPos.copy(pos)
+    this.impactFocusTimer = severity === 'crushing' ? 0.85 : severity === 'heavy' ? 0.45 : 0
+    if (severity === 'crushing') this.camRoll = (Math.random() > 0.5 ? 1 : -1) * 0.065
+
     // Controlled shake & punch-zoom so hits feel brutal without blurring the fight
     if (severity === 'crushing') {
       this.camShake = 0.14
@@ -669,8 +692,10 @@ export class DirectorBot {
     for (const oil of this.oilSplatters) oil.visible = false
     this.oilIdx = 0
     this.autoShotHoldTimer = 0
-    this.activeAutoShot = 0
+    this.activeAutoShot = 'staredown'
     this.lastCutIndex = 0
+    this.impactFocusTimer = 0
+    this.camRoll = 0
     this.scorchRegistry.forEach((_, rig) => this.applyDamage(rig, 0, 0))
   }
 
@@ -730,9 +755,20 @@ export class DirectorBot {
   }
 
   private updateCamera(rawDt: number, t: number, state: DirectorUpdateState) {
-    const { fighterA: hero, fighterB: rival, cameraMode, isDefenderDown, cutIndex } = state
+    const {
+      fighterA: hero,
+      fighterB: rival,
+      cameraMode,
+      isDefenderDown,
+      cutIndex,
+      isPreFight = false,
+      isSlowMo = false,
+      isBoutEnd = false,
+      isHeavyAttack = false,
+      downSide = null,
+      winnerSide = null,
+    } = state
 
-    // Track true world pelvis midpoint so the camera never drifts off the actual bodies
     hero.hips.getWorldPosition(this._hipsA)
     rival.hips.getWorldPosition(this._hipsB)
     this._midPoint.copy(this._hipsA).add(this._hipsB).multiplyScalar(0.5)
@@ -740,6 +776,8 @@ export class DirectorBot {
       this._hipsA.x - this._hipsB.x,
       this._hipsA.z - this._hipsB.z
     )
+
+    if (this.impactFocusTimer > 0) this.impactFocusTimer = Math.max(0, this.impactFocusTimer - rawDt)
 
     if (cameraMode !== this.prevCamMode) {
       this.prevCamMode = cameraMode
@@ -766,51 +804,88 @@ export class DirectorBot {
       return
     }
 
-    // Smoothly damp ringAngle so circling fighters never whip-pan the camera
+    // Smoothly track the line of action so circling never whips the camera
     const rawRingAngle = Math.atan2(
       this._hipsA.z - this._hipsB.z,
       this._hipsA.x - this._hipsB.x
     )
     const angleDiff = normalizeAngle(rawRingAngle - this.smoothedRingAngle)
     this.smoothedRingAngle = normalizeAngle(
-      this.smoothedRingAngle + angleDiff * (1 - Math.exp(-2.2 * rawDt))
+      this.smoothedRingAngle + angleDiff * (1 - Math.exp(-2.8 * rawDt))
     )
 
-    // Hold each Auto Broadcast shot for at least 2.8s before cutting on a new exchange
-    this.autoShotHoldTimer += rawDt
-    if (cutIndex !== this.lastCutIndex) {
-      this.lastCutIndex = cutIndex
-      if (this.autoShotHoldTimer >= 2.8) {
+    // ------------------------------------------------------------------
+    // BROADCAST SWITCHER LOGIC (Hard cuts on real events, 180° rule locked)
+    // ------------------------------------------------------------------
+    let triggerHardCut = false
+    const setShot = (next: typeof this.activeAutoShot) => {
+      if (this.activeAutoShot !== next) {
+        this.activeAutoShot = next
         this.autoShotHoldTimer = 0
-        this.activeAutoShot = (this.activeAutoShot + 1) % 3
+        triggerHardCut = true
       }
-    } else if (this.autoShotHoldTimer >= 6.5) {
-      this.autoShotHoldTimer = 0
-      this.activeAutoShot = (this.activeAutoShot + 1) % 3
     }
 
-    // Dynamic pullback so both fighters always stay comfortably inside the frame
-    const distPad = Math.max(0, fighterSep - 1.1) * 0.55
-    const gentleDrift = Math.sin(t * 0.65) * 0.14
-    let targetFov = 42
+    this.autoShotHoldTimer += rawDt
+
+    if (cameraMode === 'auto') {
+      if (isPreFight) {
+        setShot('staredown')
+      } else if (isBoutEnd && winnerSide && this.autoShotHoldTimer > 1.35) {
+        setShot('victory')
+      } else if (isSlowMo || isDefenderDown) {
+        if (this.activeAutoShot !== 'ko_orbit') {
+          this.koOrbitAngle = this.smoothedRingAngle + 1.15
+          setShot('ko_orbit')
+        }
+      } else {
+        // Active combat: cut cleanly on heavy exchanges or every 3.5-5.5s
+        const newHit = cutIndex !== this.lastCutIndex
+        if (newHit) this.lastCutIndex = cutIndex
+
+        const shouldCut =
+          this.activeAutoShot === 'staredown' ||
+          this.activeAutoShot === 'ko_orbit' ||
+          this.activeAutoShot === 'victory' ||
+          (isHeavyAttack && this.autoShotHoldTimer >= 1.8) ||
+          (newHit && this.autoShotHoldTimer >= 2.4) ||
+          this.autoShotHoldTimer >= 5.2
+
+        if (shouldCut) {
+          // Stay strictly on the +side of the 180° line (Hero stays Left, Rival stays Right)
+          if (fighterSep < 1.15 && this.activeAutoShot !== 'tight_pocket') {
+            setShot('tight_pocket')
+          } else if (isHeavyAttack && this.activeAutoShot !== 'low_power') {
+            setShot('low_power')
+          } else {
+            const cycle: ('master' | 'tight_pocket' | 'low_power' | 'high_corner')[] = [
+              'master',
+              'low_power',
+              'tight_pocket',
+              'high_corner',
+            ]
+            const next = cycle[(cycle.indexOf(this.activeAutoShot as never) + 1) % cycle.length]
+            setShot(next)
+          }
+        }
+      }
+    }
+
+    // Dynamic pullback so both fighters stay framed with breathing room
+    const distPad = Math.max(0, fighterSep - 1.05) * 0.65
+    // Subtle handheld operator breathing (feels like a real camera operator)
+    const breatheX = Math.sin(t * 1.1) * 0.04
+    const breatheY = Math.cos(t * 0.85) * 0.03
+    let targetFov = 38
 
     if (cameraMode === 'wide') {
       targetFov = 46 - this.camPunchZoom * 0.35
-      this.desiredCamPos.set(
-        this._midPoint.x * 0.35,
-        this.floorSurfaceY + 2.45,
-        5.35 + distPad
-      )
-      this.desiredLookAt.set(
-        this._midPoint.x * 0.6,
-        this.floorSurfaceY + 1.05,
-        this._midPoint.z * 0.6
-      )
+      this.desiredCamPos.set(this._midPoint.x * 0.35, this.floorSurfaceY + 2.45, 5.35 + distPad)
+      this.desiredLookAt.set(this._midPoint.x * 0.6, this.floorSurfaceY + 1.05, this._midPoint.z * 0.6)
     } else if (cameraMode === 'hero_ots') {
-      // Clean 3/4 side-angle (never blocked by Fighter A's back)
       const a = this.smoothedRingAngle + 1.15
       const r = 3.25 + distPad
-      targetFov = 40 - this.camPunchZoom * 0.6
+      targetFov = 38 - this.camPunchZoom * 0.6
       this.desiredCamPos.set(
         this._midPoint.x + Math.cos(a) * r,
         this.floorSurfaceY + 1.48,
@@ -818,12 +893,12 @@ export class DirectorBot {
       )
       this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.12, this._midPoint.z)
     } else if (cameraMode === 'rival_low') {
-      const a = this.smoothedRingAngle - 1.35
-      const r = 3.15 + distPad
-      targetFov = 42 - this.camPunchZoom * 0.7
+      const a = this.smoothedRingAngle + 1.95
+      const r = 3.05 + distPad
+      targetFov = 38 - this.camPunchZoom * 0.7
       this.desiredCamPos.set(
         this._midPoint.x + Math.cos(a) * r,
-        this.floorSurfaceY + 0.92,
+        this.floorSurfaceY + 0.88,
         this._midPoint.z + Math.sin(a) * r
       )
       this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.08, this._midPoint.z)
@@ -836,59 +911,107 @@ export class DirectorBot {
       )
       this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 0.85, this._midPoint.z)
     } else {
-      // AUTO BROADCAST: 3 clean, readable, cinema-grade angles
-      if (isDefenderDown) {
-        const kdAngle = this.smoothedRingAngle + 1.25
-        const r = 3.1 + distPad * 0.5
-        targetFov = 40 - this.camPunchZoom * 0.4
-        this.desiredCamPos.set(
-          this._midPoint.x + Math.cos(kdAngle) * r,
-          this.floorSurfaceY + 1.05,
-          this._midPoint.z + Math.sin(kdAngle) * r
-        )
-        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 0.72, this._midPoint.z)
-      } else if (this.activeAutoShot === 0) {
-        // Classic UFC/boxing broadcast side-profile
-        const a = this.smoothedRingAngle + Math.PI * 0.5 + gentleDrift
-        const r = 3.55 + distPad
-        targetFov = 42 - this.camPunchZoom * 0.65
+      // AUTO BROADCAST RIGS (All on the same side of the 180° line)
+      if (this.activeAutoShot === 'staredown') {
+        // Cinematic pre-fight dolly-in
+        const a = this.smoothedRingAngle + Math.PI * 0.5
+        const r = Math.max(2.6, 3.8 - this.autoShotHoldTimer * 0.45)
+        targetFov = 34
         this.desiredCamPos.set(
           this._midPoint.x + Math.cos(a) * r,
-          this.floorSurfaceY + 1.52,
+          this.floorSurfaceY + 1.28,
+          this._midPoint.z + Math.sin(a) * r
+        )
+        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.22, this._midPoint.z)
+      } else if (this.activeAutoShot === 'ko_orbit') {
+        // Bullet-time low orbit around the falling fighter / impact
+        this.koOrbitAngle += rawDt * 0.55
+        const focus =
+          downSide === 'hero' ? this._hipsA : downSide === 'rival' ? this._hipsB : this._midPoint
+        const r = 2.65
+        targetFov = 34 - this.camPunchZoom * 0.5
+        this.desiredCamPos.set(
+          focus.x + Math.cos(this.koOrbitAngle) * r,
+          this.floorSurfaceY + 0.92,
+          focus.z + Math.sin(this.koOrbitAngle) * r
+        )
+        this.desiredLookAt.set(focus.x, this.floorSurfaceY + 0.68, focus.z)
+      } else if (this.activeAutoShot === 'victory') {
+        // Hero push-in on the standing winner
+        const winnerPos = winnerSide === 'hero' ? this._hipsA : this._hipsB
+        const a = this.smoothedRingAngle + 1.35
+        const r = Math.max(2.1, 2.9 - this.autoShotHoldTimer * 0.25)
+        targetFov = 34
+        this.desiredCamPos.set(
+          winnerPos.x + Math.cos(a) * r,
+          this.floorSurfaceY + 1.12,
+          winnerPos.z + Math.sin(a) * r
+        )
+        this.desiredLookAt.set(winnerPos.x, this.floorSurfaceY + 1.28, winnerPos.z)
+      } else if (this.activeAutoShot === 'master') {
+        // Classic HBO/UFC Broadcast Master (clean side profile, readable footwork)
+        const a = this.smoothedRingAngle + Math.PI * 0.5
+        const r = 3.55 + distPad
+        targetFov = 38 - this.camPunchZoom * 0.55
+        this.desiredCamPos.set(
+          this._midPoint.x + Math.cos(a) * r + breatheX,
+          this.floorSurfaceY + 1.48 + breatheY,
           this._midPoint.z + Math.sin(a) * r
         )
         this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.12, this._midPoint.z)
-      } else if (this.activeAutoShot === 1) {
-        // Low heroic 3/4 angle
-        const a = this.smoothedRingAngle - 1.22 + gentleDrift
-        const r = 3.2 + distPad
-        targetFov = 40 - this.camPunchZoom * 0.75
+      } else if (this.activeAutoShot === 'tight_pocket') {
+        // Tight 3/4 Exchange Cam (long lens compression, makes punches feel brutal)
+        const a = this.smoothedRingAngle + 1.18
+        const r = 2.85 + distPad * 0.75
+        targetFov = 33 - this.camPunchZoom * 0.75
         this.desiredCamPos.set(
-          this._midPoint.x + Math.cos(a) * r,
-          this.floorSurfaceY + 1.02,
+          this._midPoint.x + Math.cos(a) * r + breatheX,
+          this.floorSurfaceY + 1.32 + breatheY,
           this._midPoint.z + Math.sin(a) * r
         )
-        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.1, this._midPoint.z)
+        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.16, this._midPoint.z)
+      } else if (this.activeAutoShot === 'low_power') {
+        // Canvas-level heroic angle (makes the bots look massive)
+        const a = this.smoothedRingAngle + 1.92
+        const r = 2.95 + distPad * 0.8
+        targetFov = 36 - this.camPunchZoom * 0.8
+        this.desiredCamPos.set(
+          this._midPoint.x + Math.cos(a) * r + breatheX,
+          this.floorSurfaceY + 0.78 + breatheY,
+          this._midPoint.z + Math.sin(a) * r
+        )
+        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.18, this._midPoint.z)
       } else {
-        // High-corner broadcast wide
-        const a = this.smoothedRingAngle + 1.85 - gentleDrift
-        const r = 3.9 + distPad
-        targetFov = 44 - this.camPunchZoom * 0.5
+        // High-corner tactical crane
+        const a = this.smoothedRingAngle + 1.28
+        const r = 4.05 + distPad
+        targetFov = 40 - this.camPunchZoom * 0.45
         this.desiredCamPos.set(
           this._midPoint.x + Math.cos(a) * r,
-          this.floorSurfaceY + 2.05,
+          this.floorSurfaceY + 2.15,
           this._midPoint.z + Math.sin(a) * r
         )
         this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.05, this._midPoint.z)
       }
     }
 
-    // Smooth exponential damping (butter-smooth tracking, zero teleport shock)
-    const posLerp = 1 - Math.exp(-5.5 * rawDt)
-    const lookLerp = 1 - Math.exp(-8.5 * rawDt)
-    this.currentCamPos.lerp(this.desiredCamPos, posLerp)
-    this.currentLookAt.lerp(this.desiredLookAt, lookLerp)
-    this.currentFov = THREE.MathUtils.lerp(this.currentFov, targetFov, 1 - Math.exp(-9.0 * rawDt))
+    // Subtle look-at pull toward the actual impact point right after a heavy hit
+    if (this.impactFocusTimer > 0 && cameraMode === 'auto') {
+      this.desiredLookAt.lerp(this.lastImpactPos, 0.25)
+    }
+
+    // HARD CUT on camera switch; smooth operator tracking within the same shot
+    if (triggerHardCut) {
+      this.currentCamPos.copy(this.desiredCamPos)
+      this.currentLookAt.copy(this.desiredLookAt)
+      this.currentFov = targetFov
+    } else {
+      const posLerp = 1 - Math.exp(-6.5 * rawDt)
+      const lookLerp = 1 - Math.exp(-10.0 * rawDt)
+      this.currentCamPos.lerp(this.desiredCamPos, posLerp)
+      this.currentLookAt.lerp(this.desiredLookAt, lookLerp)
+      this.currentFov = THREE.MathUtils.lerp(this.currentFov, targetFov, 1 - Math.exp(-10.0 * rawDt))
+    }
 
     this.camera.position.copy(this.currentCamPos)
     this.camera.fov = this.currentFov
@@ -903,6 +1026,13 @@ export class DirectorBot {
     }
 
     this.camera.lookAt(this.currentLookAt)
+
+    // Brief Dutch-tilt snap on crushing impacts
+    if (Math.abs(this.camRoll) > 0.0005) {
+      this.camera.rotateZ(this.camRoll)
+      this.camRoll *= Math.pow(0.004, rawDt)
+    }
+
     this.camera.updateProjectionMatrix()
     this.prevMidPoint.copy(this._midPoint)
   }

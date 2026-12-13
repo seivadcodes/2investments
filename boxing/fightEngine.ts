@@ -1853,12 +1853,41 @@ export class FightEngine {
       hitWaves: [],
     })
 
+    const heroAttacking = this.hero.intent === 'attack' && Boolean(this.hero.activeStrikeSpec)
+    const rivalAttacking = this.rival.intent === 'attack' && Boolean(this.rival.activeStrikeSpec)
+    const activeAttacker: 'hero' | 'rival' | null = heroAttacking
+      ? 'hero'
+      : rivalAttacking
+        ? 'rival'
+        : null
+    const isHeavyAttack = Boolean(
+      (heroAttacking &&
+        (this.hero.activeStrikeSpec?.isKick ||
+          this.hero.activeStrikeSpec?.severity === 'crushing')) ||
+        (rivalAttacking &&
+          (this.rival.activeStrikeSpec?.isKick ||
+            this.rival.activeStrikeSpec?.severity === 'crushing'))
+    )
+    const downSide: 'hero' | 'rival' | null =
+      this.hero.knockdownState !== 'none'
+        ? 'hero'
+        : this.rival.knockdownState !== 'none'
+          ? 'rival'
+          : null
+
     this.director.update(rawDt, this.simTime, {
       fighterA: this.hero.rig,
       fighterB: this.rival.rig,
       cameraMode: this.cameraMode,
       isDefenderDown: isAnyDown,
       cutIndex: this.cutIndex,
+      isPreFight: this.preFightTimer > 0 && !this.setupOpen,
+      isSlowMo: this.slowMoTimer > 0,
+      isBoutEnd: this.boutEndTimer > 0,
+      attackerSide: activeAttacker,
+      isHeavyAttack,
+      downSide,
+      winnerSide: this.pendingResult ? this.pendingResult.winner.side : null,
     })
 
     this.renderer.render(this.scene, this.camera)
