@@ -1,5 +1,190 @@
 [
   {
+    "moveName": "armada",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "kick",
+      "flashy",
+      "lead_side"
+    ],
+    "durationSec": 1.15,
+    "impactU": 0.75,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/armada.json",
+    "updatedAt": "2026-12-13T08:23:08.970Z"
+  },
+  {
+    "moveName": "armada_to_esquiva",
+    "category": "combo",
+    "tags": [
+      "combo",
+      "power",
+      "kick",
+      "flashy",
+      "lead_side"
+    ],
+    "durationSec": 2.9,
+    "impactU": 0.298,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/armada_to_esquiva.json",
+    "updatedAt": "2026-12-13T08:23:08.975Z"
+  },
+  {
+    "moveName": "bencao",
+    "category": "kick",
+    "tags": [
+      "power",
+      "kick",
+      "rear_side"
+    ],
+    "durationSec": 0.917,
+    "impactU": 0.438,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/bencao.json",
+    "updatedAt": "2026-12-13T08:23:08.978Z"
+  },
+  {
+    "moveName": "blocking",
+    "category": "block",
+    "tags": [
+      "technical",
+      "high_guard"
+    ],
+    "durationSec": 0.767,
+    "impactU": 0.231,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/blocking.json",
+    "updatedAt": "2026-12-13T08:23:08.984Z"
+  },
+  {
+    "moveName": "body_block",
+    "category": "block",
+    "tags": [
+      "technical",
+      "shell",
+      "body_guard"
+    ],
+    "durationSec": 1.65,
+    "impactU": 0.897,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/body_block.json",
+    "updatedAt": "2026-12-13T08:23:08.989Z"
+  },
+  {
+    "moveName": "bouncing_fight_idle",
+    "category": "idle",
+    "tags": [
+      "snappy"
+    ],
+    "durationSec": 2.967,
+    "impactU": 0.383,
+    "strikeLimb": "leftFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/bouncing_fight_idle.json",
+    "updatedAt": "2026-12-13T08:23:08.992Z"
+  },
+  {
+    "moveName": "chapa_2",
+    "category": "kick",
+    "tags": [
+      "power",
+      "kick",
+      "rear_side"
+    ],
+    "durationSec": 0.917,
+    "impactU": 0.438,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/chapa_2.json",
+    "updatedAt": "2026-12-13T08:23:08.995Z"
+  },
+  {
+    "moveName": "cross_punch",
+    "category": "cross",
+    "tags": [
+      "heavy",
+      "power",
+      "rear_side"
+    ],
+    "durationSec": 1.4,
+    "impactU": 0.583,
+    "strikeLimb": "rightFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/cross_punch.json",
+    "updatedAt": "2026-12-13T07:23:07.514Z"
+  },
+  {
+    "moveName": "elbow_punch",
+    "category": "elbow",
+    "tags": [
+      "heavy",
+      "power",
+      "rear_side"
+    ],
+    "durationSec": 1.233,
+    "impactU": 0.333,
+    "strikeLimb": "rightFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/elbow_punch.json",
+    "updatedAt": "2026-12-13T07:26:23.148Z"
+  },
+  {
+    "moveName": "elbow_punching",
+    "category": "elbow",
+    "tags": [
+      "heavy",
+      "power",
+      "lead_side"
+    ],
+    "durationSec": 1.15,
+    "impactU": 0.25,
+    "strikeLimb": "leftFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/elbow_punching.json",
+    "updatedAt": "2026-12-13T07:22:52.772Z"
+  },
+  {
+    "moveName": "falling_back_death",
+    "category": "knockdown",
+    "tags": [],
+    "durationSec": 2.6,
+    "impactU": 0.457,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/falling_back_death.json",
+    "updatedAt": "2026-12-13T08:23:09.009Z"
+  },
+  {
+    "moveName": "fighting_idle",
+    "category": "idle",
+    "tags": [],
+    "durationSec": 3.3,
+    "impactU": 0.553,
+    "strikeLimb": "leftFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/fighting_idle.json",
+    "updatedAt": "2026-12-13T08:23:09.013Z"
+  },
+  {
     "moveName": "fist_fight_b",
     "category": "combo",
     "tags": [
@@ -17,11 +202,292 @@
     "updatedAt": "2026-12-12T18:52:27.027Z"
   },
   {
-    "moveName": "punching",
+    "moveName": "flying_kick",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "kick",
+      "flashy",
+      "aerial",
+      "lead_side"
+    ],
+    "durationSec": 1.117,
+    "impactU": 0.316,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/flying_kick.json",
+    "updatedAt": "2026-12-13T08:23:09.023Z"
+  },
+  {
+    "moveName": "front_flip",
+    "category": "dodge",
+    "tags": [
+      "evasive",
+      "flashy",
+      "aerial"
+    ],
+    "durationSec": 1.667,
+    "impactU": 0.621,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/front_flip.json",
+    "updatedAt": "2026-12-13T08:23:09.026Z"
+  },
+  {
+    "moveName": "hook_punch",
+    "category": "hook",
+    "tags": [
+      "heavy",
+      "power",
+      "rear_side"
+    ],
+    "durationSec": 1.533,
+    "impactU": 0.444,
+    "strikeLimb": "rightFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/hook_punch.json",
+    "updatedAt": "2026-12-13T07:24:11.468Z"
+  },
+  {
+    "moveName": "inside_crescent_kick",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "kick",
+      "flashy",
+      "aerial",
+      "rear_side"
+    ],
+    "durationSec": 1.267,
+    "impactU": 0.227,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/inside_crescent_kick.json",
+    "updatedAt": "2026-12-13T08:23:09.032Z"
+  },
+  {
+    "moveName": "inward_block",
+    "category": "block",
+    "tags": [
+      "technical",
+      "parry",
+      "high_guard"
+    ],
+    "durationSec": 1.033,
+    "impactU": 0.444,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/inward_block.json",
+    "updatedAt": "2026-12-13T08:23:09.037Z"
+  },
+  {
+    "moveName": "jab_to_elbow_punch",
+    "category": "combo",
+    "tags": [
+      "combo",
+      "technical",
+      "lead_side"
+    ],
+    "durationSec": 2.067,
+    "impactU": 0.306,
+    "strikeLimb": "leftFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/jab_to_elbow_punch.json",
+    "updatedAt": "2026-12-13T08:23:09.043Z"
+  },
+  {
+    "moveName": "kicking",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "kick",
+      "flashy",
+      "aerial",
+      "rear_side"
+    ],
+    "durationSec": 1.45,
+    "impactU": 0.4,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/kicking.json",
+    "updatedAt": "2026-12-13T08:23:09.047Z"
+  },
+  {
+    "moveName": "kicking_1",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "kick",
+      "flashy",
+      "aerial",
+      "rear_side"
+    ],
+    "durationSec": 1.583,
+    "impactU": 0.429,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/kicking_1.json",
+    "updatedAt": "2026-12-13T08:23:09.050Z"
+  },
+  {
+    "moveName": "kicking_2",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "kick",
+      "flashy",
+      "aerial",
+      "lead_side"
+    ],
+    "durationSec": 1.667,
+    "impactU": 0.586,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/kicking_2.json",
+    "updatedAt": "2026-12-13T08:23:09.053Z"
+  },
+  {
+    "moveName": "kicking_3",
+    "category": "combo",
+    "tags": [
+      "combo",
+      "power",
+      "kick",
+      "flashy",
+      "aerial",
+      "rear_side"
+    ],
+    "durationSec": 2.267,
+    "impactU": 0.525,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/kicking_3.json",
+    "updatedAt": "2026-12-13T08:23:09.063Z"
+  },
+  {
+    "moveName": "leg_sweep",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "sweep",
+      "low",
+      "rear_side"
+    ],
+    "durationSec": 1.567,
+    "impactU": 0.296,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/leg_sweep.json",
+    "updatedAt": "2026-12-13T08:23:09.066Z"
+  },
+  {
+    "moveName": "martelo_3",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "kick",
+      "flashy",
+      "lead_side"
+    ],
+    "durationSec": 1.35,
+    "impactU": 0.478,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/martelo_3.json",
+    "updatedAt": "2026-12-13T08:23:09.069Z"
+  },
+  {
+    "moveName": "meia_lua_de_frente",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "kick",
+      "flashy",
+      "lead_side"
+    ],
+    "durationSec": 1.767,
+    "impactU": 0.387,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/meia_lua_de_frente.json",
+    "updatedAt": "2026-12-13T08:23:09.072Z"
+  },
+  {
+    "moveName": "mutant_punch",
     "category": "strike",
     "tags": [
       "power",
-      "lead_side"
+      "brawler",
+      "rear_side"
+    ],
+    "durationSec": 0.783,
+    "impactU": 0.308,
+    "strikeLimb": "rightFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/mutant_punch.json",
+    "updatedAt": "2026-12-13T08:23:09.074Z"
+  },
+  {
+    "moveName": "outward_block",
+    "category": "block",
+    "tags": [
+      "technical",
+      "parry",
+      "high_guard"
+    ],
+    "durationSec": 1.833,
+    "impactU": 0.563,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/outward_block.json",
+    "updatedAt": "2026-12-13T08:23:09.082Z"
+  },
+  {
+    "moveName": "punch_to_elbow_combo",
+    "category": "combo",
+    "tags": [
+      "combo",
+      "power",
+      "rear_side"
+    ],
+    "durationSec": 2.35,
+    "impactU": 0.39,
+    "strikeLimb": "rightFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/punch_to_elbow_combo.json",
+    "updatedAt": "2026-12-13T07:26:02.632Z"
+  },
+  {
+    "moveName": "punching",
+    "category": "strike",
+    "tags": [
+      "heavy",
+      "power",
+      "rear_side"
     ],
     "durationSec": 1.267,
     "impactU": 0.474,
@@ -29,6 +495,192 @@
     "targetDistanceM": 1.2,
     "dummyDown": false,
     "file": "/animations/clips/punching.json",
-    "updatedAt": "2026-12-12T18:47:38.820Z"
+    "updatedAt": "2026-12-13T08:23:09.088Z"
+  },
+  {
+    "moveName": "punching_1",
+    "category": "strike",
+    "tags": [
+      "snappy",
+      "technical",
+      "lead_side"
+    ],
+    "durationSec": 0.733,
+    "impactU": 0.538,
+    "strikeLimb": "leftFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/punching_1.json",
+    "updatedAt": "2026-12-13T08:23:09.092Z"
+  },
+  {
+    "moveName": "punching_2",
+    "category": "strike",
+    "tags": [
+      "snappy",
+      "power",
+      "rear_side"
+    ],
+    "durationSec": 0.7,
+    "impactU": 0.385,
+    "strikeLimb": "rightFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/punching_2.json",
+    "updatedAt": "2026-12-13T08:23:09.097Z"
+  },
+  {
+    "moveName": "punching_3",
+    "category": "strike",
+    "tags": [
+      "snappy",
+      "power",
+      "rear_side"
+    ],
+    "durationSec": 0.617,
+    "impactU": 0.462,
+    "strikeLimb": "rightFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/punching_3.json",
+    "updatedAt": "2026-12-13T07:23:24.532Z"
+  },
+  {
+    "moveName": "punching_4",
+    "category": "strike",
+    "tags": [
+      "power",
+      "lead_side"
+    ],
+    "durationSec": 0.85,
+    "impactU": 0.5,
+    "strikeLimb": "leftFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/punching_4.json",
+    "updatedAt": "2026-12-13T07:25:41.230Z"
+  },
+  {
+    "moveName": "punching_bag",
+    "category": "combo",
+    "tags": [
+      "combo",
+      "technical",
+      "lead_side"
+    ],
+    "durationSec": 2.283,
+    "impactU": 0.25,
+    "strikeLimb": "leftFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/punching_bag.json",
+    "updatedAt": "2026-12-13T07:24:39.445Z"
+  },
+  {
+    "moveName": "quad_punch",
+    "category": "combo",
+    "tags": [
+      "combo",
+      "technical",
+      "rear_side"
+    ],
+    "durationSec": 1.567,
+    "impactU": 0.556,
+    "strikeLimb": "rightFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/quad_punch.json",
+    "updatedAt": "2026-12-13T08:23:09.108Z"
+  },
+  {
+    "moveName": "roundhouse_kick",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "kick",
+      "rear_side"
+    ],
+    "durationSec": 1.733,
+    "impactU": 0.4,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/roundhouse_kick.json",
+    "updatedAt": "2026-12-13T08:23:09.113Z"
+  },
+  {
+    "moveName": "running",
+    "category": "walk",
+    "tags": [
+      "fast"
+    ],
+    "durationSec": 0.633,
+    "impactU": 0.077,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/running.json",
+    "updatedAt": "2026-12-13T08:23:09.116Z"
+  },
+  {
+    "moveName": "side_kick",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "kick",
+      "rear_side"
+    ],
+    "durationSec": 1.317,
+    "impactU": 0.391,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/side_kick.json",
+    "updatedAt": "2026-12-13T08:23:09.119Z"
+  },
+  {
+    "moveName": "spin_flip_kick",
+    "category": "kick",
+    "tags": [
+      "heavy",
+      "power",
+      "kick",
+      "flashy",
+      "aerial",
+      "lead_side"
+    ],
+    "durationSec": 1.683,
+    "impactU": 0.276,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/spin_flip_kick.json",
+    "updatedAt": "2026-12-13T08:23:09.122Z"
+  },
+  {
+    "moveName": "standing_death_backward_01",
+    "category": "knockdown",
+    "tags": [],
+    "durationSec": 2.633,
+    "impactU": 0.696,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/standing_death_backward_01.json",
+    "updatedAt": "2026-12-13T08:23:09.125Z"
+  },
+  {
+    "moveName": "standing_react_death_backward",
+    "category": "knockdown",
+    "tags": [],
+    "durationSec": 2.333,
+    "impactU": 0.707,
+    "strikeLimb": "rightFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/standing_react_death_backward.json",
+    "updatedAt": "2026-12-13T08:23:09.131Z"
   }
 ]

@@ -2,8 +2,9 @@
   "moveName": "punching",
   "category": "strike",
   "tags": [
+    "heavy",
     "power",
-    "lead_side"
+    "rear_side"
   ],
   "durationSec": 1.267,
   "impactU": 0.474,
