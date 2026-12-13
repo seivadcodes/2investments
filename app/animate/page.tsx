@@ -239,7 +239,6 @@ function samplePoseFromRig(rig: BoxerRig): PoseData {
   }
 }
 
-/** Clamp hip offset so the body stays within natural leg reach of the pinned foot */
 function clampHipToLegReach(p: PoseData, rig: BoxerRig | null, stanceFoot: StanceFoot): PoseData {
   if (!rig || stanceFoot === 'none') return p
   const maxLeg = (rig.archetype.thighLen + rig.archetype.shinLen) * 0.98
@@ -284,7 +283,6 @@ function applyPoseDataToRig(rig: BoxerRig, p: PoseData) {
   rig.rightAnkle.rotation.set(p.rightAnkleX, 0, 0)
 }
 
-/** Analytical Pole-Vector 2-Bone IK Solver for BoxerRig Legs (+X positive knee bend) */
 function solveLegPoleIK(
   hip: THREE.Object3D,
   knee: THREE.Object3D,
@@ -351,10 +349,6 @@ function solveLegPoleIK(
   knee.rotation.set(Math.PI - beta, 0, 0)
 }
 
-/**
- * Computes exact ankle.rotation.x from knee's true 3D world orientation so the boot sole
- * sits at `targetWorldPitch` above horizontal (0 = flat on the mat).
- */
 function solveExactAnkleX(knee: THREE.Object3D, targetWorldPitch = 0): number {
   knee.updateMatrixWorld(true)
   const q = new THREE.Quaternion()
@@ -375,7 +369,6 @@ function solveExactAnkleX(knee: THREE.Object3D, targetWorldPitch = 0): number {
   return round3(THREE.MathUtils.clamp(wrapped, -1.1, 0.9))
 }
 
-/** Solve local XYZ Euler angles on a BoxerRig spine/neck bone so its child offset aligns with targetWorldDir */
 function solveLocalEulerToward(
   bone: THREE.Object3D,
   restChildPos: THREE.Vector3,
@@ -400,7 +393,6 @@ function solveLocalEulerToward(
   return { x: round3(e.x), y: round3(e.y), z: round3(e.z) }
 }
 
-/** Zero-effort auto-classifier: infers combat category and style tags from filename + motion physics */
 function autoClassifyMove(
   fileName: string,
   durationSec: number,
@@ -451,11 +443,10 @@ function autoClassifyMove(
   return { category, tags: Array.from(tags) }
 }
 
-/** Parse a Mixamo .fbx clip and retarget sampled frames into BoxerRig Keyframe[] */
 async function importMixamoFbxToKeyframes(
   file: File,
   rig: BoxerRig,
-  clampInPlaceTravel = true
+  maxTravelM = 1.65
 ): Promise<{
   durationSec: number
   keyframes: Keyframe[]
@@ -488,7 +479,6 @@ async function importMixamoFbxToKeyframes(
   rig.root.position.set(0, 0, 0)
   rig.root.rotation.set(0, 0, 0)
 
-  // LoopOnce + clampWhenFinished prevents mixer.setTime(duration) from wrapping back to t = 0
   const mixer = new THREE.AnimationMixer(fbx)
   const action = mixer.clipAction(clip)
   action.setLoop(THREE.LoopOnce, 1)
@@ -608,14 +598,12 @@ async function importMixamoFbxToKeyframes(
       ? toRigSpace(rHeadTop)
       : head.clone().add(new THREE.Vector3(0, 0.22, -0.02))
 
-    // 1. Hip translation
     p.hipPos = {
       x: round3(hips.x),
       y: round3(Math.max(0.24, hips.y)),
       z: round3(hips.z),
     }
 
-    // 2. Pelvis orientation
     let pelvisRight = new THREE.Vector3(1, 0, 0)
     if (rLUpLeg && rRUpLeg) {
       const lHipPos = toRigSpace(rLUpLeg)
@@ -653,7 +641,6 @@ async function importMixamoFbxToKeyframes(
     })
     rig.root.updateMatrixWorld(true)
 
-    // 3. Spine, Upper-Torso Punch Twist & Head Chain
     const upperBend = solveLocalEulerToward(
       rig.lowerSpine,
       rig.chest.position,
@@ -699,7 +686,6 @@ async function importMixamoFbxToKeyframes(
     rig.neck.rotation.set(p.neck.x, p.neck.y, p.neck.z)
     rig.root.updateMatrixWorld(true)
 
-    // 4. Arms via analytical Pole-Vector 2-Bone IK
     if (rLArm && rLFore && rLHand) {
       const mSh = toRigSpace(rLArm)
       const mEl = toRigSpace(rLFore)
@@ -719,7 +705,6 @@ async function importMixamoFbxToKeyframes(
         z: round3(rig.leftShoulder.rotation.z),
       }
       p.leftElbowX = round3(rig.leftElbow.rotation.x)
-      // Extension relative to chest for accurate punch peak detection
       limbStrikeScores.leftFist.push(mWr.distanceTo(chest))
     } else {
       limbStrikeScores.leftFist.push(0)
@@ -749,7 +734,6 @@ async function importMixamoFbxToKeyframes(
       limbStrikeScores.rightFist.push(0)
     }
 
-    // 5. Legs via analytical Pole-Vector 2-Bone IK + Exact World-Quaternion Flat-Foot Ankle
     let lAnkleRigY = restLeftAnkleY
     if (rLUpLeg && rLLeg && rLFoot) {
       const mHp = toRigSpace(rLUpLeg)
@@ -822,7 +806,6 @@ async function importMixamoFbxToKeyframes(
       limbStrikeScores.rightFoot.push(0)
     }
 
-    // Unpin feet (`none`) whenever BOTH feet leave the mat (jumps, flips, aerial kicks)
     const leftAirborne = lAnkleRigY > restLeftAnkleY + 0.11
     const rightAirborne = rAnkleRigY > restRightAnkleY + 0.11
     const rawFoot: StanceFoot =
@@ -840,16 +823,14 @@ async function importMixamoFbxToKeyframes(
     })
   }
 
-  // Normalize excessive root XZ travel (e.g., non-In-Place Mixamo flips moving 5m across the floor)
-  // while keeping 100% of vertical jump height (hipPos.y) intact!
-  if (clampInPlaceTravel && keyframes.length > 1) {
-    const maxAllowedXZ = 1.05
+  // Scale horizontal XZ root travel to maxTravelM while preserving 100% of vertical jump height
+  if (maxTravelM > 0 && keyframes.length > 1) {
     let maxHoriz = 0
     for (const kf of keyframes) {
       maxHoriz = Math.max(maxHoriz, Math.hypot(kf.pose.hipPos.x, kf.pose.hipPos.z))
     }
-    if (maxHoriz > maxAllowedXZ) {
-      const xzScale = maxAllowedXZ / maxHoriz
+    if (maxHoriz > maxTravelM) {
+      const xzScale = maxTravelM / maxHoriz
       for (const kf of keyframes) {
         kf.pose.hipPos.x = round3(kf.pose.hipPos.x * xzScale)
         kf.pose.hipPos.z = round3(kf.pose.hipPos.z * xzScale)
@@ -857,7 +838,6 @@ async function importMixamoFbxToKeyframes(
     }
   }
 
-  // Only lock a single stanceFoot across the whole clip if the fighter never leaves the ground
   const hasAirbornePhase = keyframes.some((kf) => kf.stanceFoot === 'none')
   if (!hasAirbornePhase) {
     const calcFootTravel = (pts: THREE.Vector3[]) => {
@@ -880,7 +860,6 @@ async function importMixamoFbxToKeyframes(
     }
   }
 
-  // Auto-detect peak strike limb and impactU from body-relative limb extension
   const lowerName = file.name.toLowerCase()
   const isPunchName = /punch|fist|jab|cross|hook|uppercut|box|fight/.test(lowerName)
   const candidateLimbs: StrikeLimb[] = isPunchName
@@ -933,7 +912,6 @@ const _slerpEB = new THREE.Euler()
 const _slerpQA = new THREE.Quaternion()
 const _slerpQB = new THREE.Quaternion()
 
-/** Interpolates 3-axis Euler angles via Quaternion SLERP so 360-degree flips never wrap backwards */
 function slerpEulerVec3(a: Vec3, b: Vec3, t: number): Vec3 {
   _slerpEA.set(a.x, a.y, a.z, 'XYZ')
   _slerpEB.set(b.x, b.y, b.z, 'XYZ')
@@ -1035,7 +1013,7 @@ export default function UrcAnimatorPage() {
   const [duration, setDuration] = useState(0.65)
   const [impactU, setImpactU] = useState(0.5)
   const [strikeLimb, setStrikeLimb] = useState<StrikeLimb>('leftFist')
-  const [inPlaceClamp, setInPlaceClamp] = useState(true)
+  const [maxTravelM, setMaxTravelM] = useState(1.65)
   const [u, setU] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(0.5)
@@ -1146,6 +1124,55 @@ export default function UrcAnimatorPage() {
     })
   }
 
+  /** Cuts off run-up frames before current `u`, re-zeros hipPos XZ at takeoff, and rescales u to [0, 1] */
+  const trimStartAtCurrentU = () => {
+    const cutU = uRef.current
+    if (cutU <= 0.02 || cutU >= 0.9) return
+    setPlaying(false)
+
+    const sorted = [...keyframesRef.current].sort((a, b) => a.u - b.u)
+    const startSnap = interpolateKeyframes(sorted, cutU)
+    const kept = sorted.filter((k) => k.u > cutU + 0.005)
+
+    const baseX = startSnap.pose.hipPos.x
+    const baseZ = startSnap.pose.hipPos.z
+    const span = Math.max(0.05, 1 - cutU)
+
+    const trimmed: Keyframe[] = [
+      {
+        id: `kf_trim0_${Date.now()}`,
+        u: 0,
+        stanceFoot: startSnap.stanceFoot,
+        pose: {
+          ...clonePose(startSnap.pose),
+          hipPos: { x: 0, y: startSnap.pose.hipPos.y, z: 0 },
+        },
+      },
+      ...kept.map((k) => ({
+        ...k,
+        u: round3((k.u - cutU) / span),
+        pose: {
+          ...clonePose(k.pose),
+          hipPos: {
+            x: round3(k.pose.hipPos.x - baseX),
+            y: k.pose.hipPos.y,
+            z: round3(k.pose.hipPos.z - baseZ),
+          },
+        },
+      })),
+    ]
+
+    setKeyframes(trimmed)
+    setDuration(round3(Math.max(0.2, duration * span)))
+    setImpactU(round3(THREE.MathUtils.clamp((impactU - cutU) / span, 0.05, 0.95)))
+    setU(0)
+    uRef.current = 0
+    setCurrentPose(clonePose(trimmed[0].pose))
+    poseRef.current = clonePose(trimmed[0].pose)
+    setStanceFoot(trimmed[0].stanceFoot)
+    resetPinNonceRef.current++
+  }
+
   const deleteKeyframeAtCurrentU = () => {
     const curU = uRef.current
     setKeyframes((prev) => {
@@ -1185,7 +1212,7 @@ export default function UrcAnimatorPage() {
         strikeLimb: detLimb,
         category: detCat,
         tags: detTags,
-      } = await importMixamoFbxToKeyframes(file, rigRef.current, inPlaceClamp)
+      } = await importMixamoFbxToKeyframes(file, rigRef.current, maxTravelM)
 
       const cleanName = file.name
         .replace(/\.fbx$/i, '')
@@ -1537,7 +1564,6 @@ export default function UrcAnimatorPage() {
         dummyPin.hasLockedFoot = false
       }
 
-      // Dummy
       if (dummyDownRef.current) {
         applyKnockdownFallPose(dummyRig, 1)
         dummyRig.root.position.set(dummyPin.worldPos.x, FLOOR_SURFACE_Y, dummyPin.worldPos.z)
@@ -1558,12 +1584,16 @@ export default function UrcAnimatorPage() {
         )
       }
 
-      // Active fighter pose
       let activePose = poseRef.current
       let activeFoot = stanceFootRef.current
 
       if (playingRef.current) {
-        const nextU = (uRef.current + (rawDt * speedRef.current) / Math.max(0.1, durRef.current)) % 1
+        const prevU = uRef.current
+        const nextU = (prevU + (rawDt * speedRef.current) / Math.max(0.1, durRef.current)) % 1
+        if (nextU < prevU) {
+          pin.worldPos.set(-halfD, FLOOR_SURFACE_Y, 0)
+          pin.hasLockedFoot = false
+        }
         uRef.current = nextU
         const interp = interpolateKeyframes(keyframesRef.current, nextU)
         activePose = interp.pose
@@ -1629,7 +1659,6 @@ export default function UrcAnimatorPage() {
     <div className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-black overflow-hidden font-sans select-none text-white">
       <div ref={mountRef} className="w-full h-full cursor-grab" />
 
-      {/* Hidden Mixamo FBX File Input */}
       <input
         ref={fbxInputRef}
         type="file"
@@ -1645,17 +1674,19 @@ export default function UrcAnimatorPage() {
             <span className="text-[10px] font-black tracking-[0.2em] text-amber-400 uppercase">
               URC KEYFRAME ANIMATOR
             </span>
-            <button
-              onClick={() => setInPlaceClamp((v) => !v)}
-              className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                inPlaceClamp
-                  ? 'bg-sky-500/20 text-sky-300 border-sky-400/40'
-                  : 'bg-slate-800 text-slate-400 border-white/10'
-              }`}
-              title="Caps non-In-Place Mixamo horizontal travel to 1.05m while keeping jump height"
-            >
-              In-Place Clamp: {inPlaceClamp ? 'ON' : 'OFF'}
-            </button>
+            <label className="text-[10px] font-mono text-sky-300 flex items-center gap-1">
+              MaxTravel(m):
+              <input
+                type="number"
+                step={0.15}
+                min={0.4}
+                max={4}
+                value={maxTravelM}
+                onChange={(e) => setMaxTravelM(Number(e.target.value) || 1.65)}
+                className="w-12 bg-slate-900 border border-sky-500/40 rounded px-1 py-0.2 text-[10px] font-mono text-white"
+                title="Max horizontal travel (m) when importing non-In-Place Mixamo clips"
+              />
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1691,13 +1722,11 @@ export default function UrcAnimatorPage() {
             </label>
           </div>
 
-          {/* Auto-Detected Combat Slot, Limb & One-Click Style Tag Chips */}
           <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/10">
             <select
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               className="bg-amber-500/20 border border-amber-500/40 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold text-amber-300"
-              title="Auto-detected move category (click to override)"
             >
               {MOVE_CATEGORIES.map((c) => (
                 <option key={c} value={c} className="bg-slate-900 text-white">
@@ -1710,7 +1739,6 @@ export default function UrcAnimatorPage() {
               value={strikeLimb}
               onChange={(e) => setStrikeLimb(e.target.value as StrikeLimb)}
               className="bg-sky-500/20 border border-sky-500/40 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold text-sky-300"
-              title="Auto-detected striking limb"
             >
               <option value="leftFist" className="bg-slate-900 text-white">leftFist</option>
               <option value="rightFist" className="bg-slate-900 text-white">rightFist</option>
@@ -1737,7 +1765,6 @@ export default function UrcAnimatorPage() {
           </div>
         </div>
 
-        {/* Gizmo Mode Selector */}
         <div className="pointer-events-auto flex items-center gap-1.5 bg-black/80 backdrop-blur-md border border-purple-500/40 rounded-xl px-3 py-2 text-xs">
           <span className="text-[10px] font-black uppercase tracking-wider text-purple-300 mr-1">
             Gizmo:
@@ -1779,7 +1806,6 @@ export default function UrcAnimatorPage() {
           )}
         </div>
 
-        {/* Import / Save to Library / Copy JSON */}
         <div className="pointer-events-auto flex flex-wrap items-center gap-2 bg-black/80 backdrop-blur-md border border-white/15 rounded-xl px-3 py-2">
           <button
             onClick={() => fbxInputRef.current?.click()}
@@ -1834,7 +1860,6 @@ export default function UrcAnimatorPage() {
           </button>
         </div>
 
-        {/* Body Part Tabs */}
         <div className="grid grid-cols-2 gap-1">
           {JOINT_GROUPS.map((g) => (
             <button
@@ -1859,13 +1884,12 @@ export default function UrcAnimatorPage() {
           ))}
         </div>
 
-        {/* Sliders for Selected Body Part */}
         <div className="space-y-3 overflow-y-auto pr-1 flex-1">
           {activeGroup === 'hips' && (
             <>
               <SliderRow label="Hip Pos X" value={currentPose.hipPos.x} min={-1.5} max={1.5} onChange={(v) => updatePose((p) => { p.hipPos.x = v })} />
               <SliderRow label="Hip Pos Y (Height)" value={currentPose.hipPos.y} min={0.24} max={2.2} onChange={(v) => updatePose((p) => { p.hipPos.y = v })} />
-              <SliderRow label="Hip Pos Z (Step)" value={currentPose.hipPos.z} min={-1.5} max={1.5} onChange={(v) => updatePose((p) => { p.hipPos.z = v })} />
+              <SliderRow label="Hip Pos Z (Step)" value={currentPose.hipPos.z} min={-1.5} max={2.2} onChange={(v) => updatePose((p) => { p.hipPos.z = v })} />
               <div className="border-t border-white/10 pt-2" />
               <SliderRow label="Hips Rot X (Pitch)" value={currentPose.hips.x} min={-3.14} max={3.14} onChange={(v) => updatePose((p) => { p.hips.x = v })} />
               <SliderRow label="Hips Rot Y (Twist)" value={currentPose.hips.y} min={-3.14} max={3.14} onChange={(v) => updatePose((p) => { p.hips.y = v })} />
@@ -1932,7 +1956,6 @@ export default function UrcAnimatorPage() {
           )}
         </div>
 
-        {/* Stance Foot Lock & Dummy Distance */}
         <div className="border-t border-white/10 pt-2 space-y-2">
           <div className="flex items-center justify-between text-[11px]">
             <span className="text-slate-400">Pinned Foot:</span>
@@ -1986,6 +2009,14 @@ export default function UrcAnimatorPage() {
               {isOnKeyframe ? 'Update Keyframe' : `+ Add Keyframe (u=${u.toFixed(2)})`}
             </button>
             <button
+              onClick={trimStartAtCurrentU}
+              disabled={u <= 0.02 || u >= 0.9}
+              className="px-2.5 py-1 rounded-md text-xs font-bold bg-amber-600/80 hover:bg-amber-500 disabled:opacity-35 text-black"
+              title="Cuts off run-up frames before current u and re-zeros starting position"
+            >
+              Trim Start Here
+            </button>
+            <button
               onClick={deleteKeyframeAtCurrentU}
               disabled={!isOnKeyframe || keyframes.length <= 1}
               className="px-2.5 py-1 rounded-md text-xs font-bold bg-red-900/70 hover:bg-red-800 disabled:opacity-35 text-red-200 border border-red-500/40"
@@ -2013,7 +2044,6 @@ export default function UrcAnimatorPage() {
           </div>
         </div>
 
-        {/* Scrubber + Keyframe Diamonds */}
         <div className="relative pt-3 pb-1">
           <div className="absolute top-0 left-0 right-0 h-3 pointer-events-none">
             {keyframes.map((kf) => (

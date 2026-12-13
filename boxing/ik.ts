@@ -84,14 +84,12 @@ export function solveArmPoleIK(
   )
   const beta = Math.acos(cosBeta)
 
-  // Project pole onto plane perpendicular to targetDir with collinearity guard
   _ikToPole.subVectors(_ikLocalPole, rootPos)
   _ikBendDir
     .copy(_ikToPole)
     .addScaledVector(_ikTargetDir, -_ikToPole.dot(_ikTargetDir))
 
   if (_ikBendDir.lengthSq() < 1e-4) {
-    // Fallback strictly downward/back to prevent 180-degree elbow flips on hooks/uppercuts
     _ikBendDir.set(0, -1, -0.25)
     _ikBendDir.addScaledVector(_ikTargetDir, -_ikBendDir.dot(_ikTargetDir))
   }
@@ -103,7 +101,6 @@ export function solveArmPoleIK(
     .addScaledVector(_ikBendDir, sinAlpha)
     .normalize()
 
-  // Strictly orthonormal right-handed basis: -Y along upper arm, +Z bends back toward target
   _ikYAxis.copy(_ikUpperDir).negate()
   _ikXAxis.crossVectors(_ikUpperDir, _ikBendDir)
   if (_ikXAxis.lengthSq() < 1e-6) {
@@ -118,7 +115,6 @@ export function solveArmPoleIK(
 
   shoulder.quaternion.slerp(_ikQuat, blend)
 
-  // Strictly hinge elbow on X axis only (zero Y/Z forearm twist)
   const targetElbowX = -(Math.PI - beta)
   elbow.rotation.set(
     THREE.MathUtils.lerp(elbow.rotation.x, targetElbowX, blend),
@@ -223,7 +219,8 @@ export function enforceFloorContact(
 }
 
 /**
- * Zero-Slide, Zero-Jitter World-Space Stance-Foot Pinning & Grounding Solver.
+ * Zero-Slide World-Space Stance-Foot Pinning & Grounding Solver.
+ * Supports airborne moves (stanceFoot === 'none') without pulling upside-down feet into the mat.
  */
 export function pinStanceFootAndGround(
   rig: BoxerRig,
@@ -234,7 +231,6 @@ export function pinStanceFootAndGround(
   desiredFacingYaw?: number,
   turnRate = 0.12
 ) {
-  // 1. Smoothly pivot facingYaw BEFORE pinning so turns happen around the planted ball of foot
   if (desiredFacingYaw !== undefined) {
     let angleDiff = desiredFacingYaw - pinState.facingYaw
     while (angleDiff > Math.PI) angleDiff -= Math.PI * 2
@@ -246,7 +242,6 @@ export function pinStanceFootAndGround(
   rig.root.rotation.set(0, pinState.facingYaw, 0)
   rig.root.updateMatrixWorld(true)
 
-  // 2. Pin planted ball-of-foot in world (X, Z) so translation comes strictly from real strides
   if (stanceFoot === 'none') {
     pinState.hasLockedFoot = false
     pinState.plantedFoot = 'none'
@@ -264,7 +259,6 @@ export function pinStanceFootAndGround(
     }
   }
 
-  // Soft boundary clamp only if physically hitting the cage fence
   const distFromCenter = Math.hypot(pinState.worldPos.x, pinState.worldPos.z)
   if (distFromCenter > arenaLimit) {
     const scale = arenaLimit / distFromCenter
@@ -280,23 +274,54 @@ export function pinStanceFootAndGround(
   rig.root.rotation.set(0, pinState.facingYaw, 0)
   rig.root.updateMatrixWorld(true)
 
-  // 3. Delta-adjust Y cleanly to floorY (fixes the 60Hz vertical oscillation)
-  let lowestY = Infinity
-  ;[
-    rig.leftHeel,
-    rig.leftBall,
-    rig.leftToe,
-    rig.rightHeel,
-    rig.rightBall,
-    rig.rightToe,
-  ].forEach((obj) => {
-    obj.getWorldPosition(_samplePt)
-    if (_samplePt.y < lowestY) lowestY = _samplePt.y
-  })
-
-  if (Number.isFinite(lowestY)) {
-    pinState.worldPos.y += floorY - lowestY
-    rig.root.position.y = pinState.worldPos.y
+  if (stanceFoot === 'none') {
+    // Airborne (flips, aerial kicks): keep hipPos.y height above floorY and only push upward
+    // if any body part would dip below the canvas surface.
+    pinState.worldPos.y = floorY
+    rig.root.position.y = floorY
     rig.root.updateMatrixWorld(true)
+
+    let lowestBodyY = Infinity
+    ;[
+      rig.leftHeel,
+      rig.leftBall,
+      rig.leftToe,
+      rig.rightHeel,
+      rig.rightBall,
+      rig.rightToe,
+      rig.hips,
+      rig.chest,
+      rig.headTop,
+      rig.leftFist,
+      rig.rightFist,
+    ].forEach((obj) => {
+      obj.getWorldPosition(_samplePt)
+      if (_samplePt.y < lowestBodyY) lowestBodyY = _samplePt.y
+    })
+
+    if (Number.isFinite(lowestBodyY) && lowestBodyY < floorY) {
+      pinState.worldPos.y += floorY - lowestBodyY
+      rig.root.position.y = pinState.worldPos.y
+      rig.root.updateMatrixWorld(true)
+    }
+  } else {
+    let lowestY = Infinity
+    ;[
+      rig.leftHeel,
+      rig.leftBall,
+      rig.leftToe,
+      rig.rightHeel,
+      rig.rightBall,
+      rig.rightToe,
+    ].forEach((obj) => {
+      obj.getWorldPosition(_samplePt)
+      if (_samplePt.y < lowestY) lowestY = _samplePt.y
+    })
+
+    if (Number.isFinite(lowestY)) {
+      pinState.worldPos.y += floorY - lowestY
+      rig.root.position.y = pinState.worldPos.y
+      rig.root.updateMatrixWorld(true)
+    }
   }
 }
