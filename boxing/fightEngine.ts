@@ -1904,6 +1904,9 @@ export class FightEngine {
     })
 
     this.renderer.render(this.scene, this.camera)
+    if (this.recorder.isRecording) {
+      this.recorder.captureFrame(this.buildHudSnapshot())
+    }
 
     if (now - this.lastHudSync > 65) {
       this.lastHudSync = now
