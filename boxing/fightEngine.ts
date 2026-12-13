@@ -33,16 +33,16 @@ const COMBAT_TUNING = {
   canvasY: 0.25,
   arenaRadius: 4.5,
   ringWalkLimit: 3.25,
-  preFightSec: 2.0,
+  preFightSec: 2.6,
+  boutEndTotalSec: 4.3,
+  postFightCardDelaySec: 1.35, // Let slow-mo KO fall play before result card slams in
   minBodySeparationM: 0.72,
 
-  // Range Bands (torso-to-torso meters)
   clinchMaxM: 0.94,
   punchMaxM: 1.16,
   kickMinM: 1.06,
   kickMaxM: 1.62,
 
-  // Facing, Reach & Anti-Deadlock Gates
   maxAttackAngleRad: 0.48,
   maxNeutralStateSec: 1.35,
   forceAttackAfterSec: 1.6,
@@ -51,7 +51,6 @@ const COMBAT_TUNING = {
   basePunchExtendM: 0.16,
   shortPunchExtraExtendM: 0.14,
 
-  // AI Reaction & Defense
   baseReactionDelaySec: 0.15,
   blockChipDamageMult: 0.22,
   counterWindowSec: 0.32,
@@ -59,7 +58,6 @@ const COMBAT_TUNING = {
   whiffPunishChance: 0.75,
   mirrorAttackChance: 0.15,
 
-  // Foot-Pinned Locomotion Cadence (zero running, zero sliding)
   walkCadence: 1.26,
   retreatCadence: 0.95,
   strafeCadence: 1.12,
@@ -220,6 +218,16 @@ export interface FighterHudCard {
   intent: string
 }
 
+export interface PostFightResult {
+  winner: FighterHudCard
+  loser: FighterHudCard
+  finishingMove: string
+  boutDurationSec: number
+  roundLabel: string
+  boutNumber: number
+  tierEvent: string | null
+}
+
 export interface HudSnapshot {
   format: TournamentFormat
   formatLabel: string
@@ -231,6 +239,10 @@ export interface HudSnapshot {
   statusText: string
   lastTierEvent: string | null
   preFightVisible: boolean
+  preFightProgress: number
+  postFightVisible: boolean
+  postFightProgress: number
+  postFightResult: PostFightResult | null
   clipCount: number
   bracketSlots: BracketSlot[]
   standings: FighterRecord[]
@@ -503,7 +515,7 @@ function chooseSmartStrafe(self: FighterAgent): 'strafe_left' | 'strafe_right' {
 }
 
 // ============================================================================
-// 4. FIGHT BRAIN (Situational & Distance-Driven Move Selection)
+// 4. FIGHT BRAIN
 // ============================================================================
 function pickWeighted<T>(items: { item: T; w: number }[]): T {
   const total = items.reduce((s, x) => s + x.w, 0)
@@ -956,6 +968,7 @@ export class FightEngine {
   private clashCooldown = 0
   private cutIndex = 0
   private statusText = ''
+  private finishingMoveName = 'KNOCKOUT STRIKE'
   private pendingResult: { winner: FighterAgent; loser: FighterAgent } | null = null
 
   private raf = 0
@@ -1016,11 +1029,6 @@ export class FightEngine {
       camera: this.camera,
       getAudioStream: this.director.getAudioStream,
       ensureAudio: this.director.ensureAudio,
-      getCameraMode: () => this.cameraMode,
-      setCameraMode: (mode) => {
-        this.cameraMode = mode
-        callbacks.onCameraModeChange(mode)
-      },
       isPlaying: () => this.playing,
       setPlaying: (val) => {
         this.playing = val
@@ -1034,8 +1042,7 @@ export class FightEngine {
     const startBout = this.engine.getCurrentBout()
     this.hero = this.spawnAgent('hero', startBout.fighterA, -1.15, Math.PI * 0.5, 0)
     this.rival = this.spawnAgent('rival', startBout.fighterB, 1.15, -Math.PI * 0.5, 0)
-    this.heroPortrait = getBotPortrait(this.hero.profile)
-    this.rivalPortrait = getBotPortrait(this.rival.profile)
+    this.refreshPortraits()
     this.statusText = `${startBout.roundLabel} — ${this.hero.profile.archetype.name} VS ${this.rival.profile.archetype.name}`
 
     window.addEventListener('pointerdown', this.unlockAudio)
@@ -1046,6 +1053,17 @@ export class FightEngine {
     this.lastFrame = performance.now()
     this.syncHudNow()
     this.raf = requestAnimationFrame(this.tick)
+  }
+
+  private refreshPortraits() {
+    this.heroPortrait = getBotPortrait(this.hero.profile, (url) => {
+      this.heroPortrait = url
+      this.syncHudNow()
+    })
+    this.rivalPortrait = getBotPortrait(this.rival.profile, (url) => {
+      this.rivalPortrait = url
+      this.syncHudNow()
+    })
   }
 
   public async reloadClips(): Promise<number> {
@@ -1169,6 +1187,7 @@ export class FightEngine {
     this.boutEndTimer = 0
     this.slowMoTimer = 0
     this.pendingResult = null
+    this.finishingMoveName = 'KNOCKOUT STRIKE'
     this.director.reset()
 
     const heroStreak =
@@ -1189,8 +1208,7 @@ export class FightEngine {
 
     this.hero = this.spawnAgent('hero', nextA, -1.15, Math.PI * 0.5, heroStreak)
     this.rival = this.spawnAgent('rival', nextB, 1.15, -Math.PI * 0.5, rivalStreak)
-    this.heroPortrait = getBotPortrait(this.hero.profile)
-    this.rivalPortrait = getBotPortrait(this.rival.profile)
+    this.refreshPortraits()
 
     const snap = this.engine.getSnapshot()
     this.statusText = `${snap.roundLabel} — ${this.hero.profile.archetype.name} VS ${this.rival.profile.archetype.name}`
@@ -1360,9 +1378,12 @@ export class FightEngine {
           this.triggerKnockdown(defender)
           if (!this.pendingResult) {
             attacker.streak++
+            this.finishingMoveName = (attacker.activeClip?.moveName ?? 'knockout strike')
+              .replace(/_/g, ' ')
+              .toUpperCase()
             this.pendingResult = { winner: attacker, loser: defender }
             this.slowMoTimer = 1.65
-            this.boutEndTimer = 3.9
+            this.boutEndTimer = COMBAT_TUNING.boutEndTotalSec
             this.statusText = `WRC KO! ${attacker.profile.archetype.name} ADVANCES!`
           }
           break
@@ -1606,7 +1627,6 @@ export class FightEngine {
       }
     }
 
-    // Live Aim-Homing + forward extension on punches (world-space hips)
     if (
       f.intent === 'attack' &&
       f.activeClip &&
@@ -1715,14 +1735,73 @@ export class FightEngine {
     )
   }
 
+  private buildFighterCard(f: FighterAgent, portraitUrl: string): FighterHudCard {
+    const modeLabel =
+      f.intent === 'walk_in'
+        ? 'walk forward'
+        : f.intent === 'retreat'
+          ? 'step back'
+          : f.intent === 'strafe_left'
+            ? 'strafe left'
+            : f.intent === 'strafe_right'
+              ? 'strafe right'
+              : f.activeClip
+                ? f.activeClip.moveName
+                : 'loading'
+
+    return {
+      id: f.profile.id,
+      name: f.profile.name,
+      codeName: f.profile.archetype.name,
+      countryCode: f.profile.countryCode,
+      countryName: f.profile.countryName,
+      flagUrl: f.profile.flagUrl,
+      tier: f.profile.tier,
+      specialty: f.profile.specialty.replace(/_/g, ' '),
+      portraitUrl,
+      hp: f.hp,
+      maxHp: f.maxHp,
+      stamina: f.stamina,
+      streak: f.streak,
+      mode: modeLabel,
+      intent: f.intent,
+    }
+  }
+
   private buildHudSnapshot(): HudSnapshot {
     const snap = this.engine.getSnapshot()
-    const formatModeLabel = (f: FighterAgent) => {
-      if (f.intent === 'walk_in') return 'walk forward'
-      if (f.intent === 'retreat') return 'step back'
-      if (f.intent === 'strafe_left') return 'strafe left'
-      if (f.intent === 'strafe_right') return 'strafe right'
-      return f.activeClip ? f.activeClip.moveName : 'loading'
+    const heroCard = this.buildFighterCard(this.hero, this.heroPortrait)
+    const rivalCard = this.buildFighterCard(this.rival, this.rivalPortrait)
+
+    const preFightVisible = this.preFightTimer > 0 && !this.setupOpen
+    const preFightProgress = preFightVisible
+      ? THREE.MathUtils.clamp(1 - this.preFightTimer / COMBAT_TUNING.preFightSec, 0, 1)
+      : 0
+
+    const postCardWindow = COMBAT_TUNING.boutEndTotalSec - COMBAT_TUNING.postFightCardDelaySec
+    const postFightVisible =
+      Boolean(this.pendingResult) &&
+      !this.setupOpen &&
+      this.boutEndTimer > 0 &&
+      this.boutEndTimer <= postCardWindow
+
+    const postFightProgress = postFightVisible
+      ? THREE.MathUtils.clamp(1 - this.boutEndTimer / Math.max(0.1, postCardWindow), 0, 1)
+      : 0
+
+    let postFightResult: PostFightResult | null = null
+    if (this.pendingResult && postFightVisible) {
+      const winnerCard = this.pendingResult.winner.side === 'hero' ? heroCard : rivalCard
+      const loserCard = this.pendingResult.loser.side === 'hero' ? heroCard : rivalCard
+      postFightResult = {
+        winner: winnerCard,
+        loser: loserCard,
+        finishingMove: this.finishingMoveName,
+        boutDurationSec: this.roundTime,
+        roundLabel: snap.roundLabel,
+        boutNumber: snap.boutNumber,
+        tierEvent: snap.lastTierEvent,
+      }
     }
 
     return {
@@ -1735,46 +1814,18 @@ export class FightEngine {
       roundTime: this.roundTime,
       statusText: this.statusText,
       lastTierEvent: snap.lastTierEvent,
-      preFightVisible: this.preFightTimer > 0 && !this.setupOpen,
+      preFightVisible,
+      preFightProgress,
+      postFightVisible,
+      postFightProgress,
+      postFightResult,
       clipCount: this.catalog.all.length,
       bracketSlots: snap.bracketSlots,
       standings: snap.standings,
       countryStandings: snap.countryStandings,
       history: snap.history,
-      hero: {
-        id: this.hero.profile.id,
-        name: this.hero.profile.name,
-        codeName: this.hero.profile.archetype.name,
-        countryCode: this.hero.profile.countryCode,
-        countryName: this.hero.profile.countryName,
-        flagUrl: this.hero.profile.flagUrl,
-        tier: this.hero.profile.tier,
-        specialty: this.hero.profile.specialty.replace(/_/g, ' '),
-        portraitUrl: this.heroPortrait,
-        hp: this.hero.hp,
-        maxHp: this.hero.maxHp,
-        stamina: this.hero.stamina,
-        streak: this.hero.streak,
-        mode: formatModeLabel(this.hero),
-        intent: this.hero.intent,
-      },
-      rival: {
-        id: this.rival.profile.id,
-        name: this.rival.profile.name,
-        codeName: this.rival.profile.archetype.name,
-        countryCode: this.rival.profile.countryCode,
-        countryName: this.rival.profile.countryName,
-        flagUrl: this.rival.profile.flagUrl,
-        tier: this.rival.profile.tier,
-        specialty: this.rival.profile.specialty.replace(/_/g, ' '),
-        portraitUrl: this.rivalPortrait,
-        hp: this.rival.hp,
-        maxHp: this.rival.maxHp,
-        stamina: this.rival.stamina,
-        streak: this.rival.streak,
-        mode: formatModeLabel(this.rival),
-        intent: this.rival.intent,
-      },
+      hero: heroCard,
+      rival: rivalCard,
     }
   }
 
@@ -1802,7 +1853,7 @@ export class FightEngine {
         if (this.slowMoTimer > 0) this.slowMoTimer = Math.max(0, this.slowMoTimer - rawDt)
         simDt = rawDt * this.playbackSpeed * timeScale
         this.simTime += simDt
-        this.roundTime += simDt
+        if (this.boutEndTimer <= 0) this.roundTime += simDt
 
         if (this.boutEndTimer > 0) {
           this.boutEndTimer -= rawDt
@@ -1824,7 +1875,6 @@ export class FightEngine {
         this.checkStrikeHit(this.rival, this.hero)
       }
     } else if (this.setupOpen || this.preFightTimer > 0) {
-      // Only scrub idle preview during setup/staredown — preserve exact pose during hitstop or pause
       if (this.hero.activeClip && this.hero.knockdownState === 'none') {
         const idleU = (now * 0.0004) % 1
         const sfA = applyClipPose(this.hero.rig, idleU, this.hero.activeClip, 0.25, 1)
@@ -1854,18 +1904,6 @@ export class FightEngine {
     }
 
     const isAnyDown = this.hero.knockdownState !== 'none' || this.rival.knockdownState !== 'none'
-
-    this.recorder.update(rawDt, {
-      beatIndex: this.cutIndex,
-      phaseTime: this.hero.actionTime,
-      duration: this.hero.actionDuration,
-      isExchange: Boolean(this.hero.activeStrikeSpec || this.rival.activeStrikeSpec),
-      isKnockdown: isAnyDown,
-      attackerSide: this.hero.activeStrikeSpec ? 'hero' : 'rival',
-      targetPart: 'chin',
-      hitWaves: [],
-    })
-
     const heroAttacking = this.hero.intent === 'attack' && Boolean(this.hero.activeStrikeSpec)
     const rivalAttacking = this.rival.intent === 'attack' && Boolean(this.rival.activeStrikeSpec)
     const activeAttacker: 'hero' | 'rival' | null = heroAttacking
@@ -1904,11 +1942,17 @@ export class FightEngine {
     })
 
     this.renderer.render(this.scene, this.camera)
+
+    const isCardAnimating =
+      (this.preFightTimer > 0 && !this.setupOpen) ||
+      (this.boutEndTimer > 0 && !this.setupOpen)
+
     if (this.recorder.isRecording) {
       this.recorder.captureFrame(this.buildHudSnapshot())
     }
 
-    if (now - this.lastHudSync > 65) {
+    const hudInterval = isCardAnimating ? 16 : 60
+    if (now - this.lastHudSync > hudInterval) {
       this.lastHudSync = now
       this.syncHudNow()
     }

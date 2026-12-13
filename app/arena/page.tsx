@@ -45,6 +45,10 @@ const TIER_STYLES: Record<LeagueTier, { cls: string; label: string }> = {
   junior: { cls: 'bg-emerald-500/25 text-emerald-300 border-emerald-400/50', label: 'JUNIOR' },
 }
 
+function easeOutExpo(t: number): number {
+  return t >= 1 ? 1 : 1 - Math.pow(2, -10 * Math.max(0, t))
+}
+
 function TierBadge({ tier, compact = false }: { tier: LeagueTier; compact?: boolean }) {
   const s = TIER_STYLES[tier] ?? TIER_STYLES.premier
   return (
@@ -284,6 +288,21 @@ export default function WrcArenaPage() {
   const topStandings = hud ? hud.standings.filter((r) => r.wins > 0 || r.losses > 0).slice(0, 12) : []
   const topCountries = hud ? hud.countryStandings.filter((c) => c.wins > 0 || c.losses > 0).slice(0, 12) : []
 
+  // Pre-fight animation transforms
+  const preP = hud?.preFightProgress ?? 0
+  const preEnter = easeOutExpo(Math.min(1, preP / 0.24))
+  const preExit = preP > 0.84 ? easeOutExpo((preP - 0.84) / 0.16) : 0
+  const preAlpha = Math.max(0, Math.min(1, preEnter * (1 - preExit)))
+  const preSlidePx = (1 - preEnter) * 140 + preExit * 140
+  const vsScale = Math.max(0.1, easeOutExpo(Math.min(1, Math.max(0, (preP - 0.06) / 0.22))) * (1 - preExit * 0.4))
+
+  // Post-fight animation transforms
+  const postP = hud?.postFightProgress ?? 0
+  const postEnter = easeOutExpo(Math.min(1, postP / 0.22))
+  const postExit = postP > 0.88 ? easeOutExpo((postP - 0.88) / 0.12) : 0
+  const postAlpha = Math.max(0, Math.min(1, postEnter * (1 - postExit)))
+  const postScale = 0.88 + 0.12 * postEnter
+
   return (
     <div className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-black overflow-hidden font-sans select-none text-white">
       <div
@@ -301,6 +320,7 @@ export default function WrcArenaPage() {
         }}
       />
 
+      {/* SETUP / BRACKET OVERLAY */}
       {!hudHidden && setupOpen && hud && (
         <div className="absolute inset-0 z-30 bg-slate-950/90 backdrop-blur-md p-4 md:p-6 flex flex-col justify-between overflow-y-auto">
           <div className="space-y-3 pb-3 border-b border-white/15">
@@ -425,9 +445,7 @@ export default function WrcArenaPage() {
 
             <div className="bg-black/50 border border-white/15 rounded-xl p-3 flex flex-col min-h-0">
               <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
-                  STANDINGS
-                </span>
+                <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">STANDINGS</span>
                 <div className="flex rounded bg-white/5 p-0.5 text-[9px] font-bold">
                   <button
                     onClick={() => setStandingsTab('nations')}
@@ -502,57 +520,119 @@ export default function WrcArenaPage() {
         </div>
       )}
 
+      {/* ANIMATED UFC-STYLE PRE-FIGHT TALE OF THE TAPE */}
       {!hudHidden && !setupOpen && hud?.preFightVisible && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 backdrop-blur-[2px] z-20 px-4">
-          <div className="w-full max-w-3xl bg-slate-950/90 border border-amber-500/40 rounded-2xl p-6 shadow-2xl">
-            <div className="text-center mb-4">
-              <div className="text-[11px] font-bold tracking-[0.25em] text-amber-400 uppercase">
-                WRC · {hud.formatLabel} · {hud.roundLabel}
-              </div>
-              <div className="text-xs text-slate-400 mt-0.5">BOUT #{hud.boutNumber} · FIGHTERS ENTERING CAGE</div>
-            </div>
+        <div
+          className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-slate-950/55 backdrop-blur-[2px] z-20 px-6"
+          style={{ opacity: preAlpha }}
+        >
+          <div className="mb-4 px-6 py-1.5 rounded-lg bg-slate-900/95 border-2 border-amber-500 text-center shadow-2xl">
+            <span className="text-xs md:text-sm font-black tracking-[0.22em] text-amber-400 uppercase">
+              WRC · {hud.formatLabel} · {hud.roundLabel} · BOUT #{hud.boutNumber}
+            </span>
+          </div>
 
-            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-4">
-              <div className="flex items-center gap-3.5 bg-sky-950/35 border border-sky-400/30 rounded-xl p-3">
-                {mounted && hud.hero.portraitUrl && (
-                  <img src={hud.hero.portraitUrl} alt={hud.hero.name} className="w-20 h-20 rounded-lg object-cover border border-sky-400/40 shrink-0" />
-                )}
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 mb-1">
-                    <FlagIcon url={hud.hero.flagUrl} code={hud.hero.countryCode} sizeClass="w-5 h-3.5" />
-                    <TierBadge tier={hud.hero.tier} />
-                  </div>
-                  <div className="text-lg font-black text-white truncate">{hud.hero.codeName}</div>
-                  <div className="text-[11px] text-slate-300 truncate">{hud.hero.countryName} · {hud.hero.specialty}</div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">HP {hud.hero.maxHp} · STREAK {hud.hero.streak}</div>
+          <div className="w-full max-w-5xl grid grid-cols-[1fr_auto_1fr] items-center gap-4">
+            <div
+              className="flex items-center gap-4 bg-gradient-to-r from-sky-900/90 to-slate-950/95 border-2 border-sky-400 rounded-xl p-4 shadow-2xl"
+              style={{ transform: `translateX(${-preSlidePx}px)` }}
+            >
+              {mounted && hud.hero.portraitUrl && (
+                <img src={hud.hero.portraitUrl} alt={hud.hero.name} className="w-24 h-24 rounded-lg object-cover border-2 border-sky-300 shrink-0" />
+              )}
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 mb-1.5">
+                  <FlagIcon url={hud.hero.flagUrl} code={hud.hero.countryCode} sizeClass="w-7 h-5" />
+                  <TierBadge tier={hud.hero.tier} />
                 </div>
+                <div className="text-xl md:text-2xl font-black text-white truncate">{hud.hero.codeName}</div>
+                <div className="text-xs font-bold uppercase tracking-wider text-sky-300 truncate">{hud.hero.countryName}</div>
+                <div className="text-[11px] text-slate-300 mt-1">{hud.hero.specialty} · HP {hud.hero.maxHp} · STK {hud.hero.streak}</div>
               </div>
+            </div>
 
-              <span className="text-3xl font-black italic tracking-tighter text-amber-400 px-2">VS</span>
+            <div
+              className="w-16 h-16 md:w-20 md:h-20 rotate-45 bg-red-600 border-4 border-amber-400 flex items-center justify-center shadow-2xl mx-2"
+              style={{ transform: `scale(${vsScale}) rotate(45deg)` }}
+            >
+              <span className="-rotate-45 text-2xl md:text-3xl font-black italic text-white">VS</span>
+            </div>
 
-              <div className="flex items-center justify-end gap-3.5 bg-orange-950/35 border border-orange-500/30 rounded-xl p-3 text-right">
-                <div className="min-w-0">
-                  <div className="flex items-center justify-end gap-1.5 mb-1">
-                    <TierBadge tier={hud.rival.tier} />
-                    <FlagIcon url={hud.rival.flagUrl} code={hud.rival.countryCode} sizeClass="w-5 h-3.5" />
-                  </div>
-                  <div className="text-lg font-black text-white truncate">{hud.rival.codeName}</div>
-                  <div className="text-[11px] text-slate-300 truncate">{hud.rival.countryName} · {hud.rival.specialty}</div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">STREAK {hud.rival.streak} · HP {hud.rival.maxHp}</div>
+            <div
+              className="flex items-center justify-end gap-4 bg-gradient-to-l from-orange-900/90 to-slate-950/95 border-2 border-orange-500 rounded-xl p-4 text-right shadow-2xl"
+              style={{ transform: `translateX(${preSlidePx}px)` }}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center justify-end gap-2 mb-1.5">
+                  <TierBadge tier={hud.rival.tier} />
+                  <FlagIcon url={hud.rival.flagUrl} code={hud.rival.countryCode} sizeClass="w-7 h-5" />
                 </div>
-                {mounted && hud.rival.portraitUrl && (
-                  <img src={hud.rival.portraitUrl} alt={hud.rival.name} className="w-20 h-20 rounded-lg object-cover border border-orange-500/40 shrink-0" />
-                )}
+                <div className="text-xl md:text-2xl font-black text-white truncate">{hud.rival.codeName}</div>
+                <div className="text-xs font-bold uppercase tracking-wider text-orange-300 truncate">{hud.rival.countryName}</div>
+                <div className="text-[11px] text-slate-300 mt-1">STK {hud.rival.streak} · HP {hud.rival.maxHp} · {hud.rival.specialty}</div>
               </div>
+              {mounted && hud.rival.portraitUrl && (
+                <img src={hud.rival.portraitUrl} alt={hud.rival.name} className="w-24 h-24 rounded-lg object-cover border-2 border-orange-300 shrink-0" />
+              )}
             </div>
+          </div>
 
-            <div className="mt-4 pt-3 border-t border-white/10 text-center text-[11px] font-semibold tracking-wider text-sky-300 uppercase">
-              {hud.upNextText}
-            </div>
+          <div className="mt-4 px-5 py-1.5 rounded-lg bg-slate-950/90 border border-sky-400/40 text-xs font-bold tracking-wider text-sky-300 uppercase">
+            {hud.upNextText}
           </div>
         </div>
       )}
 
+      {/* ANIMATED UFC-STYLE POST-FIGHT OFFICIAL RESULT CARD */}
+      {!hudHidden && !setupOpen && hud?.postFightVisible && hud.postFightResult && (
+        <div
+          className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] z-20 px-6"
+          style={{ opacity: postAlpha }}
+        >
+          <div
+            className="w-full max-w-3xl rounded-2xl overflow-hidden border-[3px] border-amber-500 bg-gradient-to-br from-slate-950/95 to-amber-950/90 shadow-2xl"
+            style={{ transform: `scale(${postScale})` }}
+          >
+            <div className="bg-amber-500 py-2 px-4 text-center text-sm md:text-base font-black tracking-[0.2em] text-slate-950 uppercase">
+              OFFICIAL RESULT · KNOCKOUT · {hud.postFightResult.roundLabel}
+            </div>
+
+            <div className="p-6 flex items-center gap-6">
+              {mounted && hud.postFightResult.winner.portraitUrl && (
+                <img
+                  src={hud.postFightResult.winner.portraitUrl}
+                  alt={hud.postFightResult.winner.codeName}
+                  className="w-28 h-28 md:w-32 md:h-32 rounded-xl object-cover border-[3px] border-amber-400 shrink-0"
+                />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2.5 mb-1">
+                  <FlagIcon url={hud.postFightResult.winner.flagUrl} code={hud.postFightResult.winner.countryCode} sizeClass="w-8 h-6" />
+                  <span className="text-xs font-black tracking-widest text-amber-400 uppercase">WINNER BY KNOCKOUT</span>
+                  <TierBadge tier={hud.postFightResult.winner.tier} />
+                </div>
+                <div className="text-2xl md:text-4xl font-black text-white truncate">
+                  {hud.postFightResult.winner.codeName}
+                </div>
+                <div className="text-sm font-bold text-emerald-400 mt-1.5 uppercase">
+                  METHOD: KO ({hud.postFightResult.finishingMove}) · TIME: {formatClock(hud.postFightResult.boutDurationSec)}
+                </div>
+                <div className="text-xs text-slate-300 mt-1 uppercase">
+                  DEFEATED: {hud.postFightResult.loser.codeName} ({hud.postFightResult.loser.countryName}) · NEW STREAK: {hud.postFightResult.winner.streak}
+                </div>
+              </div>
+            </div>
+
+            {hud.postFightResult.tierEvent && (
+              <div className="mx-6 mb-5 py-2 px-4 rounded-lg bg-amber-500/20 border border-amber-400/60 text-center text-xs font-black tracking-widest text-amber-200 uppercase">
+                {hud.postFightResult.tierEvent}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* LIVE TOP HUD & BOTTOM CONTROLS */}
       {!hudHidden && hud && (
         <>
           <div className="pointer-events-none absolute top-4 left-6 right-6 flex items-start justify-between gap-6 z-10">
