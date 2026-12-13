@@ -26,27 +26,27 @@ export interface EnvPreset {
 
 export const ENV_PRESETS: Record<EnvPresetKey, EnvPreset> = {
   underground: {
-    label: 'URC Underground',
+    label: 'WRC Underground',
     bg: 0x07090e,
     fogColor: 0x07090e,
-    fogDensity: 0.026,
+    fogDensity: 0.024,
     hemiSky: 0x334155,
     hemiGround: 0x05070a,
-    hemiIntensity: 0.65,
+    hemiIntensity: 0.72,
     mainColor: 0xf8fafc,
-    mainIntensity: 55,
+    mainIntensity: 58,
     mainPos: [0, 8.8, 0],
     rimAColor: 0xdc2626,
     rimAIntensity: 32,
     rimBColor: 0x38bdf8,
     rimBIntensity: 28,
-    exposure: 1.08,
+    exposure: 1.1,
   },
   sunset: {
-    label: 'URC Sunset',
+    label: 'WRC Sunset',
     bg: 0x2b141a,
     fogColor: 0x3b1a1e,
-    fogDensity: 0.02,
+    fogDensity: 0.018,
     hemiSky: 0xfb923c,
     hemiGround: 0x1c1917,
     hemiIntensity: 1.15,
@@ -60,10 +60,10 @@ export const ENV_PRESETS: Record<EnvPresetKey, EnvPreset> = {
     exposure: 1.18,
   },
   daylight: {
-    label: 'URC Daylight',
+    label: 'WRC Stadium',
     bg: 0x93c5fd,
     fogColor: 0xbfdbfe,
-    fogDensity: 0.012,
+    fogDensity: 0.011,
     hemiSky: 0xe0f2fe,
     hemiGround: 0x475569,
     hemiIntensity: 1.6,
@@ -77,15 +77,15 @@ export const ENV_PRESETS: Record<EnvPresetKey, EnvPreset> = {
     exposure: 1.12,
   },
   neon: {
-    label: 'URC Cyber Neon',
+    label: 'WRC Cyber Neon',
     bg: 0x090414,
     fogColor: 0x110524,
-    fogDensity: 0.028,
+    fogDensity: 0.025,
     hemiSky: 0xc026d3,
     hemiGround: 0x064e3b,
-    hemiIntensity: 0.85,
+    hemiIntensity: 0.88,
     mainColor: 0xe0f2fe,
-    mainIntensity: 48,
+    mainIntensity: 50,
     mainPos: [0, 8.8, 0],
     rimAColor: 0xe879f9,
     rimAIntensity: 46,
@@ -98,11 +98,11 @@ export const ENV_PRESETS: Record<EnvPresetKey, EnvPreset> = {
 export const ENV_ORDER: EnvPresetKey[] = ['underground', 'sunset', 'daylight', 'neon']
 
 export const CAMERA_OPTIONS: { id: CameraMode; label: string; keyHint: string }[] = [
-  { id: 'auto', label: 'Auto Cut', keyHint: '1' },
+  { id: 'auto', label: 'Auto Broadcast', keyHint: '1' },
   { id: 'free', label: 'Free Orbit', keyHint: '2' },
   { id: 'wide', label: 'Ring Wide', keyHint: '3' },
-  { id: 'hero_ots', label: 'Hero OTS', keyHint: '4' },
-  { id: 'rival_low', label: 'Rival Low', keyHint: '5' },
+  { id: 'hero_ots', label: 'Side Angle A', keyHint: '4' },
+  { id: 'rival_low', label: 'Low Dramatic', keyHint: '5' },
   { id: 'top', label: 'Overhead', keyHint: '6' },
 ]
 
@@ -141,18 +141,16 @@ interface ScorchEntry {
   baseBodyColors: THREE.Color[]
 }
 
-function createUrcMatTexture(): THREE.CanvasTexture {
+function createWrcMatTexture(): THREE.CanvasTexture {
   const size = 1024
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
   const ctx = canvas.getContext('2d')!
 
-  // Dark brushed combat mat base
   ctx.fillStyle = '#181c24'
   ctx.fillRect(0, 0, size, size)
 
-  // Subtle radial arena wear & grip grid
   const radGrad = ctx.createRadialGradient(size / 2, size / 2, 40, size / 2, size / 2, size * 0.5)
   radGrad.addColorStop(0, '#222834')
   radGrad.addColorStop(0.75, '#171b23')
@@ -173,28 +171,24 @@ function createUrcMatTexture(): THREE.CanvasTexture {
     ctx.stroke()
   }
 
-  // Center URC Championship Emblem
   const cx = size / 2
   const cy = size / 2
-
   ctx.save()
   ctx.translate(cx, cy)
 
-  // Outer crimson & gold championship ring
   ctx.strokeStyle = '#dc2626'
   ctx.lineWidth = 10
   ctx.beginPath()
   ctx.arc(0, 0, 225, 0, Math.PI * 2)
   ctx.stroke()
 
-  ctx.strokeStyle = 'rgba(250, 204, 21, 0.7)'
+  ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)'
   ctx.lineWidth = 4
   ctx.beginPath()
   ctx.arc(0, 0, 208, 0, Math.PI * 2)
   ctx.stroke()
 
-  // Octagonal shield backing
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)'
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.88)'
   ctx.beginPath()
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + Math.PI / 8
@@ -209,20 +203,17 @@ function createUrcMatTexture(): THREE.CanvasTexture {
   ctx.lineWidth = 5
   ctx.stroke()
 
-  // URC Bold Wordmark
   ctx.fillStyle = '#f8fafc'
-  ctx.font = '900 112px Arial Black, Impact, sans-serif'
+  ctx.font = '900 108px Arial Black, Impact, sans-serif'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillText('URC', 0, -14)
+  ctx.fillText('WRC', 0, -14)
 
-  // Sub-banner inside emblem
   ctx.fillStyle = '#ef4444'
   ctx.font = '800 22px Arial, sans-serif'
-  ctx.fillText('ULTIMATE ROBOT CHAMPIONSHIP', 0, 58)
+  ctx.fillText('WORLD ROBOT CHAMPIONSHIP', 0, 58)
 
-  // Curved outer perimeter text
-  const ringLabel = 'ULTIMATE ROBOT CHAMPIONSHIP • URC • '
+  const ringLabel = 'WORLD ROBOT CHAMPIONSHIP • WRC • '
   ctx.fillStyle = 'rgba(248, 250, 252, 0.42)'
   ctx.font = '800 18px Arial, sans-serif'
   for (let i = 0; i < ringLabel.length; i++) {
@@ -243,7 +234,7 @@ function createUrcMatTexture(): THREE.CanvasTexture {
   return tex
 }
 
-function createUrcBannerTexture(label: string, accentHex: string): THREE.CanvasTexture {
+function createWrcBannerTexture(label: string, accentHex: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas')
   canvas.width = 512
   canvas.height = 128
@@ -257,7 +248,7 @@ function createUrcBannerTexture(label: string, accentHex: string): THREE.CanvasT
   ctx.fillRect(0, canvas.height - 10, canvas.width, 10)
 
   ctx.fillStyle = '#f8fafc'
-  ctx.font = '900 34px Arial Black, sans-serif'
+  ctx.font = '900 32px Arial Black, sans-serif'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 2)
@@ -267,6 +258,13 @@ function createUrcBannerTexture(label: string, accentHex: string): THREE.CanvasT
     ;(tex as THREE.Texture & { colorSpace: string }).colorSpace = THREE.SRGBColorSpace
   }
   return tex
+}
+
+function normalizeAngle(rad: number): number {
+  let a = rad
+  while (a > Math.PI) a -= Math.PI * 2
+  while (a < -Math.PI) a += Math.PI * 2
+  return a
 }
 
 export class DirectorBot {
@@ -322,15 +320,26 @@ export class DirectorBot {
   private scorchRegistry = new Map<BoxerRig, ScorchEntry>()
   private scorchColor = new THREE.Color(0x18181b)
 
-  // Camera state
+  // Smooth Broadcast Camera State
   private camShake = 0
   private camPunchZoom = 0
   private impactFlashAlpha = 0
   private prevCamMode: CameraMode = 'auto'
+  private smoothedRingAngle = 0
+  private activeAutoShot = 0
+  private autoShotHoldTimer = 0
+  private lastCutIndex = 0
+
+  private currentCamPos = new THREE.Vector3(0, 2.2, 4.2)
+  private currentLookAt = new THREE.Vector3(0, 1.15, 0)
+  private desiredCamPos = new THREE.Vector3(0, 2.2, 4.2)
+  private desiredLookAt = new THREE.Vector3(0, 1.15, 0)
+  private currentFov = 42
+
   private prevMidPoint = new THREE.Vector3()
   private _midPoint = new THREE.Vector3()
-  private _dir = new THREE.Vector3()
-  private _right = new THREE.Vector3()
+  private _hipsA = new THREE.Vector3()
+  private _hipsB = new THREE.Vector3()
 
   constructor(opts: {
     scene: THREE.Scene
@@ -352,25 +361,23 @@ export class DirectorBot {
     this.onImpactFlash = opts.onImpactFlash
     this.prevMidPoint.set(0, this.floorSurfaceY, 0)
 
-    this.fog = new THREE.FogExp2(0x07090e, 0.026)
+    this.fog = new THREE.FogExp2(0x07090e, 0.024)
     this.scene.background = new THREE.Color(0x07090e)
     this.scene.fog = this.fog
 
-    // Orbit controls for 'free' camera mode
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
     this.controls.enableDamping = true
     this.controls.dampingFactor = 0.07
-    this.controls.minDistance = 1.1
+    this.controls.minDistance = 1.4
     this.controls.maxDistance = 11.5
     this.controls.maxPolarAngle = Math.PI / 2 - 0.03
-    this.controls.target.set(0, 1.35, 0)
+    this.controls.target.set(0, 1.25, 0)
     this.controls.enabled = false
 
-    // Lights
-    this.hemiLight = new THREE.HemisphereLight(0x334155, 0x05070a, 0.65)
+    this.hemiLight = new THREE.HemisphereLight(0x334155, 0x05070a, 0.72)
     this.scene.add(this.hemiLight)
 
-    this.mainOverhead = new THREE.SpotLight(0xf8fafc, 55, 34, Math.PI / 3.4, 0.45, 1.1)
+    this.mainOverhead = new THREE.SpotLight(0xf8fafc, 58, 34, Math.PI / 3.4, 0.45, 1.1)
     this.mainOverhead.position.set(0, 8.8, 0)
     this.mainOverhead.castShadow = true
     this.mainOverhead.shadow.mapSize.set(2048, 2048)
@@ -412,8 +419,7 @@ export class DirectorBot {
     arenaBase.receiveShadow = true
     this.scene.add(arenaBase)
 
-    // URC Branded Octagon Fight Canvas
-    const matTex = createUrcMatTexture()
+    const matTex = createWrcMatTexture()
     const fightCanvas = new THREE.Mesh(
       new THREE.CylinderGeometry(this.arenaRadius, this.arenaRadius, 0.02, 8),
       new THREE.MeshStandardMaterial({
@@ -453,11 +459,11 @@ export class DirectorBot {
       color: 0x475569,
       wireframe: true,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.28,
     })
 
-    const urcBannerTex = createUrcBannerTexture('URC • ULTIMATE ROBOT CHAMPIONSHIP', '#ef4444')
-    const urcBannerMat = new THREE.MeshBasicMaterial({ map: urcBannerTex, side: THREE.DoubleSide })
+    const wrcBannerTex = createWrcBannerTexture('WRC • WORLD ROBOT CHAMPIONSHIP', '#ef4444')
+    const wrcBannerMat = new THREE.MeshBasicMaterial({ map: wrcBannerTex, side: THREE.DoubleSide })
 
     const octCorners: THREE.Vector3[] = []
     for (let i = 0; i < 8; i++) {
@@ -494,9 +500,8 @@ export class DirectorBot {
       fence.rotation.y = yaw + Math.PI / 2
       this.scene.add(fence)
 
-      // URC championship header banner on alternating cage walls
       if (i % 2 === 0) {
-        const banner = new THREE.Mesh(new THREE.PlaneGeometry(len * 0.92, 0.42), urcBannerMat)
+        const banner = new THREE.Mesh(new THREE.PlaneGeometry(len * 0.92, 0.42), wrcBannerMat)
         banner.position.set(mid.x * 0.99, this.canvasY + 1.48, mid.z * 0.99)
         banner.rotation.y = yaw + Math.PI / 2
         this.scene.add(banner)
@@ -521,10 +526,6 @@ export class DirectorBot {
       this.oilSplatters.push(m)
     }
   }
-
-  // =========================================================
-  // PUBLIC API (Mirror this interface in DirectorHumans later)
-  // =========================================================
 
   public setEnvironment(key: EnvPresetKey) {
     const p = ENV_PRESETS[key]
@@ -639,25 +640,26 @@ export class DirectorBot {
     this.spawnSparks(pos, dir, severity)
     this.playImpactSound(severity === 'clash' ? 'blocked' : severity)
 
+    // Controlled shake & punch-zoom so hits feel brutal without blurring the fight
     if (severity === 'crushing') {
-      this.camShake = 0.24
-      this.camPunchZoom = 6.8
-      this.impactFlashAlpha = 0.38
+      this.camShake = 0.14
+      this.camPunchZoom = 4.2
+      this.impactFlashAlpha = 0.28
       if (Math.random() < 0.72) this.spawnArmorShard(pos, dir)
     } else if (severity === 'heavy') {
-      this.camShake = 0.12
-      this.camPunchZoom = 3.0
+      this.camShake = 0.08
+      this.camPunchZoom = 2.0
     } else if (severity === 'clash') {
-      this.camShake = 0.09
-      this.camPunchZoom = 2.2
+      this.camShake = 0.06
+      this.camPunchZoom = 1.5
     } else {
-      this.camShake = 0.05
+      this.camShake = 0.03
     }
   }
 
   public onMatSlam(pos: THREE.Vector3) {
     this.playImpactSound('mat_slam')
-    this.camShake = 0.16
+    this.camShake = 0.12
     this.leaveOilSplatter(pos.x, pos.z, 1.4)
   }
 
@@ -666,6 +668,9 @@ export class DirectorBot {
     this.armorShards.length = 0
     for (const oil of this.oilSplatters) oil.visible = false
     this.oilIdx = 0
+    this.autoShotHoldTimer = 0
+    this.activeAutoShot = 0
+    this.lastCutIndex = 0
     this.scorchRegistry.forEach((_, rig) => this.applyDamage(rig, 0, 0))
   }
 
@@ -726,17 +731,26 @@ export class DirectorBot {
 
   private updateCamera(rawDt: number, t: number, state: DirectorUpdateState) {
     const { fighterA: hero, fighterB: rival, cameraMode, isDefenderDown, cutIndex } = state
-    this._midPoint.copy(hero.root.position).add(rival.root.position).multiplyScalar(0.5)
+
+    // Track true world pelvis midpoint so the camera never drifts off the actual bodies
+    hero.hips.getWorldPosition(this._hipsA)
+    rival.hips.getWorldPosition(this._hipsB)
+    this._midPoint.copy(this._hipsA).add(this._hipsB).multiplyScalar(0.5)
+    const fighterSep = Math.hypot(
+      this._hipsA.x - this._hipsB.x,
+      this._hipsA.z - this._hipsB.z
+    )
 
     if (cameraMode !== this.prevCamMode) {
       this.prevCamMode = cameraMode
       if (cameraMode === 'free') {
         this.controls.enabled = true
-        this.controls.target.set(this._midPoint.x, this.floorSurfaceY + 1.15, this._midPoint.z)
-        this.camera.fov = 42
+        this.controls.target.set(this._midPoint.x, this.floorSurfaceY + 1.12, this._midPoint.z)
+        this.camera.fov = 44
         this.camera.updateProjectionMatrix()
       } else {
         this.controls.enabled = false
+        this.currentCamPos.copy(this.camera.position)
       }
     }
 
@@ -748,103 +762,148 @@ export class DirectorBot {
       this.camera.position.x += dx
       this.camera.position.z += dz
       this.controls.update()
-    } else {
-      const swayX = Math.sin(t * 4.3) * 0.03
-      const swayY = Math.cos(t * 5.7) * 0.02
-      const ringAngle = Math.atan2(
-        hero.root.position.z - rival.root.position.z,
-        hero.root.position.x - rival.root.position.x
-      )
-
-      if (cameraMode === 'wide') {
-        this.camera.fov = 44 - this.camPunchZoom * 0.4
-        this.camera.position.set(0, this.floorSurfaceY + 2.55, 5.45)
-        this.camera.lookAt(
-          this._midPoint.x * 0.45,
-          this.floorSurfaceY + 1.05,
-          this._midPoint.z * 0.45
-        )
-      } else if (cameraMode === 'hero_ots') {
-        this._dir.subVectors(rival.root.position, hero.root.position).normalize()
-        this._right.set(-this._dir.z, 0, this._dir.x)
-        this.camera.fov = 36 - this.camPunchZoom
-        this.camera.position
-          .copy(hero.root.position)
-          .addScaledVector(this._dir, -1.25)
-          .addScaledVector(this._right, 0.58 + swayX)
-          .setY(this.floorSurfaceY + 1.42 + swayY)
-        this.camera.lookAt(rival.root.position.x, this.floorSurfaceY + 1.15, rival.root.position.z)
-      } else if (cameraMode === 'rival_low') {
-        this._dir.subVectors(hero.root.position, rival.root.position).normalize()
-        this._right.set(-this._dir.z, 0, this._dir.x)
-        this.camera.fov = 40 - this.camPunchZoom
-        this.camera.position
-          .copy(rival.root.position)
-          .addScaledVector(this._dir, -0.85)
-          .addScaledVector(this._right, 1.05 + swayX)
-          .setY(this.floorSurfaceY + 0.88 + swayY)
-        this.camera.lookAt(hero.root.position.x, this.floorSurfaceY + 1.15, hero.root.position.z)
-      } else if (cameraMode === 'top') {
-        this.camera.fov = 46
-        this.camera.position.set(
-          this._midPoint.x,
-          this.floorSurfaceY + 5.6,
-          this._midPoint.z + 0.35
-        )
-        this.camera.lookAt(this._midPoint.x, this.floorSurfaceY + 0.9, this._midPoint.z)
-      } else {
-        const camCut = Math.floor(cutIndex / 3) % 3
-        if (isDefenderDown) {
-          const kdAngle = ringAngle + 1.15
-          this.camera.fov = 42 - this.camPunchZoom * 0.5
-          this.camera.position.set(
-            this._midPoint.x + Math.cos(kdAngle) * 2.6 + swayX,
-            this.floorSurfaceY + 0.9 + swayY,
-            this._midPoint.z + Math.sin(kdAngle) * 2.6
-          )
-          this.camera.lookAt(this._midPoint.x, this.floorSurfaceY + 0.65, this._midPoint.z)
-        } else if (camCut === 0) {
-          const a = ringAngle + 1.15
-          this.camera.fov = 38 - this.camPunchZoom
-          this.camera.position.set(
-            this._midPoint.x + Math.cos(a) * 2.55 + swayX,
-            this.floorSurfaceY + 1.05 + swayY,
-            this._midPoint.z + Math.sin(a) * 2.55
-          )
-          this.camera.lookAt(this._midPoint.x, this.floorSurfaceY + 1.18, this._midPoint.z)
-        } else if (camCut === 1) {
-          this._dir.subVectors(rival.root.position, hero.root.position).normalize()
-          this._right.set(-this._dir.z, 0, this._dir.x)
-          this.camera.fov = 35 - this.camPunchZoom
-          this.camera.position
-            .copy(hero.root.position)
-            .addScaledVector(this._dir, -1.25)
-            .addScaledVector(this._right, 0.56 + swayX)
-            .setY(this.floorSurfaceY + 1.38 + swayY)
-          this.camera.lookAt(rival.root.position.x, this.floorSurfaceY + 1.25, rival.root.position.z)
-        } else {
-          const orbit = ringAngle - 1.2
-          this.camera.fov = 42 - this.camPunchZoom
-          this.camera.position.set(
-            this._midPoint.x + Math.cos(orbit) * 2.6 + swayX,
-            this.floorSurfaceY + 1.22 + Math.sin(t * 3.4) * 0.12,
-            this._midPoint.z + Math.sin(orbit) * 2.6
-          )
-          this.camera.lookAt(this._midPoint.x, this.floorSurfaceY + 1.12, this._midPoint.z)
-        }
-      }
-
-      if (this.camShake > 0.001) {
-        this.camera.position.x += (Math.random() - 0.5) * this.camShake * 2.4
-        this.camera.position.y += (Math.random() - 0.5) * this.camShake * 2.4
-        this.camShake *= Math.pow(0.0008, rawDt)
-      }
-      if (this.camPunchZoom > 0.01) {
-        this.camPunchZoom *= Math.pow(0.002, rawDt)
-      }
-      this.camera.updateProjectionMatrix()
+      this.prevMidPoint.copy(this._midPoint)
+      return
     }
 
+    // Smoothly damp ringAngle so circling fighters never whip-pan the camera
+    const rawRingAngle = Math.atan2(
+      this._hipsA.z - this._hipsB.z,
+      this._hipsA.x - this._hipsB.x
+    )
+    const angleDiff = normalizeAngle(rawRingAngle - this.smoothedRingAngle)
+    this.smoothedRingAngle = normalizeAngle(
+      this.smoothedRingAngle + angleDiff * (1 - Math.exp(-2.2 * rawDt))
+    )
+
+    // Hold each Auto Broadcast shot for at least 2.8s before cutting on a new exchange
+    this.autoShotHoldTimer += rawDt
+    if (cutIndex !== this.lastCutIndex) {
+      this.lastCutIndex = cutIndex
+      if (this.autoShotHoldTimer >= 2.8) {
+        this.autoShotHoldTimer = 0
+        this.activeAutoShot = (this.activeAutoShot + 1) % 3
+      }
+    } else if (this.autoShotHoldTimer >= 6.5) {
+      this.autoShotHoldTimer = 0
+      this.activeAutoShot = (this.activeAutoShot + 1) % 3
+    }
+
+    // Dynamic pullback so both fighters always stay comfortably inside the frame
+    const distPad = Math.max(0, fighterSep - 1.1) * 0.55
+    const gentleDrift = Math.sin(t * 0.65) * 0.14
+    let targetFov = 42
+
+    if (cameraMode === 'wide') {
+      targetFov = 46 - this.camPunchZoom * 0.35
+      this.desiredCamPos.set(
+        this._midPoint.x * 0.35,
+        this.floorSurfaceY + 2.45,
+        5.35 + distPad
+      )
+      this.desiredLookAt.set(
+        this._midPoint.x * 0.6,
+        this.floorSurfaceY + 1.05,
+        this._midPoint.z * 0.6
+      )
+    } else if (cameraMode === 'hero_ots') {
+      // Clean 3/4 side-angle (never blocked by Fighter A's back)
+      const a = this.smoothedRingAngle + 1.15
+      const r = 3.25 + distPad
+      targetFov = 40 - this.camPunchZoom * 0.6
+      this.desiredCamPos.set(
+        this._midPoint.x + Math.cos(a) * r,
+        this.floorSurfaceY + 1.48,
+        this._midPoint.z + Math.sin(a) * r
+      )
+      this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.12, this._midPoint.z)
+    } else if (cameraMode === 'rival_low') {
+      const a = this.smoothedRingAngle - 1.35
+      const r = 3.15 + distPad
+      targetFov = 42 - this.camPunchZoom * 0.7
+      this.desiredCamPos.set(
+        this._midPoint.x + Math.cos(a) * r,
+        this.floorSurfaceY + 0.92,
+        this._midPoint.z + Math.sin(a) * r
+      )
+      this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.08, this._midPoint.z)
+    } else if (cameraMode === 'top') {
+      targetFov = 46
+      this.desiredCamPos.set(
+        this._midPoint.x,
+        this.floorSurfaceY + 5.8 + distPad * 0.5,
+        this._midPoint.z + 0.4
+      )
+      this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 0.85, this._midPoint.z)
+    } else {
+      // AUTO BROADCAST: 3 clean, readable, cinema-grade angles
+      if (isDefenderDown) {
+        const kdAngle = this.smoothedRingAngle + 1.25
+        const r = 3.1 + distPad * 0.5
+        targetFov = 40 - this.camPunchZoom * 0.4
+        this.desiredCamPos.set(
+          this._midPoint.x + Math.cos(kdAngle) * r,
+          this.floorSurfaceY + 1.05,
+          this._midPoint.z + Math.sin(kdAngle) * r
+        )
+        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 0.72, this._midPoint.z)
+      } else if (this.activeAutoShot === 0) {
+        // Classic UFC/boxing broadcast side-profile
+        const a = this.smoothedRingAngle + Math.PI * 0.5 + gentleDrift
+        const r = 3.55 + distPad
+        targetFov = 42 - this.camPunchZoom * 0.65
+        this.desiredCamPos.set(
+          this._midPoint.x + Math.cos(a) * r,
+          this.floorSurfaceY + 1.52,
+          this._midPoint.z + Math.sin(a) * r
+        )
+        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.12, this._midPoint.z)
+      } else if (this.activeAutoShot === 1) {
+        // Low heroic 3/4 angle
+        const a = this.smoothedRingAngle - 1.22 + gentleDrift
+        const r = 3.2 + distPad
+        targetFov = 40 - this.camPunchZoom * 0.75
+        this.desiredCamPos.set(
+          this._midPoint.x + Math.cos(a) * r,
+          this.floorSurfaceY + 1.02,
+          this._midPoint.z + Math.sin(a) * r
+        )
+        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.1, this._midPoint.z)
+      } else {
+        // High-corner broadcast wide
+        const a = this.smoothedRingAngle + 1.85 - gentleDrift
+        const r = 3.9 + distPad
+        targetFov = 44 - this.camPunchZoom * 0.5
+        this.desiredCamPos.set(
+          this._midPoint.x + Math.cos(a) * r,
+          this.floorSurfaceY + 2.05,
+          this._midPoint.z + Math.sin(a) * r
+        )
+        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.05, this._midPoint.z)
+      }
+    }
+
+    // Smooth exponential damping (butter-smooth tracking, zero teleport shock)
+    const posLerp = 1 - Math.exp(-5.5 * rawDt)
+    const lookLerp = 1 - Math.exp(-8.5 * rawDt)
+    this.currentCamPos.lerp(this.desiredCamPos, posLerp)
+    this.currentLookAt.lerp(this.desiredLookAt, lookLerp)
+    this.currentFov = THREE.MathUtils.lerp(this.currentFov, targetFov, 1 - Math.exp(-9.0 * rawDt))
+
+    this.camera.position.copy(this.currentCamPos)
+    this.camera.fov = this.currentFov
+
+    if (this.camShake > 0.001) {
+      this.camera.position.x += (Math.random() - 0.5) * this.camShake * 1.4
+      this.camera.position.y += (Math.random() - 0.5) * this.camShake * 1.4
+      this.camShake *= Math.pow(0.0005, rawDt)
+    }
+    if (this.camPunchZoom > 0.01) {
+      this.camPunchZoom *= Math.pow(0.0015, rawDt)
+    }
+
+    this.camera.lookAt(this.currentLookAt)
+    this.camera.updateProjectionMatrix()
     this.prevMidPoint.copy(this._midPoint)
   }
 
