@@ -33,33 +33,35 @@ const COMBAT_TUNING = {
   arenaRadius: 4.5,
   ringWalkLimit: 3.25,
   preFightSec: 2.0,
-  minBodySeparationM: 0.74,
+  minBodySeparationM: 0.72,
 
   // Range Bands (torso-to-torso meters)
-  clinchMaxM: 0.9,
-  punchMaxM: 1.06,
-  kickMinM: 1.02,
-  kickMaxM: 1.48,
+  clinchMaxM: 0.92,
+  punchMaxM: 1.12,
+  kickMinM: 1.04,
+  kickMaxM: 1.54,
 
-  // Facing & Anti-Deadlock Gates
-  maxAttackAngleRad: 0.42, // ~24° so fighters don't stall in endless pivot loops
-  maxPivotSec: 0.45,
-  comboAbortAngleRad: 0.75,
-  comboAbortExtraRangeM: 0.35,
+  // Facing, Reach & Anti-Deadlock Gates
+  maxAttackAngleRad: 0.46,
+  maxPivotSec: 0.35,
+  maxNeutralStateSec: 1.45, // Watchdog: never stay stuck in idle/walk/strafe/retreat
+  comboAbortAngleRad: 0.78,
+  comboAbortExtraRangeM: 0.38,
+  punchReachExtendM: 0.14, // Extra forward punch reach near impactU so short punches connect
 
   // AI Reaction & Defense
-  baseReactionDelaySec: 0.15,
-  blockChipDamageMult: 0.2,
-  counterWindowSec: 0.3,
-  followUpWindowSec: 0.35,
-  whiffPunishChance: 0.72,
-  mirrorAttackChance: 0.18,
+  baseReactionDelaySec: 0.14,
+  blockChipDamageMult: 0.22,
+  counterWindowSec: 0.32,
+  followUpWindowSec: 0.38,
+  whiffPunishChance: 0.75,
+  mirrorAttackChance: 0.16,
 
   // Foot-Pinned Locomotion Cadence (zero running, zero sliding)
-  walkCadence: 1.22,
-  retreatCadence: 0.92,
-  strafeCadence: 1.08,
-  staminaRegenPerSec: 22,
+  walkCadence: 1.25,
+  retreatCadence: 0.95,
+  strafeCadence: 1.12,
+  staminaRegenPerSec: 24,
 }
 
 const FLOOR_SURFACE_Y = COMBAT_TUNING.canvasY + 0.02
@@ -239,15 +241,15 @@ function buildStrikeSpec(clip: RawClipData, role: ClipRole): StrikeSpec | undefi
   const isAerial = tags.includes('aerial') || tags.includes('flashy')
 
   const speedScale = isCombo
-    ? 1.18
+    ? 1.2
     : isKick
-      ? 1.15
+      ? 1.18
       : clip.durationSec > 1.35
-        ? 1.28
+        ? 1.3
         : clip.durationSec > 0.95
-          ? 1.16
-          : 1.06
-  const effectiveDuration = Math.max(0.36, clip.durationSec / speedScale)
+          ? 1.18
+          : 1.08
+  const effectiveDuration = Math.max(0.35, clip.durationSec / speedScale)
 
   const hand: StrikeSpec['hand'] = isCombo
     ? isKick
@@ -281,25 +283,25 @@ function buildStrikeSpec(clip: RawClipData, role: ClipRole): StrikeSpec | undefi
       : 'head'
 
   let rangeBand: RangeBand = 'pocket'
-  let minRangeM = 0.68
+  let minRangeM = 0.65
   let maxRangeM = COMBAT_TUNING.punchMaxM
-  let idealRangeM = 0.9
+  let idealRangeM = 0.92
 
   if (isElbow && !isCombo) {
     rangeBand = 'clinch'
-    minRangeM = 0.65
+    minRangeM = 0.62
     maxRangeM = COMBAT_TUNING.clinchMaxM
-    idealRangeM = 0.78
+    idealRangeM = 0.8
   } else if (isKick) {
     rangeBand = 'kick'
     minRangeM = isSweep ? 0.85 : COMBAT_TUNING.kickMinM
     maxRangeM = COMBAT_TUNING.kickMaxM
-    idealRangeM = isSweep ? 1.06 : 1.24
+    idealRangeM = isSweep ? 1.08 : 1.28
   } else if (isCombo) {
     rangeBand = 'pocket'
-    minRangeM = 0.7
-    maxRangeM = 1.02
-    idealRangeM = 0.88
+    minRangeM = 0.68
+    maxRangeM = COMBAT_TUNING.punchMaxM
+    idealRangeM = 0.9
   }
 
   const isProbe = isSnappy && !isCombo && !isAerial && !isKick
@@ -307,8 +309,8 @@ function buildStrikeSpec(clip: RawClipData, role: ClipRole): StrikeSpec | undefi
   return {
     effectiveDuration,
     staminaCost: isCombo ? 16 : isKick ? 15 : isSnappy ? 7 : 11,
-    damage: isCombo ? 8 : isSweep ? 12 : isKick ? 22 : isSnappy ? 9 : isHeavy ? 16 : 12,
-    hitStop: isKick ? 0.05 : isHeavy ? 0.04 : 0.025,
+    damage: isCombo ? 8 : isSweep ? 13 : isKick ? 23 : isSnappy ? 9 : isHeavy ? 17 : 12,
+    hitStop: isKick ? 0.052 : isHeavy ? 0.042 : 0.026,
     target,
     hand,
     severity: isKick || isHeavy ? 'crushing' : isSnappy ? 'light' : 'heavy',
@@ -325,7 +327,6 @@ function buildStrikeSpec(clip: RawClipData, role: ClipRole): StrikeSpec | undefi
 }
 
 function buildCatalog(rawClips: RawClipData[]): ClipCatalog {
-  // Never load 'running' clip so fighters never sprint
   const filtered = rawClips.filter((c) => c.moveName.toLowerCase() !== 'running')
   const all: ArenaClip[] = filtered.map((c) => {
     const role = resolveRole(c)
@@ -368,7 +369,7 @@ function scoreClipForFighter(clip: ArenaClip, profile: Participant): number {
     if ((mw.power_jab ?? 0) >= 2 || (mw.check_hook ?? 0) >= 2) score *= 1.4
   }
   if (clip.category === 'kick' || clip.tags.includes('flashy')) {
-    if (/kick|taekwondo|muay|acrobat|ninja|capoeira/.test(spec)) score *= 2.5
+    if (/kick|taekwondo|muay|acrobat|ninja|capoeira/.test(spec)) score *= 2.6
     if ((mw.roundhouse_kick ?? 0) >= 2 || (mw.front_kick ?? 0) >= 2) score *= 1.6
   }
   if (clip.category === 'combo' || clip.tags.includes('combo')) {
@@ -411,7 +412,6 @@ function getTrueCombatGeometry(self: FighterAgent, opp: FighterAgent) {
   return { dist, desiredYaw, angleErr }
 }
 
-/** Transfers local pelvis XZ offset into pin.worldPos smoothly without warping position. */
 function recenterRootUnderHips(f: FighterAgent) {
   f.pin.hasLockedFoot = false
   const hx = f.rig.hips.position.x
@@ -451,7 +451,7 @@ function chooseSmartStrafe(self: FighterAgent): 'strafe_left' | 'strafe_right' {
 }
 
 // ============================================================================
-// 4. FIGHT BRAIN
+// 4. FIGHT BRAIN (Utility / Situation-Driven Move Selection)
 // ============================================================================
 function pickWeighted<T>(items: { item: T; w: number }[]): T {
   const total = items.reduce((s, x) => s + x.w, 0)
@@ -501,6 +501,11 @@ function assignAction(
   }
 }
 
+/**
+ * Utility-based move selector: prioritizes kicks at kicking distance,
+ * heavy finishers when opponent is hurt/gassed or after a clean probe,
+ * and snappy strikes for counters & opening exchanges.
+ */
 function pickAttackForRange(
   self: FighterAgent,
   opp: FighterAgent,
@@ -509,11 +514,10 @@ function pickAttackForRange(
   preferFast: boolean,
   preferHeavyFinisher: boolean
 ): ArenaClip | null {
-  // Include kicks slightly outside kickMinM if at mid-range so kicks fire reliably
   const inRange = catalog.attacks.filter((clip) => {
     const s = clip.strikeSpec
     if (!s) return false
-    const effectiveMin = s.isKick ? Math.max(0.88, s.minRangeM - 0.12) : s.minRangeM
+    const effectiveMin = s.isKick ? Math.max(0.88, s.minRangeM - 0.14) : s.minRangeM
     return dist >= effectiveMin && dist <= s.maxRangeM
   })
 
@@ -524,29 +528,43 @@ function pickAttackForRange(
     : inRange
   const finalPool = pool.length > 0 ? pool : inRange
 
-  const oppHurtOrGassed = opp.stamina < 24 || opp.hp < opp.maxHp * 0.42
+  const oppLowHp = opp.hp < opp.maxHp * 0.38
+  const oppGassed = opp.stamina < 22
+  const inKickBand = dist >= COMBAT_TUNING.kickMinM && dist <= COMBAT_TUNING.kickMaxM
+
   const weighted = finalPool.map((clip) => {
     const spec = clip.strikeSpec!
     let w = Math.max(0.15, scoreClipForFighter(clip, self.profile))
 
-    if (clip.moveName === self.lastAttackName && finalPool.length > 1) w *= 0.1
+    // Strongly discourage repeating the exact same attack back-to-back
+    if (clip.moveName === self.lastAttackName && finalPool.length > 1) w *= 0.08
 
-    // Boost kicks at mid-range (1.02m - 1.48m) so kicks feel impactful and frequent
-    if (spec.isKick && dist >= 1.0 && dist <= COMBAT_TUNING.kickMaxM) {
-      w *= 1.85
+    // Distance-driven priority: kicks dominate mid-outer range; punches/elbows dominate tight pocket
+    if (spec.isKick) {
+      w *= inKickBand ? 2.8 : 0.55
+    } else if (inKickBand) {
+      w *= 0.5
+    } else {
+      w *= 1.35
     }
 
+    // Ideal distance curve
     const err = Math.abs(spec.idealRangeM - dist)
-    w *= Math.exp(-err * err * 3.6)
+    w *= Math.exp(-err * err * 3.4)
 
-    if (preferHeavyFinisher) {
-      if (spec.severity === 'crushing' || clip.category === 'combo') w *= 2.2
-      if (spec.isProbe) w *= 0.4
-    } else if (self.exchangeCount === 0) {
+    // Situation-driven brutality
+    if (preferHeavyFinisher || oppLowHp || oppGassed) {
+      if (spec.severity === 'crushing' || clip.category === 'combo' || spec.isKick) w *= 2.3
+      if (spec.isProbe) w *= 0.35
+    } else if (self.exchangeCount === 0 && !inKickBand) {
       if (spec.isProbe) w *= 1.8
     }
 
-    if (clip.category === 'combo' && oppHurtOrGassed) w *= 1.6
+    // Sweeps are extra dangerous when opponent is pressing forward or low stamina
+    if (spec.tripsOnHit && (opp.intent === 'walk_in' || oppGassed)) {
+      w *= 1.9
+    }
+
     if (self.stamina < spec.staminaCost + 6) w *= 0.2
 
     return { item: clip, w }
@@ -636,7 +654,6 @@ function tryReactiveInterrupt(
 ): boolean {
   if (self.knockdownState !== 'none' || opp.knockdownState !== 'none') return false
 
-  // 1. Abort long combos if opponent leaves range or slips wide
   if (self.intent === 'attack' && self.activeStrikeSpec && self.actionTime > 0.45) {
     const spec = self.activeStrikeSpec
     const outOfRange = dist > spec.maxRangeM + COMBAT_TUNING.comboAbortExtraRangeM
@@ -647,13 +664,9 @@ function tryReactiveInterrupt(
     }
   }
 
-  // 2. Counter right after a clean block
   if (self.counterWindowTimer > 0 && self.intent === 'block' && self.actionTime > 0.16) {
     self.counterWindowTimer = 0
-    if (
-      self.stamina > 12 &&
-      fireCounterAttack(self, opp, dist, desiredYaw, angleErr, catalog)
-    ) {
+    if (self.stamina > 12 && fireCounterAttack(self, opp, dist, desiredYaw, angleErr, catalog)) {
       return true
     }
   }
@@ -667,19 +680,28 @@ function tryReactiveInterrupt(
     self.intent === 'retreat'
   if (!isNeutral) return false
 
-  // 3. Exit pivot as soon as squared up OR after maxPivotSec (prevents pivot lockup!)
-  if (self.intent === 'pivot' && (Math.abs(angleErr) < 0.24 || self.actionTime >= COMBAT_TUNING.maxPivotSec)) {
+  // Anti-lockup watchdogs on neutral/pivot states
+  if (
+    self.intent === 'pivot' &&
+    (Math.abs(angleErr) < 0.24 || self.actionTime >= COMBAT_TUNING.maxPivotSec)
+  ) {
     decideNextTacticalAction(self, opp, dist, desiredYaw, angleErr, catalog)
     return true
   }
 
-  // 4. Stop walking in once within range
-  if (self.intent === 'walk_in' && dist <= 1.24) {
+  if (
+    self.intent !== 'pivot' &&
+    self.actionTime >= COMBAT_TUNING.maxNeutralStateSec
+  ) {
     decideNextTacticalAction(self, opp, dist, desiredYaw, angleErr, catalog)
     return true
   }
 
-  // 5. Read opponent's live attack if aimed at us
+  if (self.intent === 'walk_in' && dist <= 1.32) {
+    decideNextTacticalAction(self, opp, dist, desiredYaw, angleErr, catalog)
+    return true
+  }
+
   if (
     opp.intent === 'attack' &&
     opp.activeClip &&
@@ -749,29 +771,25 @@ function decideNextTacticalAction(
     return
   }
 
-  // 1. Respect downed opponent
   if (opp.knockdownState !== 'none') {
     if (dist < 1.45) {
-      assignAction(self, 'retreat', null, { duration: 0.5 })
+      assignAction(self, 'retreat', null, { duration: 0.45 })
     } else {
-      assignAction(self, 'idle', pickIdleClip(catalog, false), { duration: 0.55, loopClip: true })
+      assignAction(self, 'idle', pickIdleClip(catalog, false), { duration: 0.5, loopClip: true })
     }
     return
   }
 
-  // 2. Facing gate
   if (Math.abs(angleErr) > COMBAT_TUNING.maxAttackAngleRad) {
-    assignAction(self, 'pivot', pickIdleClip(catalog, true), { duration: 0.35, loopClip: true })
+    assignAction(self, 'pivot', pickIdleClip(catalog, true), { duration: 0.32, loopClip: true })
     return
   }
 
-  // 3. Close distance strictly via foot-pinned walk (no running)
   if (dist > COMBAT_TUNING.kickMaxM) {
-    assignAction(self, 'walk_in', null, { duration: 0.55 })
+    assignAction(self, 'walk_in', null, { duration: 0.5 })
     return
   }
 
-  // 4. Hit-confirm follow-up
   if (self.followUpTimer > 0 && self.stamina > 18) {
     self.followUpTimer = 0
     const finisher = pickAttackForRange(self, opp, dist, catalog, false, true)
@@ -781,31 +799,23 @@ function decideNextTacticalAction(
     }
   }
 
-  // 5. Breathing / angle step after 2-3 exchanges or low stamina
   const needsReset =
-    self.stamina < 20 || (self.exchangeCount >= 2 && Math.random() < 0.45)
+    self.stamina < 18 || (self.exchangeCount >= 3 && Math.random() < 0.42)
   if (needsReset) {
     self.exchangeCount = 0
-    if (dist < 0.95 && Math.random() < 0.55) {
-      assignAction(self, 'retreat', null, { duration: 0.45 })
-    } else if (Math.random() < 0.7) {
-      assignAction(self, chooseSmartStrafe(self), null, { duration: 0.5 + Math.random() * 0.3 })
+    if (dist < 0.9 && Math.random() < 0.5) {
+      assignAction(self, 'retreat', null, { duration: 0.42 })
+    } else if (Math.random() < 0.72) {
+      assignAction(self, chooseSmartStrafe(self), null, { duration: 0.45 + Math.random() * 0.25 })
     } else {
       assignAction(self, 'idle', pickIdleClip(catalog, self.stamina > 35), {
-        duration: 0.42,
+        duration: 0.38,
         loopClip: true,
       })
     }
     return
   }
 
-  // 6. Occasional walk-in when slightly beyond punch reach
-  if (dist > COMBAT_TUNING.punchMaxM && Math.random() < 0.3) {
-    assignAction(self, 'walk_in', null, { duration: 0.32 })
-    return
-  }
-
-  // 7. Pick a range-matched attack and lock attackYaw
   const chosen = pickAttackForRange(self, opp, dist, catalog, false, false)
   if (chosen) {
     const stanceSign: 1 | -1 =
@@ -818,7 +828,7 @@ function decideNextTacticalAction(
     return
   }
 
-  assignAction(self, 'walk_in', null, { duration: 0.35 })
+  assignAction(self, 'walk_in', null, { duration: 0.32 })
 }
 
 // ============================================================================
@@ -1203,14 +1213,14 @@ export class FightEngine {
       wa.getWorldPosition(_weaponPos)
       for (const wb of bWeapons) {
         wb.getWorldPosition(_targetPos)
-        if (_weaponPos.distanceTo(_targetPos) < 0.24) {
-          this.clashCooldown = 0.38
+        if (_weaponPos.distanceTo(_targetPos) < 0.23) {
+          this.clashCooldown = 0.42
           _contactPos.copy(_weaponPos).lerp(_targetPos, 0.5)
           _dir.set(0, 1, 0)
           this.director.onImpact({ pos: _contactPos, dir: _dir, severity: 'clash' })
-          this.hitStopTimer = 0.038
-          this.hero.recoilPitchVel -= 4.2
-          this.rival.recoilPitchVel -= 4.2
+          this.hitStopTimer = 0.035
+          this.hero.recoilPitchVel -= 3.8
+          this.rival.recoilPitchVel -= 3.8
           this.statusText = 'URC STEEL CLASH!'
           return
         }
@@ -1246,7 +1256,7 @@ export class FightEngine {
         const distToHurt = _weaponPos.distanceTo(_targetPos)
         const distToGuard = Math.min(_weaponPos.distanceTo(_guardA), _weaponPos.distanceTo(_guardB))
 
-        const hurtRadius = isLegs ? 0.48 : spec.isKick ? 0.44 : isBody ? 0.36 : 0.34
+        const hurtRadius = isLegs ? 0.5 : spec.isKick ? 0.46 : isBody ? 0.38 : 0.36
         const isBlocking = defender.intent === 'block'
         const guardRadius =
           defender.knockdownState !== 'none' || isLegs ? 0 : isBlocking ? 0.36 : 0.14
@@ -1355,7 +1365,6 @@ export class FightEngine {
     defender.activeStrikeSpec = undefined
   }
 
-  /** Locks horizontal position (x, z) once a fighter falls so they never slide before standing up. */
   private applyFrozenKnockdownPose(f: FighterAgent, simDt: number) {
     f.knockdownTimer += simDt
     f.pin.worldPos.x = f.knockdownAnchorX
@@ -1490,8 +1499,7 @@ export class FightEngine {
         : THREE.MathUtils.clamp(f.actionTime / clipSpan, 0, 1)
       stanceFoot = applyClipPose(f.rig, u, f.activeClip, blendRate, f.stanceSign)
 
-      // Allow full kick extension (1.25m) while keeping punches/blocks tight (0.85m)
-      const maxHipXZ = f.activeStrikeSpec?.isKick ? 1.25 : 0.85
+      const maxHipXZ = f.activeStrikeSpec?.isKick ? 1.25 : 0.88
       const hDist = Math.hypot(f.rig.hips.position.x, f.rig.hips.position.z)
       if (hDist > maxHipXZ) {
         const s = maxHipXZ / hDist
@@ -1500,7 +1508,7 @@ export class FightEngine {
       }
     }
 
-    // Live Aim-Homing on punches
+    // Live Aim-Homing + reach extension on punches so short punches connect cleanly
     if (
       f.intent === 'attack' &&
       f.activeClip &&
@@ -1511,15 +1519,26 @@ export class FightEngine {
     ) {
       const spec = f.activeStrikeSpec
       const isFistStrike = spec.hand === 'left' || spec.hand === 'right' || spec.hand === 'both'
-      if (isFistStrike && geom.dist <= spec.maxRangeM + 0.14) {
+      if (isFistStrike && geom.dist <= spec.maxRangeM + 0.18) {
         const u = f.actionTime / Math.max(0.05, spec.effectiveDuration)
         const distToPeak = Math.abs(u - f.activeClip.impactU)
-        const aimBlend = THREE.MathUtils.clamp(1 - distToPeak / 0.22, 0, 1) * 0.72
+        const peakFactor = THREE.MathUtils.clamp(1 - distToPeak / 0.24, 0, 1)
+        const aimBlend = peakFactor * 0.78
 
         if (aimBlend > 0.02) {
           f.rig.root.updateMatrixWorld(true)
           const tObj = spec.target === 'body' ? opp.rig.bodyTarget : opp.rig.chinTarget
           tObj.getWorldPosition(_targetPos)
+          _dir
+            .set(
+              _targetPos.x - f.rig.hips.position.x,
+              0,
+              _targetPos.z - f.rig.hips.position.z
+            )
+          if (_dir.lengthSq() > 1e-4) {
+            _dir.normalize()
+            _targetPos.addScaledVector(_dir, COMBAT_TUNING.punchReachExtendM * peakFactor)
+          }
 
           const arch = f.rig.archetype
           const m = f.stanceSign === -1
@@ -1536,7 +1555,7 @@ export class FightEngine {
               _targetPos,
               _polePos,
               arch.upperArmLen,
-              arch.forearmLen + 0.06,
+              arch.forearmLen + 0.1,
               aimBlend
             )
           } else if (useRight && spec.hand !== 'both') {
@@ -1547,7 +1566,7 @@ export class FightEngine {
               _targetPos,
               _polePos,
               arch.upperArmLen,
-              arch.forearmLen + 0.06,
+              arch.forearmLen + 0.1,
               aimBlend
             )
           }
@@ -1569,16 +1588,21 @@ export class FightEngine {
     f.rig.neck.rotation.x += f.recoilPitch * 0.65
     f.rig.neck.rotation.y += f.recoilYaw * 0.75
 
-    // Clean facing: track when neutral/pivoting; lock attackYaw once committed to a strike
+    // Keep head/neck gaze steady on opponent during active attacks so fighters don't look away
+    if (f.intent === 'attack') {
+      f.rig.neck.rotation.y *= 0.25
+      f.rig.neck.rotation.z *= 0.25
+    }
+
     let targetYaw = geom.desiredYaw
-    let turnRate = 0.24
+    let turnRate = 0.26
     if (f.intent === 'pivot') {
-      turnRate = 0.42
+      turnRate = 0.44
     } else if (f.intent === 'attack' && f.activeClip) {
       const u = f.actionTime / Math.max(0.05, f.actionDuration)
-      if (u < f.activeClip.impactU * 0.65) {
+      if (u < f.activeClip.impactU * 0.7) {
         targetYaw = geom.desiredYaw
-        turnRate = 0.2
+        turnRate = 0.24
       } else {
         targetYaw = f.attackYaw
         turnRate = 0.12
