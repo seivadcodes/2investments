@@ -237,6 +237,22 @@
     "updatedAt": "2026-12-13T08:23:09.026Z"
   },
   {
+    "moveName": "getting_up",
+    "category": "combo",
+    "tags": [
+      "combo",
+      "power",
+      "lead_side"
+    ],
+    "durationSec": 2.867,
+    "impactU": 0.021,
+    "strikeLimb": "leftFoot",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/getting_up.json",
+    "updatedAt": "2026-12-13T10:23:44.648Z"
+  },
+  {
     "moveName": "hook_punch",
     "category": "hook",
     "tags": [
