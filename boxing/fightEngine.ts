@@ -415,16 +415,25 @@ function getTrueCombatGeometry(self: FighterAgent, opp: FighterAgent) {
  * Prevents Mixamo hipPos offsets from dragging the rotation pivot away from the body.
  */
 function recenterRootUnderHips(f: FighterAgent) {
+  f.pin.hasLockedFoot = false // Always release old foot lock on action change
   const hx = f.rig.hips.position.x
   const hz = f.rig.hips.position.z
-  if (Math.hypot(hx, hz) < 0.025) return
+  const horiz = Math.hypot(hx, hz)
+  if (horiz < 0.025) return
 
   f.rig.root.updateMatrixWorld(true)
   f.rig.hips.getWorldPosition(_hipsA)
 
-  const clampedDist = Math.hypot(_hipsA.x, _hipsA.z)
-  let nextX = _hipsA.x
-  let nextZ = _hipsA.z
+  // Cap single recenter jump so a wild keyframe can never teleport a fighter across the cage
+  const dx = _hipsA.x - f.pin.worldPos.x
+  const dz = _hipsA.z - f.pin.worldPos.z
+  const stepDist = Math.hypot(dx, dz)
+  const scaleStep = stepDist > 0.85 ? 0.85 / stepDist : 1
+
+  let nextX = f.pin.worldPos.x + dx * scaleStep
+  let nextZ = f.pin.worldPos.z + dz * scaleStep
+
+  const clampedDist = Math.hypot(nextX, nextZ)
   if (clampedDist > COMBAT_TUNING.ringWalkLimit) {
     const s = COMBAT_TUNING.ringWalkLimit / clampedDist
     nextX *= s
@@ -433,7 +442,6 @@ function recenterRootUnderHips(f: FighterAgent) {
 
   f.pin.worldPos.x = nextX
   f.pin.worldPos.z = nextZ
-  f.pin.hasLockedFoot = false
   f.rig.hips.position.x = 0
   f.rig.hips.position.z = 0
   f.rig.root.position.copy(f.pin.worldPos)
@@ -1496,10 +1504,22 @@ export class FightEngine {
         : THREE.MathUtils.clamp(f.actionTime / clipSpan, 0, 1)
       stanceFoot = applyClipPose(f.rig, u, f.activeClip, blendRate, f.stanceSign)
 
-      // During Mixamo sprint flight frames (both feet off ground), carry grounded stride momentum
-      if (f.intent === 'sprint' && stanceFoot === 'none') {
-        f.pin.worldPos.x += f.lastGroundVel.x * simDt
-        f.pin.worldPos.z += f.lastGroundVel.z * simDt
+      if (f.intent === 'sprint') {
+        // Keep running loop in-place so wrapping u=1 -> 0 never teleports backwards
+        f.rig.hips.position.x = 0
+        f.rig.hips.position.z = 0
+        if (stanceFoot === 'none') {
+          f.pin.worldPos.x += f.lastGroundVel.x * simDt
+          f.pin.worldPos.z += f.lastGroundVel.z * simDt
+        }
+      } else {
+        // Cap horizontal root travel on any clip to 0.85m while keeping full jump height (y)
+        const hDist = Math.hypot(f.rig.hips.position.x, f.rig.hips.position.z)
+        if (hDist > 0.85) {
+          const s = 0.85 / hDist
+          f.rig.hips.position.x *= s
+          f.rig.hips.position.z *= s
+        }
       }
     }
 
