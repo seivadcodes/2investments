@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { AnimState, BoxerRig } from './types'
-import { Participant, PARTICIPANTS } from './characters'
+import { LeagueTier, Participant, PARTICIPANTS } from './characters'
 import { buildBoxer } from './buildBoxer'
 import { getBotPortrait } from './botPortraits'
 import {
@@ -20,6 +20,7 @@ import { ArenaRecorder } from './arenaRecorder'
 import { CameraMode, DirectorBot, EnvPresetKey, ImpactSeverity } from './directorBot'
 import {
   BracketSlot,
+  CountryStanding,
   FighterRecord,
   TournamentEngine,
   TournamentFormat,
@@ -43,12 +44,12 @@ const COMBAT_TUNING = {
 
   // Facing, Reach & Anti-Deadlock Gates
   maxAttackAngleRad: 0.48,
-  maxNeutralStateSec: 1.35, // Watchdog: prevents any standoff/lockup
-  forceAttackAfterSec: 1.6, // Hard stalemate breaker
+  maxNeutralStateSec: 1.35,
+  forceAttackAfterSec: 1.6,
   comboAbortAngleRad: 0.82,
   comboAbortExtraRangeM: 0.42,
   basePunchExtendM: 0.16,
-  shortPunchExtraExtendM: 0.14, // Extra reach for compact clips (punching, punching_4, hook_punch, etc.)
+  shortPunchExtraExtendM: 0.14,
 
   // AI Reaction & Defense
   baseReactionDelaySec: 0.15,
@@ -67,7 +68,6 @@ const COMBAT_TUNING = {
 
 const FLOOR_SURFACE_Y = COMBAT_TUNING.canvasY + 0.02
 
-// Clips with wide torso/head spin that need stronger gaze & chest stabilization
 const SPINNY_LOOK_CLIPS = new Set([
   'chapa_2',
   'martelo_3',
@@ -76,7 +76,6 @@ const SPINNY_LOOK_CLIPS = new Set([
   'armada_to_esquiva',
 ])
 
-// Clips with compact arm swing that benefit from extra IK forward reach
 const SHORT_ARM_CLIPS = new Set([
   'punching',
   'punching_1',
@@ -89,7 +88,6 @@ const SHORT_ARM_CLIPS = new Set([
   'elbow_punching',
 ])
 
-// High-priority kicks at kicking range
 const PRIORITY_KICKS = new Set([
   'roundhouse_kick',
   'side_kick',
@@ -208,6 +206,10 @@ export interface FighterHudCard {
   id: string
   name: string
   codeName: string
+  countryCode: string
+  countryName: string
+  flagUrl: string
+  tier: LeagueTier
   specialty: string
   portraitUrl: string
   hp: number
@@ -227,10 +229,12 @@ export interface HudSnapshot {
   upNextText: string
   roundTime: number
   statusText: string
+  lastTierEvent: string | null
   preFightVisible: boolean
   clipCount: number
   bracketSlots: BracketSlot[]
   standings: FighterRecord[]
+  countryStandings: CountryStanding[]
   history: {
     boutNumber: number
     roundLabel: string
@@ -1198,7 +1202,7 @@ export class FightEngine {
     const outcome = this.engine.recordBoutResult(winner.profile.id, loser.profile.id, this.roundTime)
 
     if (outcome.isChampionshipComplete && outcome.champion) {
-      this.statusText = `URC CHAMPION CROWNED: ${outcome.champion.name}!`
+      this.statusText = `WRC CHAMPION CROWNED: ${outcome.champion.name}!`
       this.engine.reset()
       const fresh = this.engine.getCurrentBout()
       this.loadBoutIntoArena(fresh.fighterA, fresh.fighterB)
@@ -1251,7 +1255,7 @@ export class FightEngine {
           this.hitStopTimer = 0.035
           this.hero.recoilPitchVel -= 3.8
           this.rival.recoilPitchVel -= 3.8
-          this.statusText = 'URC STEEL CLASH!'
+          this.statusText = 'WRC STEEL CLASH!'
           return
         }
       }
@@ -1359,7 +1363,7 @@ export class FightEngine {
             this.pendingResult = { winner: attacker, loser: defender }
             this.slowMoTimer = 1.65
             this.boutEndTimer = 3.9
-            this.statusText = `URC KO! ${attacker.profile.archetype.name} ADVANCES!`
+            this.statusText = `WRC KO! ${attacker.profile.archetype.name} ADVANCES!`
           }
           break
         }
@@ -1435,7 +1439,6 @@ export class FightEngine {
       enforceFloorContact(f.rig, FLOOR_SURFACE_Y, true)
 
       if (f.hp > 0 && f.knockdownTimer > 1.0) {
-        // Lock stand-up anchor to the EXACT world XZ where the fighter's body landed
         f.rig.root.updateMatrixWorld(true)
         getWorldHipsXZ(f, _hipsA)
         const clamped = Math.hypot(_hipsA.x, _hipsA.z)
@@ -1467,7 +1470,6 @@ export class FightEngine {
         f.rig.hips.position.z = 0
         enforceFloorContact(f.rig, FLOOR_SURFACE_Y, true)
 
-        // Smoothly turn to square up with opponent while rising
         if (p > 0.25) {
           const err = normalizeAngle(desiredYaw - f.pin.facingYaw)
           f.pin.facingYaw = normalizeAngle(f.pin.facingYaw + err * Math.min(1, simDt * 7.5))
@@ -1604,7 +1606,7 @@ export class FightEngine {
       }
     }
 
-    // Live Aim-Homing + forward extension on punches so short punches land cleanly
+    // Live Aim-Homing + forward extension on punches (world-space hips)
     if (
       f.intent === 'attack' &&
       f.activeClip &&
@@ -1627,7 +1629,8 @@ export class FightEngine {
           f.rig.root.updateMatrixWorld(true)
           const tObj = spec.target === 'body' ? opp.rig.bodyTarget : opp.rig.chinTarget
           tObj.getWorldPosition(_targetPos)
-          _dir.set(_targetPos.x - f.rig.hips.position.x, 0, _targetPos.z - f.rig.hips.position.z)
+          getWorldHipsXZ(f, _hipsA)
+          _dir.set(_targetPos.x - _hipsA.x, 0, _targetPos.z - _hipsA.z)
           if (_dir.lengthSq() > 1e-4) {
             _dir.normalize()
             _targetPos.addScaledVector(_dir, extraExtend * peakFactor)
@@ -1681,7 +1684,6 @@ export class FightEngine {
     f.rig.neck.rotation.x += f.recoilPitch * 0.65
     f.rig.neck.rotation.y += f.recoilYaw * 0.75
 
-    // Stabilize chest twist & head gaze on spinny moves or active attacks so fighters stay locked on target
     if (f.intent === 'attack') {
       const spinny = Boolean(f.activeStrikeSpec?.isSpinny)
       f.rig.chest.rotation.y *= spinny ? 0.45 : 0.85
@@ -1732,15 +1734,21 @@ export class FightEngine {
       upNextText: snap.upNextText,
       roundTime: this.roundTime,
       statusText: this.statusText,
+      lastTierEvent: snap.lastTierEvent,
       preFightVisible: this.preFightTimer > 0 && !this.setupOpen,
       clipCount: this.catalog.all.length,
       bracketSlots: snap.bracketSlots,
       standings: snap.standings,
+      countryStandings: snap.countryStandings,
       history: snap.history,
       hero: {
         id: this.hero.profile.id,
         name: this.hero.profile.name,
         codeName: this.hero.profile.archetype.name,
+        countryCode: this.hero.profile.countryCode,
+        countryName: this.hero.profile.countryName,
+        flagUrl: this.hero.profile.flagUrl,
+        tier: this.hero.profile.tier,
         specialty: this.hero.profile.specialty.replace(/_/g, ' '),
         portraitUrl: this.heroPortrait,
         hp: this.hero.hp,
@@ -1754,6 +1762,10 @@ export class FightEngine {
         id: this.rival.profile.id,
         name: this.rival.profile.name,
         codeName: this.rival.profile.archetype.name,
+        countryCode: this.rival.profile.countryCode,
+        countryName: this.rival.profile.countryName,
+        flagUrl: this.rival.profile.flagUrl,
+        tier: this.rival.profile.tier,
         specialty: this.rival.profile.specialty.replace(/_/g, ' '),
         portraitUrl: this.rivalPortrait,
         hp: this.rival.hp,
@@ -1811,7 +1823,8 @@ export class FightEngine {
         this.checkStrikeHit(this.hero, this.rival)
         this.checkStrikeHit(this.rival, this.hero)
       }
-    } else {
+    } else if (this.setupOpen || this.preFightTimer > 0) {
+      // Only scrub idle preview during setup/staredown — preserve exact pose during hitstop or pause
       if (this.hero.activeClip && this.hero.knockdownState === 'none') {
         const idleU = (now * 0.0004) % 1
         const sfA = applyClipPose(this.hero.rig, idleU, this.hero.activeClip, 0.25, 1)

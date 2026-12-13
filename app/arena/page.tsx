@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Participant } from '../../boxing/characters'
+import { LeagueTier, Participant } from '../../boxing/characters'
 import { getBotPortrait } from '../../boxing/botPortraits'
 import {
   CAMERA_OPTIONS,
@@ -14,6 +14,9 @@ import { BracketSlot, TournamentFormat } from '../../boxing/tournamentEngine'
 import { FightEngine, HudSnapshot } from '../../boxing/fightEngine'
 
 const FORMAT_CYCLE: TournamentFormat[] = [
+  'world_premier_64',
+  'continental_qualifiers_32',
+  'junior_stage_32',
   'bracket_8',
   'bracket_4',
   'bracket_16',
@@ -28,23 +31,67 @@ const FORMAT_CHOICES: {
   fightersCount: string
   description: string
 }[] = [
-  { id: 'bracket_4', shortLabel: '4-Bot Final Four', fightersCount: '4 Bots', description: 'Fast 2-round single elimination straight to the URC Grand Final.' },
-  { id: 'bracket_8', shortLabel: '8-Bot Quarterfinals', fightersCount: '8 Bots', description: 'Default URC bracket: Quarterfinals, Semifinals, and Grand Final.' },
-  { id: 'bracket_16', shortLabel: '16-Bot Sweet 16', fightersCount: '16 Bots', description: 'Four knockout rounds from Round of 16 to the URC title.' },
-  { id: 'bracket_64', shortLabel: '64-Bot Bracket', fightersCount: '64 Bots', description: 'Full 6-round championship tree from Round of 64 to the belt.' },
-  { id: 'survival_100', shortLabel: '100-Bot Survival', fightersCount: '100 Bots', description: '72-bot play-in + 28 byes feeding into the 64-bot knockout bracket.' },
-  { id: 'gauntlet_100', shortLabel: '100-Bot Gauntlet', fightersCount: '100 Bots', description: 'Winner stays in the cage as challengers step up one by one.' },
+  { id: 'world_premier_64', shortLabel: 'Premier World Stage', fightersCount: '64 Premier', description: 'Top-tier global championship featuring promoted Premier fighters across 193 nations.' },
+  { id: 'continental_qualifiers_32', shortLabel: 'Continental Qualifiers', fightersCount: '32 Qualifiers', description: 'Mid-tier nations battling for 2-win streaks to earn promotion to WRC Premier.' },
+  { id: 'junior_stage_32', shortLabel: 'Junior / Challenger', fightersCount: '32 Juniors', description: 'Rookie & relegated bots fighting to climb back into Continental Qualifiers.' },
+  { id: 'bracket_8', shortLabel: '8-Bot Quarterfinals', fightersCount: '8 Bots', description: 'Fast international clash: Quarterfinals, Semifinals, and Grand Final.' },
+  { id: 'bracket_16', shortLabel: '16-Bot Sweet 16', fightersCount: '16 Bots', description: 'Four knockout rounds from Round of 16 to the WRC title.' },
+  { id: 'gauntlet_100', shortLabel: '100-Nation Gauntlet', fightersCount: '100 Bots', description: 'Winner stays in the cage as challengers from 100 nations step up one by one.' },
 ]
 
+const TIER_STYLES: Record<LeagueTier, { cls: string; label: string }> = {
+  premier: { cls: 'bg-amber-500/25 text-amber-300 border-amber-400/50', label: 'PREMIER' },
+  qualifier: { cls: 'bg-sky-500/25 text-sky-300 border-sky-400/50', label: 'QUALIFIER' },
+  junior: { cls: 'bg-emerald-500/25 text-emerald-300 border-emerald-400/50', label: 'JUNIOR' },
+}
+
+function TierBadge({ tier, compact = false }: { tier: LeagueTier; compact?: boolean }) {
+  const s = TIER_STYLES[tier] ?? TIER_STYLES.premier
+  return (
+    <span
+      className={`inline-block rounded border font-black uppercase tracking-wider shrink-0 ${s.cls} ${
+        compact ? 'px-1 py-0 text-[8px]' : 'px-1.5 py-0.5 text-[9px]'
+      }`}
+    >
+      {s.label}
+    </span>
+  )
+}
+
+function FlagIcon({ url, code, sizeClass = 'w-5 h-3.5' }: { url: string; code: string; sizeClass?: string }) {
+  return (
+    <img
+      src={url}
+      alt={code}
+      className={`${sizeClass} rounded-[2px] object-cover shrink-0 border border-white/20 shadow-sm`}
+    />
+  )
+}
+
 function BotAvatar({ p, mounted, sizeClass }: { p: Participant; mounted: boolean; sizeClass: string }) {
-  const src = mounted ? getBotPortrait(p) : ''
+  const [src, setSrc] = useState('')
+
+  useEffect(() => {
+    if (!mounted) return
+    let active = true
+    const immediate = getBotPortrait(p, (readyUrl) => {
+      if (active) setSrc(readyUrl)
+    })
+    if (immediate) setSrc(immediate)
+    return () => {
+      active = false
+    }
+  }, [p, mounted])
+
   if (src) {
     return <img src={src} alt={p.archetype.name} className={`${sizeClass} rounded object-cover shrink-0 border border-white/15`} />
   }
   return (
-    <div className={`${sizeClass} rounded shrink-0 border border-white/15 bg-slate-800 flex items-center justify-center text-[9px] font-black text-amber-400`}>
-      {p.archetype.name.slice(0, 3)}
-    </div>
+    <img
+      src={p.flagUrl}
+      alt={p.countryCode}
+      className={`${sizeClass} rounded object-cover shrink-0 border border-white/20`}
+    />
   )
 }
 
@@ -78,11 +125,15 @@ function BracketMatchBox({
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <BotAvatar p={p} mounted={mounted} sizeClass="w-5 h-5" />
+          <FlagIcon url={p.flagUrl} code={p.countryCode} sizeClass="w-4 h-3" />
           <span className="truncate">{p.archetype.name}</span>
         </div>
-        <span className="text-[9px] font-black uppercase shrink-0">
-          {isWon ? 'ADV' : isLost ? 'KO' : side === 'A' ? 'L' : 'R'}
-        </span>
+        <div className="flex items-center gap-1 shrink-0">
+          <TierBadge tier={p.tier} compact />
+          <span className="text-[9px] font-black uppercase">
+            {isWon ? 'ADV' : isLost ? 'KO' : side === 'A' ? 'L' : 'R'}
+          </span>
+        </div>
       </div>
     )
   }
@@ -101,21 +152,22 @@ function BracketMatchBox({
   )
 }
 
-export default function UrcArenaPage() {
+export default function WrcArenaPage() {
   const mountRef = useRef<HTMLDivElement>(null)
   const impactFlashRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<FightEngine | null>(null)
 
   const [mounted, setMounted] = useState(false)
   const [setupOpen, setSetupOpen] = useState(true)
+  const [standingsTab, setStandingsTab] = useState<'nations' | 'fighters'>('nations')
   const [playing, setPlaying] = useState(false)
   const [hudHidden, setHudHidden] = useState(false)
   const [audioEnabled, setAudioEnabled] = useState(true)
   const [audioUnlocked, setAudioUnlocked] = useState(false)
   const [playbackSpeed, setPlaybackSpeed] = useState(1)
-  const [cameraMode, setCameraMode] = useState<CameraMode>('free')
+  const [cameraMode, setCameraMode] = useState<CameraMode>('auto')
   const [envKey, setEnvKey] = useState<EnvPresetKey>('underground')
-  const [formatKey, setFormatKey] = useState<TournamentFormat>('bracket_8')
+  const [formatKey, setFormatKey] = useState<TournamentFormat>('world_premier_64')
   const [isRecording, setIsRecording] = useState(false)
   const [recSeconds, setRecSeconds] = useState(0)
   const [reloadStatus, setReloadStatus] = useState<string | null>(null)
@@ -148,6 +200,7 @@ export default function UrcArenaPage() {
       onPlayingChange: (val) => setPlaying(val),
       onSetupOpenChange: (open) => setSetupOpen(open),
     })
+    engine.setCameraMode('auto')
     engineRef.current = engine
 
     return () => {
@@ -229,6 +282,7 @@ export default function UrcArenaPage() {
   const rightSlots = hud ? hud.bracketSlots.filter((s) => s.side === 'right') : []
   const finalSlots = hud ? hud.bracketSlots.filter((s) => s.side === 'final') : []
   const topStandings = hud ? hud.standings.filter((r) => r.wins > 0 || r.losses > 0).slice(0, 12) : []
+  const topCountries = hud ? hud.countryStandings.filter((c) => c.wins > 0 || c.losses > 0).slice(0, 12) : []
 
   return (
     <div className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-black overflow-hidden font-sans select-none text-white">
@@ -253,10 +307,10 @@ export default function UrcArenaPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-[11px] font-black tracking-[0.22em] text-amber-400 uppercase">
-                  URC · ULTIMATE ROBOT CHAMPIONSHIP · {hud.clipCount} MIXAMO MOVES LOADED
+                  WRC · WORLD ROBOT CHAMPIONSHIP · 193 NATIONS · {hud.clipCount} MIXAMO MOVES
                 </div>
                 <div className="text-sm text-slate-300 mt-0.5">
-                  Reactive AI active: windup reads, mirrored blocks, whiff punishes, and ring circling.
+                  National squads with live Premier / Qualifier / Junior promotion & relegation.
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -299,7 +353,7 @@ export default function UrcArenaPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.1fr_1fr_0.85fr] gap-4 my-4 flex-1 min-h-0">
+          <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.1fr_1fr_0.9fr] gap-4 my-4 flex-1 min-h-0">
             <div className="bg-black/40 border border-sky-400/25 rounded-xl p-3 flex flex-col min-h-0">
               <div className="text-[10px] font-black uppercase tracking-widest text-sky-400 mb-2">
                 LEFT CONFERENCE ({leftSlots.length})
@@ -317,7 +371,7 @@ export default function UrcArenaPage() {
 
             <div className="bg-gradient-to-b from-amber-950/35 via-slate-900/80 to-slate-950/90 border border-amber-400/40 rounded-xl p-4 flex flex-col justify-center items-center text-center">
               <div className="text-[10px] font-black uppercase tracking-[0.25em] text-amber-400">
-                {finalSlots.length > 0 ? 'URC CHAMPIONSHIP FINALE' : `STAGED BOUT #${hud.boutNumber}`}
+                {finalSlots.length > 0 ? 'WRC CHAMPIONSHIP FINALE' : `STAGED BOUT #${hud.boutNumber}`}
               </div>
               <div className="text-xs text-slate-300 mt-0.5 mb-3">{hud.roundLabel}</div>
 
@@ -326,7 +380,12 @@ export default function UrcArenaPage() {
                   {mounted && hud.hero.portraitUrl && (
                     <img src={hud.hero.portraitUrl} alt={hud.hero.name} className="w-16 h-16 mb-2 rounded object-cover border border-sky-400/40" />
                   )}
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <FlagIcon url={hud.hero.flagUrl} code={hud.hero.countryCode} />
+                    <TierBadge tier={hud.hero.tier} compact />
+                  </div>
                   <div className="text-sm font-black text-white truncate max-w-full">{hud.hero.codeName}</div>
+                  <div className="text-[10px] text-slate-300 truncate max-w-full">{hud.hero.countryName}</div>
                   <div className="text-[10px] text-sky-300 uppercase truncate max-w-full">{hud.hero.specialty}</div>
                 </div>
 
@@ -336,7 +395,12 @@ export default function UrcArenaPage() {
                   {mounted && hud.rival.portraitUrl && (
                     <img src={hud.rival.portraitUrl} alt={hud.rival.name} className="w-16 h-16 mb-2 rounded object-cover border border-orange-500/40" />
                   )}
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <FlagIcon url={hud.rival.flagUrl} code={hud.rival.countryCode} />
+                    <TierBadge tier={hud.rival.tier} compact />
+                  </div>
                   <div className="text-sm font-black text-white truncate max-w-full">{hud.rival.codeName}</div>
+                  <div className="text-[10px] text-slate-300 truncate max-w-full">{hud.rival.countryName}</div>
                   <div className="text-[10px] text-orange-400 uppercase truncate max-w-full">{hud.rival.specialty}</div>
                 </div>
               </div>
@@ -360,14 +424,54 @@ export default function UrcArenaPage() {
             </div>
 
             <div className="bg-black/50 border border-white/15 rounded-xl p-3 flex flex-col min-h-0">
-              <div className="text-[10px] font-black uppercase tracking-widest text-amber-400 mb-2">URC STANDINGS & KOs</div>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
+                  STANDINGS
+                </span>
+                <div className="flex rounded bg-white/5 p-0.5 text-[9px] font-bold">
+                  <button
+                    onClick={() => setStandingsTab('nations')}
+                    className={`px-2 py-0.5 rounded ${standingsTab === 'nations' ? 'bg-amber-500 text-black' : 'text-slate-300'}`}
+                  >
+                    Nations
+                  </button>
+                  <button
+                    onClick={() => setStandingsTab('fighters')}
+                    className={`px-2 py-0.5 rounded ${standingsTab === 'fighters' ? 'bg-amber-500 text-black' : 'text-slate-300'}`}
+                  >
+                    Fighters
+                  </button>
+                </div>
+              </div>
+
               <div className="space-y-1.5 overflow-y-auto flex-1 pr-1">
-                {topStandings.length > 0 ? (
+                {standingsTab === 'nations' ? (
+                  topCountries.length > 0 ? (
+                    topCountries.map((c, idx) => (
+                      <div key={c.countryCode} className="flex items-center justify-between text-[11px] bg-white/5 rounded px-2 py-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-slate-400 text-[10px]">#{idx + 1}</span>
+                          <FlagIcon url={c.flagUrl} code={c.countryCode} sizeClass="w-4 h-3" />
+                          <span className="truncate font-semibold text-slate-200">{c.countryName}</span>
+                        </div>
+                        <span className="text-[10px] font-mono text-emerald-300 shrink-0 ml-2">
+                          {c.wins}W-{c.losses}L
+                        </span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="text-xs text-slate-500 py-4 text-center">NO BOUTS COMPLETED YET</div>
+                  )
+                ) : topStandings.length > 0 ? (
                   topStandings.map((row, idx) => (
                     <div key={row.id} className="flex items-center justify-between text-[11px] bg-white/5 rounded px-2 py-1">
-                      <span className="truncate font-semibold text-slate-200">#{idx + 1} {row.codeName}</span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-slate-400 text-[10px]">#{idx + 1}</span>
+                        <FlagIcon url={row.flagUrl} code={row.countryCode} sizeClass="w-4 h-3" />
+                        <span className="truncate font-semibold text-slate-200">{row.codeName}</span>
+                      </div>
                       <span className="text-[10px] font-mono text-emerald-300 shrink-0 ml-2">
-                        {row.wins}W-{row.losses}L · {row.kos}KO
+                        {row.wins}W-{row.losses}L
                       </span>
                     </div>
                   ))
@@ -403,7 +507,7 @@ export default function UrcArenaPage() {
           <div className="w-full max-w-3xl bg-slate-950/90 border border-amber-500/40 rounded-2xl p-6 shadow-2xl">
             <div className="text-center mb-4">
               <div className="text-[11px] font-bold tracking-[0.25em] text-amber-400 uppercase">
-                URC · {hud.formatLabel} · {hud.roundLabel}
+                WRC · {hud.formatLabel} · {hud.roundLabel}
               </div>
               <div className="text-xs text-slate-400 mt-0.5">BOUT #{hud.boutNumber} · FIGHTERS ENTERING CAGE</div>
             </div>
@@ -414,10 +518,13 @@ export default function UrcArenaPage() {
                   <img src={hud.hero.portraitUrl} alt={hud.hero.name} className="w-20 h-20 rounded-lg object-cover border border-sky-400/40 shrink-0" />
                 )}
                 <div className="min-w-0">
-                  <div className="text-[10px] font-bold uppercase tracking-widest text-sky-400">CORNER A · STREAK {hud.hero.streak}</div>
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <FlagIcon url={hud.hero.flagUrl} code={hud.hero.countryCode} sizeClass="w-5 h-3.5" />
+                    <TierBadge tier={hud.hero.tier} />
+                  </div>
                   <div className="text-lg font-black text-white truncate">{hud.hero.codeName}</div>
-                  <div className="text-[11px] text-slate-300 truncate">{hud.hero.specialty}</div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">HP {hud.hero.maxHp}</div>
+                  <div className="text-[11px] text-slate-300 truncate">{hud.hero.countryName} · {hud.hero.specialty}</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">HP {hud.hero.maxHp} · STREAK {hud.hero.streak}</div>
                 </div>
               </div>
 
@@ -425,10 +532,13 @@ export default function UrcArenaPage() {
 
               <div className="flex items-center justify-end gap-3.5 bg-orange-950/35 border border-orange-500/30 rounded-xl p-3 text-right">
                 <div className="min-w-0">
-                  <div className="text-[10px] font-bold uppercase tracking-widest text-orange-400">STREAK {hud.rival.streak} · CORNER B</div>
+                  <div className="flex items-center justify-end gap-1.5 mb-1">
+                    <TierBadge tier={hud.rival.tier} />
+                    <FlagIcon url={hud.rival.flagUrl} code={hud.rival.countryCode} sizeClass="w-5 h-3.5" />
+                  </div>
                   <div className="text-lg font-black text-white truncate">{hud.rival.codeName}</div>
-                  <div className="text-[11px] text-slate-300 truncate">{hud.rival.specialty}</div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">HP {hud.rival.maxHp}</div>
+                  <div className="text-[11px] text-slate-300 truncate">{hud.rival.countryName} · {hud.rival.specialty}</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">STREAK {hud.rival.streak} · HP {hud.rival.maxHp}</div>
                 </div>
                 {mounted && hud.rival.portraitUrl && (
                   <img src={hud.rival.portraitUrl} alt={hud.rival.name} className="w-20 h-20 rounded-lg object-cover border border-orange-500/40 shrink-0" />
@@ -451,9 +561,13 @@ export default function UrcArenaPage() {
                 <img src={hud.hero.portraitUrl} alt={hud.hero.name} className="w-14 h-14 rounded-md object-cover border border-sky-400/40 shrink-0" />
               )}
               <div className="flex-1 min-w-0">
-                <div className="flex justify-between text-xs uppercase tracking-wider mb-1">
-                  <span className="font-bold text-sky-300 truncate">{hud.hero.name}</span>
-                  <span className="text-slate-300 shrink-0 ml-2">STREAK: {hud.hero.streak}</span>
+                <div className="flex items-center justify-between gap-2 text-xs uppercase tracking-wider mb-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <FlagIcon url={hud.hero.flagUrl} code={hud.hero.countryCode} sizeClass="w-5 h-3.5" />
+                    <span className="font-bold text-sky-300 truncate">{hud.hero.codeName}</span>
+                    <TierBadge tier={hud.hero.tier} compact />
+                  </div>
+                  <span className="text-slate-300 shrink-0 text-[10px]">STK {hud.hero.streak}</span>
                 </div>
                 <div className="w-full h-3 bg-slate-800 rounded overflow-hidden">
                   <div className="h-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-all duration-100" style={{ width: `${(hud.hero.hp / hud.hero.maxHp) * 100}%` }} />
@@ -462,17 +576,22 @@ export default function UrcArenaPage() {
                   <div className="h-full bg-amber-400 transition-all duration-75" style={{ width: `${hud.hero.stamina}%` }} />
                 </div>
                 <div className="mt-1 text-[10px] uppercase tracking-widest text-amber-300 truncate">
-                  [{hud.hero.intent}] {hud.hero.mode.replace(/_/g, ' ')}
+                  {hud.hero.countryName} · [{hud.hero.intent}] {hud.hero.mode.replace(/_/g, ' ')}
                 </div>
               </div>
             </div>
 
             <div className="flex flex-col items-center bg-black/75 backdrop-blur-md border border-amber-500/30 rounded-lg px-5 py-2 min-w-[260px]">
               <span className="text-[10px] uppercase tracking-widest text-amber-400 font-bold">
-                URC · {hud.roundLabel} · BOUT #{hud.boutNumber}
+                WRC · {hud.roundLabel} · BOUT #{hud.boutNumber}
               </span>
               <span className="text-2xl font-mono font-bold">{formatClock(hud.roundTime)}</span>
               <span className="text-[11px] font-semibold text-white tracking-wide text-center">{hud.statusText}</span>
+              {hud.lastTierEvent && (
+                <span className="mt-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[10px] font-black text-amber-300 uppercase">
+                  {hud.lastTierEvent}
+                </span>
+              )}
               <span className="mt-1 text-[10px] uppercase tracking-wider text-sky-300 text-center">
                 {hud.upNextText} · {hud.remainingCount} BOTS IN POOL
               </span>
@@ -480,9 +599,13 @@ export default function UrcArenaPage() {
 
             <div className="w-2/5 max-w-md bg-black/70 backdrop-blur-md border border-orange-500/30 rounded-lg p-2.5 flex items-center justify-end gap-3">
               <div className="flex-1 min-w-0">
-                <div className="flex justify-between text-xs uppercase tracking-wider mb-1">
-                  <span className="text-slate-300 shrink-0 mr-2">STREAK: {hud.rival.streak}</span>
-                  <span className="font-bold text-orange-400 truncate">{hud.rival.name}</span>
+                <div className="flex items-center justify-between gap-2 text-xs uppercase tracking-wider mb-1">
+                  <span className="text-slate-300 shrink-0 text-[10px]">STK {hud.rival.streak}</span>
+                  <div className="flex items-center gap-1.5 min-w-0 justify-end">
+                    <TierBadge tier={hud.rival.tier} compact />
+                    <span className="font-bold text-orange-400 truncate">{hud.rival.codeName}</span>
+                    <FlagIcon url={hud.rival.flagUrl} code={hud.rival.countryCode} sizeClass="w-5 h-3.5" />
+                  </div>
                 </div>
                 <div className="w-full h-3 bg-slate-800 rounded overflow-hidden">
                   <div className="h-full bg-gradient-to-l from-red-600 to-orange-400 transition-all duration-100 ml-auto" style={{ width: `${(hud.rival.hp / hud.rival.maxHp) * 100}%` }} />
@@ -491,7 +614,7 @@ export default function UrcArenaPage() {
                   <div className="h-full bg-amber-400 transition-all duration-75 ml-auto" style={{ width: `${hud.rival.stamina}%` }} />
                 </div>
                 <div className="mt-1 text-right text-[10px] uppercase tracking-widest text-amber-300 truncate">
-                  {hud.rival.mode.replace(/_/g, ' ')} [{hud.rival.intent}]
+                  {hud.rival.mode.replace(/_/g, ' ')} [{hud.rival.intent}] · {hud.rival.countryName}
                 </div>
               </div>
               {mounted && hud.rival.portraitUrl && (

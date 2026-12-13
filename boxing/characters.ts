@@ -1,9 +1,12 @@
 import * as THREE from 'three'
+import rawCountries from 'flag-icons/country.json'
 import { AnimState, BoxerArchetype, BoxerRig } from './types'
+import { applyFlagLiveryAsync } from './flagPalette'
 
 export type HeadStyle = 'standard' | 'cyclops' | 'crowned'
 export type PauldronStyle = 'standard' | 'heavy_bulk' | 'sleek'
 export type BackStyle = 'vents' | 'fins' | 'reactor'
+export type LeagueTier = 'premier' | 'qualifier' | 'junior'
 
 export type Specialty =
   | 'HEADHUNTER'
@@ -25,11 +28,19 @@ export interface MechPalette {
   headStyle?: HeadStyle
   pauldronStyle?: PauldronStyle
   backStyle?: BackStyle
+  flagIso2?: string
+  invertAccent?: boolean
 }
 
 export interface Participant {
   id: string
   name: string
+  countryCode: string // ISO 3166-1 alpha-2 uppercase (e.g. 'KE', 'JP', 'BR')
+  countryName: string
+  continent: string
+  flagUrl: string
+  squadNumber: number
+  tier: LeagueTier
   specialty: Specialty
   maxHp: number
   mercy: number
@@ -40,6 +51,11 @@ export interface Participant {
 export interface ParticipantOverride {
   id: string
   name: string
+  countryCode: string
+  countryName: string
+  continent: string
+  squadNumber: number
+  tier?: LeagueTier
   specialty: Specialty
   maxHp?: number
   mercy?: number
@@ -49,7 +65,7 @@ export interface ParticipantOverride {
 }
 
 // =========================================================================
-// 1. PROCEDURAL STUDIO ENVIRONMENT MAP (REALISTIC METAL PBR)
+// 1. PROCEDURAL STUDIO ENVIRONMENT MAP & PBR TEXTURES
 // =========================================================================
 let cachedStudioEnv: THREE.Texture | null = null
 
@@ -102,9 +118,6 @@ function getStudioEnvMap(): THREE.Texture {
   return tex
 }
 
-// =========================================================================
-// 2. 4-CHANNEL 512x512 WEATHERED ARMOR & CARBON-FIBER PBR TEXTURES
-// =========================================================================
 interface PBRTextureSet {
   map: THREE.CanvasTexture
   roughnessMap: THREE.CanvasTexture
@@ -162,27 +175,6 @@ function getWeatheredArmorTextures(baseHex: number, scratchHex = 0xdbe4ee): PBRT
     cCtx.stroke()
   }
 
-  for (let i = 0; i < 45; i++) {
-    const gx = rand() * size
-    const gy = rand() * size
-    const gr = 18 + rand() * 55
-    const gGrad = cCtx.createRadialGradient(gx, gy, 2, gx, gy, gr)
-    gGrad.addColorStop(0, 'rgba(10, 13, 18, 0.16)')
-    gGrad.addColorStop(1, 'rgba(10, 13, 18, 0)')
-    cCtx.fillStyle = gGrad
-    cCtx.beginPath()
-    cCtx.arc(gx, gy, gr, 0, Math.PI * 2)
-    cCtx.fill()
-
-    const rGrad = rCtx.createRadialGradient(gx, gy, 2, gx, gy, gr)
-    rGrad.addColorStop(0, 'rgba(210, 210, 210, 0.35)')
-    rGrad.addColorStop(1, 'rgba(210, 210, 210, 0)')
-    rCtx.fillStyle = rGrad
-    rCtx.beginPath()
-    rCtx.arc(gx, gy, gr, 0, Math.PI * 2)
-    rCtx.fill()
-  }
-
   const seams = [96, 256, 416]
   for (const s of seams) {
     cCtx.strokeStyle = 'rgba(8, 11, 16, 0.55)'
@@ -209,28 +201,9 @@ function getWeatheredArmorTextures(baseHex: number, scratchHex = 0xdbe4ee): PBRT
       ctx.lineTo(size, s + 3)
       ctx.stroke()
     }
-
-    for (let rx = 24; rx < size; rx += 48) {
-      for (const offset of [-10, 10]) {
-        bCtx.fillStyle = 'rgb(45, 45, 45)'
-        bCtx.beginPath()
-        bCtx.arc(rx, s + offset, 3.2, 0, Math.PI * 2)
-        bCtx.fill()
-
-        bCtx.fillStyle = 'rgb(195, 195, 195)'
-        bCtx.beginPath()
-        bCtx.arc(rx, s + offset, 2.0, 0, Math.PI * 2)
-        bCtx.fill()
-
-        mCtx.fillStyle = 'rgb(250, 250, 250)'
-        mCtx.beginPath()
-        mCtx.arc(rx, s + offset, 2.2, 0, Math.PI * 2)
-        mCtx.fill()
-      }
-    }
   }
 
-  for (let i = 0; i < 340; i++) {
+  for (let i = 0; i < 280; i++) {
     const x = rand() * size
     const y = rand() * size
     const len = 5 + rand() * 38
@@ -343,7 +316,7 @@ function getCarbonWeaveTextures(): PBRTextureSet {
 }
 
 // =========================================================================
-// 3. HARD-SURFACE GEOMETRY BUILDERS
+// 2. HARD-SURFACE GEOMETRY BUILDERS
 // =========================================================================
 interface LoftSection {
   y: number
@@ -418,7 +391,6 @@ function createBeveledPlate(
   })
   geo.center()
 
-  // Scale meter-space UVs so 512x512 panel seams, rivets & scratches pop on plates
   const uv = geo.attributes.uv
   if (uv) {
     for (let i = 0; i < uv.count; i++) {
@@ -510,19 +482,11 @@ function createBearingDrum(
   hubCap.rotation.z = Math.PI / 2
   g.add(hubCap)
 
-  const boltGeo = new THREE.CylinderGeometry(radius * 0.065, radius * 0.065, width * 1.14, 6)
-  boltGeo.rotateZ(Math.PI / 2)
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2
-    const bolt = new THREE.Mesh(boltGeo, housingMat)
-    bolt.position.set(0, Math.cos(a) * radius * 0.71, Math.sin(a) * radius * 0.71)
-    g.add(bolt)
-  }
   return g
 }
 
 // =========================================================================
-// 4. MASTER EXO-COMBAT ANDROID BUILDER (WITH MODULAR SILHOUETTES)
+// 3. MASTER EXO-COMBAT ANDROID BUILDER (AUTO-FLAG LIVERY + SHOULDER PATCH)
 // =========================================================================
 export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
   const arch = rig.archetype
@@ -595,6 +559,14 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     emissiveIntensity: 5.2,
     roughness: 0.05,
     metalness: 0.0,
+  })
+
+  const flagBadgeMat = new THREE.MeshStandardMaterial({
+    color: c.secondaryHex,
+    envMap,
+    envMapIntensity: 0.85,
+    roughness: 0.35,
+    metalness: 0.4,
   })
 
   // A. PELVIS & GROIN
@@ -814,7 +786,6 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     backPlate.castShadow = true
     rig.chest.add(backPlate)
 
-    // Modular Back Silhouette
     if (backStyle === 'fins') {
       const fin = new THREE.Mesh(
         createBeveledPlate(
@@ -914,7 +885,7 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
   collar.position.set(0, 0.288, 0.004)
   rig.chest.add(collar)
 
-  // D. HELMET & MODULAR HEAD SILHOUETTE
+  // D. HELMET & MODULAR HEAD
   const neckColumn = new THREE.Mesh(
     createLoftedArmor([
       { y: 0.0, rx: 0.058 * ts, rz: 0.056 * ts, squareness: 2.0 },
@@ -924,29 +895,6 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     chassisMat
   )
   rig.neck.add(neckColumn)
-
-  ;[-1, 1].forEach((side) => {
-    rig.neck.add(
-      createTelescopicPiston(
-        [side * 0.054 * ts, 0.002, 0.026],
-        [side * 0.038 * ts, 0.112, 0.022],
-        0.011,
-        chassisMat,
-        trimMat
-      )
-    )
-    rig.neck.add(
-      createHydraulicHose(
-        [
-          [side * 0.048 * ts, 0.0, -0.028],
-          [side * 0.044 * ts, 0.058, -0.038],
-          [side * 0.036 * ts, 0.116, -0.022],
-        ],
-        0.01,
-        trimMat
-      )
-    )
-  })
 
   const cranium = new THREE.Mesh(
     createLoftedArmor(
@@ -1120,7 +1068,7 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     rig.neck.add(earDrum)
   })
 
-  // E. ARMS & MODULAR PAULDRONS
+  // E. ARMS, PAULDRONS & REAL SVG FLAG PATCH
   const pScale = pauldronStyle === 'heavy_bulk' ? 1.28 : pauldronStyle === 'sleek' ? 0.78 : 1.0
 
   ;([-1, 1] as const).forEach((side) => {
@@ -1179,6 +1127,19 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
       sh.add(outerBadge)
     }
 
+    if (c.flagIso2) {
+      const patchW = 0.086 * lt * Math.max(0.88, pScale * 0.92)
+      const flagPatch = new THREE.Mesh(
+        new THREE.PlaneGeometry(patchW, patchW * 0.75),
+        flagBadgeMat
+      )
+      flagPatch.rotation.y = side * (Math.PI / 2)
+      flagPatch.rotation.z = side * -0.22
+      const outX = pauldronStyle === 'sleek' ? 0.094 : 0.116
+      flagPatch.position.set(side * outX * lt * pScale, -0.004, 0)
+      sh.add(flagPatch)
+    }
+
     const upperCore = new THREE.Mesh(
       new THREE.CylinderGeometry(0.042 * lt, 0.038 * lt, arch.upperArmLen, 12),
       chassisMat
@@ -1198,8 +1159,7 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     bicepArmor.castShadow = true
     sh.add(bicepArmor)
 
-    const elbowDrum = createBearingDrum(0.048 * lt, 0.096 * lt, chassisMat, trimMat, armorMat)
-    elb.add(elbowDrum)
+    elb.add(createBearingDrum(0.048 * lt, 0.096 * lt, chassisMat, trimMat, armorMat))
 
     const forearmArmor = new THREE.Mesh(
       createLoftedArmor([
@@ -1252,72 +1212,6 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     )
     handBack.castShadow = true
     fistAnchor.add(handBack)
-
-    for (let f = 0; f < 4; f++) {
-      const fy = (0.034 - f * 0.022) * lt
-      const fingerGroup = new THREE.Group()
-      fingerGroup.position.set(0, fy, 0.042 * lt)
-
-      const knucklePin = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.011 * lt, 0.011 * lt, 0.088 * lt, 10),
-        trimMat
-      )
-      knucklePin.rotation.z = Math.PI / 2
-      fingerGroup.add(knucklePin)
-
-      const proxPhalanx = new THREE.Mesh(
-        createBeveledPlate(
-          [
-            [-0.042 * lt, 0.008 * lt],
-            [0.042 * lt, 0.008 * lt],
-            [0.04 * lt, -0.008 * lt],
-            [-0.04 * lt, -0.008 * lt],
-          ],
-          0.024 * lt,
-          0.003
-        ),
-        secondaryMat
-      )
-      proxPhalanx.position.set(0, 0, 0.014 * lt)
-      fingerGroup.add(proxPhalanx)
-
-      const distPhalanx = new THREE.Mesh(
-        createBeveledPlate(
-          [
-            [-0.038 * lt, 0.007 * lt],
-            [0.038 * lt, 0.007 * lt],
-            [0.036 * lt, -0.007 * lt],
-            [-0.036 * lt, -0.007 * lt],
-          ],
-          0.022 * lt,
-          0.003
-        ),
-        trimMat
-      )
-      distPhalanx.rotation.y = side * 0.45
-      distPhalanx.position.set(-side * 0.016 * lt, -0.002 * lt, 0.026 * lt)
-      fingerGroup.add(distPhalanx)
-
-      fistAnchor.add(fingerGroup)
-    }
-
-    const thumbBase = new THREE.Mesh(
-      createBeveledPlate(
-        [
-          [-0.016 * lt, 0.028 * lt],
-          [0.016 * lt, 0.028 * lt],
-          [0.014 * lt, -0.024 * lt],
-          [-0.014 * lt, -0.024 * lt],
-        ],
-        0.026 * lt,
-        0.005
-      ),
-      secondaryMat
-    )
-    thumbBase.rotation.z = side * 0.42
-    thumbBase.rotation.y = side * -0.35
-    thumbBase.position.set(-side * 0.052 * lt, 0.014 * lt, 0.034 * lt)
-    fistAnchor.add(thumbBase)
   })
 
   // F. LEGS & BOOTS
@@ -1327,13 +1221,6 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     const ankle = side === -1 ? rig.leftAnkle : rig.rightAnkle
 
     hip.add(new THREE.Mesh(new THREE.SphereGeometry(0.07 * ts, 16, 16), chassisMat))
-
-    const thighCore = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.062 * lt, 0.052 * lt, arch.thighLen, 14),
-      chassisMat
-    )
-    thighCore.position.y = -arch.thighLen * 0.5
-    hip.add(thighCore)
 
     const thighShell = new THREE.Mesh(
       createLoftedArmor([
@@ -1347,23 +1234,6 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     thighShell.castShadow = true
     hip.add(thighShell)
 
-    const quadPlate = new THREE.Mesh(
-      createBeveledPlate(
-        [
-          [-0.05 * lt, arch.thighLen * 0.36],
-          [0.05 * lt, arch.thighLen * 0.36],
-          [0.038 * lt, -arch.thighLen * 0.36],
-          [-0.038 * lt, -arch.thighLen * 0.36],
-        ],
-        0.026 * lt,
-        0.008
-      ),
-      armorMat
-    )
-    quadPlate.position.set(0, -arch.thighLen * 0.48, 0.08 * lt)
-    quadPlate.castShadow = true
-    hip.add(quadPlate)
-
     if (c.hasTacticalStripes) {
       const band1 = new THREE.Mesh(
         new THREE.TorusGeometry(0.089 * lt, 0.011 * lt, 8, 24),
@@ -1374,16 +1244,6 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
       band1.scale.set(0.96, 1.12, 1)
       band1.position.set(0, -arch.thighLen * 0.5, 0.002)
       hip.add(band1)
-
-      const band2 = new THREE.Mesh(
-        new THREE.TorusGeometry(0.085 * lt, 0.006 * lt, 8, 24),
-        secondaryMat
-      )
-      band2.rotation.x = Math.PI / 2 + 0.44
-      band2.rotation.y = side * 0.26
-      band2.scale.set(0.96, 1.12, 1)
-      band2.position.set(0, -arch.thighLen * 0.58, 0.002)
-      hip.add(band2)
     }
 
     knee.add(createBearingDrum(0.058 * lt, 0.132 * lt, chassisMat, trimMat, armorMat))
@@ -1435,16 +1295,6 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     shinCrest.position.set(0, -arch.shinLen * 0.48, 0.074 * lt)
     knee.add(shinCrest)
 
-    knee.add(
-      createTelescopicPiston(
-        [0, -arch.shinLen * 0.28, -0.088 * lt],
-        [0, -(arch.shinLen - 0.015), -0.062 * lt],
-        0.014 * lt,
-        chassisMat,
-        trimMat
-      )
-    )
-
     const ankleDrum = createBearingDrum(0.046 * lt, 0.108 * lt, chassisMat, trimMat, armorMat)
     ankleDrum.position.y = 0.02
     ankle.add(ankleDrum)
@@ -1484,28 +1334,104 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     bootToe.position.set(0, -0.008, 0.138)
     bootToe.castShadow = true
     ankle.add(bootToe)
-
-    const heelClaw = new THREE.Mesh(
-      createBeveledPlate(
-        [
-          [-0.048 * lt, 0.028],
-          [0.048 * lt, 0.028],
-          [0.042 * lt, -0.028],
-          [-0.042 * lt, -0.028],
-        ],
-        0.038,
-        0.007
-      ),
-      trimMat
-    )
-    heelClaw.rotation.x = Math.PI / 2
-    heelClaw.position.set(0, -0.006, -0.062)
-    ankle.add(heelClaw)
   })
+
+  // Auto-apply real SVG flag colors & shoulder texture
+  if (c.flagIso2) {
+    applyFlagLiveryAsync(
+      c.flagIso2,
+      {
+        applyArmorColor: (hex) => {
+          const set = getWeatheredArmorTextures(hex, 0xdbe4ee)
+          armorMat.map = set.map
+          armorMat.roughnessMap = set.roughnessMap
+          armorMat.metalnessMap = set.metalnessMap
+          armorMat.bumpMap = set.bumpMap
+          armorMat.needsUpdate = true
+        },
+        applySecondaryColor: (hex) => {
+          const set = getWeatheredArmorTextures(hex, 0xf1f5f9)
+          secondaryMat.map = set.map
+          secondaryMat.roughnessMap = set.roughnessMap
+          secondaryMat.metalnessMap = set.metalnessMap
+          secondaryMat.bumpMap = set.bumpMap
+          secondaryMat.needsUpdate = true
+        },
+        trimMat,
+        glowOuterMat,
+        glowCoreMat,
+        lights: [chestLight, visorLight],
+        flagBadgeMat,
+      },
+      Boolean(c.invertAccent)
+    )
+  }
 }
 
 // =========================================================================
-// 5. BASELINE + OVERRIDE FACTORY & 100-BOT ROSTER
+// 4. 193 UN MEMBER STATES + CURATED & REGIONAL NAME POOLS
+// =========================================================================
+const UN_193_ISO2 = new Set([
+  'af','al','dz','ad','ao','ag','ar','am','au','at','az','bs','bh','bd','bb','by','be','bz','bj','bt',
+  'bo','ba','bw','br','bn','bg','bf','bi','cv','kh','cm','ca','cf','td','cl','cn','co','km','cg','cd',
+  'cr','ci','hr','cu','cy','cz','dk','dj','dm','do','ec','eg','sv','gq','er','ee','sz','et','fj','fi',
+  'fr','ga','gm','ge','de','gh','gr','gd','gt','gn','gw','gy','ht','hn','hu','is','in','id','ir','iq',
+  'ie','il','it','jm','jp','jo','kz','ke','ki','kp','kr','kw','kg','la','lv','lb','ls','lr','ly','li',
+  'lt','lu','mg','mw','my','mv','ml','mt','mh','mr','mu','mx','fm','md','mc','mn','me','ma','mz','mm',
+  'na','nr','np','nl','nz','ni','ne','ng','mk','no','om','pk','pw','pa','pg','py','pe','ph','pl','pt',
+  'qa','ro','ru','rw','kn','lc','vc','ws','sm','st','sa','sn','rs','sc','sl','sg','sk','si','sb','so',
+  'za','ss','es','lk','sd','sr','se','ch','sy','tj','tz','th','tl','tg','to','tt','tn','tr','tm','tv',
+  'ug','ua','ae','gb','us','uy','uz','vu','ve','vn','ye','zm','zw',
+])
+
+// Hand-picked local squads (add any country here anytime)
+const CUSTOM_SQUADS: Record<string, string[]> = {
+  ke: ['Njoroge', 'Kamau', 'Ochieng', 'Wanjiku', 'Kipchoge'],
+  jp: ['Kenji', 'Takeshi', 'Haruto', 'Daiki', 'Ren'],
+  br: ['Silva', 'Santos', 'Oliveira', 'Costa', 'Rocha'],
+  us: ['Vance', 'Brooks', 'Reyes', 'Carter', 'Cole'],
+  ng: ['Chidi', 'Tunde', 'Emeka', 'Femi', 'Obi'],
+  gb: ['Ashford', 'Sterling', 'Mercer', 'Shaw', 'Reid'],
+  mx: ['Mateo', 'Diego', 'Cruz', 'Vargas', 'Mendoza'],
+  th: ['Somchai', 'Arthit', 'Niran', 'Kiet', 'Chai'],
+  za: ['Themba', 'Sipho', 'Lerato', 'Kagiso', 'Piet'],
+  de: ['Richter', 'Weber', 'Bauer', 'Kruger', 'Wolf'],
+  fr: ['Laurent', 'Moreau', 'Dupont', 'Girard', 'Lefevre'],
+  kr: ['Minho', 'Jihoon', 'Hyun', 'Taeyang', 'Jin'],
+  cn: ['Wei', 'Liang', 'Chen', 'Zhao', 'Feng'],
+  in: ['Arjun', 'Vikram', 'Rohan', 'Kabir', 'Dev'],
+  eg: ['Tariq', 'Omar', 'Hassan', 'Karim', 'Ziad'],
+}
+
+const CONTINENT_NAME_POOLS: Record<string, string[]> = {
+  Africa: [
+    'Kofi', 'Kwame', 'Juma', 'Bakari', 'Tarek', 'Moussa', 'Idris', 'Sadio', 'Amina', 'Zuri',
+    'Chinedu', 'Bongani', 'Youssef', 'Hamza', 'Dawit', 'Abebe', 'Mensah', 'Diallo', 'Traore', 'Banda',
+  ],
+  Asia: [
+    'Akira', 'Sora', 'Riku', 'Taro', 'Hadi', 'Rami', 'Nabil', 'Sami', 'Farid', 'Zayn',
+    'Kiran', 'Nikhil', 'Budi', 'Putra', 'Rizal', 'Min', 'Jun', 'Bao', 'Long', 'Dara',
+  ],
+  Europe: [
+    'Lukas', 'Matteo', 'Stefan', 'Viktor', 'Nikola', 'Tomas', 'Marek', 'Soren', 'Henrik', 'Mikkel',
+    'Ivan', 'Dmitri', 'Alexei', 'Andrei', 'Hugo', 'Leo', 'Bruno', 'Tiago', 'Elias', 'Oskar',
+  ],
+  'North America': [
+    'Marcus', 'Devon', 'Caleb', 'Jordan', 'Logan', 'Hunter', 'Gavin', 'Blake', 'Rafael', 'Hector',
+    'Andre', 'Dante', 'Malik', 'Xavier', 'Nolan', 'Tyson', 'Grant', 'Miles', 'Chase', 'Bryce',
+  ],
+  'South America': [
+    'Thiago', 'Gabriel', 'Lucas', 'Matias', 'Nicolas', 'Santiago', 'Joaquin', 'Emiliano', 'Bruno', 'Rafael',
+    'Alonso', 'Esteban', 'Rodrigo', 'Felipe', 'Gustavo', 'Camilo', 'Andres', 'Tomas', 'Cristian', 'Lautaro',
+  ],
+  Oceania: [
+    'Lachlan', 'Callum', 'Cooper', 'Riley', 'Mitchell', 'Tane', 'Koa', 'Manaia', 'Sione', 'Tevita',
+    'Brodie', 'Liam', 'Hamish', 'Flynn', 'Kieran', 'Rory', 'Jaxon', 'Zane', 'Beau', 'Kai',
+  ],
+}
+
+// =========================================================================
+// 5. PRESETS & 965-FIGHTER GENERATOR
 // =========================================================================
 const BASE_PALETTE: MechPalette = {
   armorHex: 0x3b6fa6,
@@ -1597,24 +1523,57 @@ const SPECIALTY_PRESETS: Record<
   },
 }
 
-/** Creates a complete Participant by merging only what differs from the baseline */
+const SPECIALTY_ROTATION: Specialty[] = [
+  'HEADHUNTER',
+  'HEAVY_BRAWLER',
+  'KICKBOXER',
+  'COUNTER_ASSASSIN',
+  'LEG_REAPER',
+  'GROUND_EXECUTIONER',
+]
+
+const SQUAD_SILHOUETTES: {
+  headStyle: HeadStyle
+  pauldronStyle: PauldronStyle
+  backStyle: BackStyle
+  emblemType: 'shield' | 'chevron'
+  hasTacticalStripes: boolean
+  invertAccent: boolean
+  defaultTier: LeagueTier
+}[] = [
+  { headStyle: 'crowned', pauldronStyle: 'standard', backStyle: 'fins', emblemType: 'shield', hasTacticalStripes: true, invertAccent: false, defaultTier: 'premier' },
+  { headStyle: 'cyclops', pauldronStyle: 'heavy_bulk', backStyle: 'reactor', emblemType: 'chevron', hasTacticalStripes: false, invertAccent: true, defaultTier: 'qualifier' },
+  { headStyle: 'standard', pauldronStyle: 'sleek', backStyle: 'fins', emblemType: 'shield', hasTacticalStripes: true, invertAccent: false, defaultTier: 'qualifier' },
+  { headStyle: 'standard', pauldronStyle: 'standard', backStyle: 'vents', emblemType: 'chevron', hasTacticalStripes: false, invertAccent: true, defaultTier: 'junior' },
+  { headStyle: 'cyclops', pauldronStyle: 'sleek', backStyle: 'reactor', emblemType: 'shield', hasTacticalStripes: true, invertAccent: false, defaultTier: 'junior' },
+]
+
 export function createParticipant(ov: ParticipantOverride): Participant {
   const preset = SPECIALTY_PRESETS[ov.specialty]
   const palette: MechPalette = { ...BASE_PALETTE, ...ov.palette }
   const torsoScale = ov.scale?.torso ?? preset.torso
   const limbThickness = ov.scale?.limbs ?? preset.limbs
   const armBonus = ov.scale?.armBonus ?? preset.armBonus
+  const codeUpper = ov.countryCode.toUpperCase()
+  const numTag = String(ov.squadNumber).padStart(2, '0')
+  const callsign = `${codeUpper}-${numTag} ${ov.name.toUpperCase()}`
 
   return {
     id: ov.id,
-    name: `${ov.name} [${ov.specialty.replace('_', ' ')}]`,
+    name: `${ov.name} • ${codeUpper}-${numTag} [${ov.specialty.replace('_', ' ')}]`,
+    countryCode: codeUpper,
+    countryName: ov.countryName,
+    continent: ov.continent,
+    flagUrl: `/flags/${ov.countryCode.toLowerCase()}.svg`,
+    squadNumber: ov.squadNumber,
+    tier: ov.tier ?? 'premier',
     specialty: ov.specialty,
     maxHp: ov.maxHp ?? preset.maxHp,
     mercy: ov.mercy ?? preset.mercy,
     moveWeights: { ...BASE_WEIGHTS, ...preset.weights, ...ov.moveWeights },
     archetype: {
       id: ov.id,
-      name: ov.name,
+      name: callsign,
       shoulderSpan: 0.255 * torsoScale,
       torsoScale,
       limbThickness,
@@ -1629,127 +1588,74 @@ export function createParticipant(ov: ParticipantOverride): Participant {
   }
 }
 
-// Hand-crafted signature fighters (add new bosses here in 5 lines!)
-const NAMED_FIGHTERS: ParticipantOverride[] = [
-  {
-    id: 'cobalt_07',
-    name: 'COBALT-07',
-    specialty: 'HEADHUNTER',
-    palette: {
-      armorHex: 0x3b6fa6,
-      secondaryHex: 0xdce4ee,
-      glowHex: 0x38bdf8,
-      glowCoreHex: 0xe0f2fe,
-      hasTacticalStripes: true,
-      headStyle: 'standard',
-      pauldronStyle: 'standard',
-      backStyle: 'fins',
-    },
-  },
-  {
-    id: 'crimson_09',
-    name: 'CRIMSON-09',
-    specialty: 'HEAVY_BRAWLER',
-    palette: {
-      armorHex: 0x8f2222,
-      secondaryHex: 0x541616,
-      glowHex: 0xf97316,
-      glowCoreHex: 0xfef08a,
-      emblemType: 'chevron',
-      headStyle: 'cyclops',
-      pauldronStyle: 'heavy_bulk',
-      backStyle: 'reactor',
-    },
-  },
-  {
-    id: 'shogun_03',
-    name: 'SHOGUN-03',
-    specialty: 'KICKBOXER',
-    palette: {
-      armorHex: 0x27272a,
-      secondaryHex: 0xd97706,
-      glowHex: 0xfacc15,
-      glowCoreHex: 0xfef9c3,
-      hasTacticalStripes: true,
-      headStyle: 'crowned',
-      pauldronStyle: 'sleek',
-      backStyle: 'fins',
-    },
-  },
-  {
-    id: 'reaper_04',
-    name: 'REAPER-04',
-    specialty: 'GROUND_EXECUTIONER',
-    palette: {
-      armorHex: 0x166534,
-      secondaryHex: 0x94a3b8,
-      glowHex: 0x4ade80,
-      glowCoreHex: 0xdcfce7,
-      headStyle: 'cyclops',
-      pauldronStyle: 'heavy_bulk',
-      backStyle: 'reactor',
-    },
-  },
-]
+interface RawFlagCountry {
+  code: string
+  name: string
+  continent?: string
+  iso: boolean
+}
 
-const PROCEDURAL_PALETTES: Partial<MechPalette>[] = [
-  { armorHex: 0x3b6fa6, secondaryHex: 0xdce4ee, glowHex: 0x38bdf8, glowCoreHex: 0xe0f2fe },
-  { armorHex: 0x8f2222, secondaryHex: 0x541616, glowHex: 0xf97316, glowCoreHex: 0xfef08a },
-  { armorHex: 0x27272a, secondaryHex: 0xd97706, glowHex: 0xfacc15, glowCoreHex: 0xfef9c3 },
-  { armorHex: 0x166534, secondaryHex: 0x94a3b8, glowHex: 0x4ade80, glowCoreHex: 0xdcfce7 },
-  { armorHex: 0x581c87, secondaryHex: 0xe2e8f0, glowHex: 0xe879f9, glowCoreHex: 0xfaf5ff },
-  { armorHex: 0x334155, secondaryHex: 0x991b1b, glowHex: 0xef4444, glowCoreHex: 0xfee2e2 },
-  { armorHex: 0x9a3412, secondaryHex: 0xfdba74, glowHex: 0x38bdf8, glowCoreHex: 0xe0f2fe },
-  { armorHex: 0x0f766e, secondaryHex: 0xcbd5e1, glowHex: 0x2dd4bf, glowCoreHex: 0xccfbf1 },
-]
+function hashCode(str: string): number {
+  let h = 2166136261
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return Math.abs(h)
+}
 
-const PREFIXES = [
-  'APEX', 'VORTEX', 'TITAN', 'VIPER', 'KRAKEN', 'IRON', 'PHANTOM', 'RAZOR',
-  'ONYX', 'SOLAR', 'VENOM', 'STRIKER', 'HAVOC', 'ANVIL', 'DRAKE', 'SPECTRE',
-]
-const SPECIALTY_LIST: Specialty[] = [
-  'HEADHUNTER', 'HEAVY_BRAWLER', 'KICKBOXER', 'LEG_REAPER', 'GROUND_EXECUTIONER', 'COUNTER_ASSASSIN',
-]
-const HEAD_STYLES: HeadStyle[] = ['standard', 'cyclops', 'crowned']
-const PAULDRON_STYLES: PauldronStyle[] = ['standard', 'heavy_bulk', 'sleek']
-const BACK_STYLES: BackStyle[] = ['vents', 'fins', 'reactor']
+function buildWorldRoster(fightersPerCountry = 5): Participant[] {
+  const countries = (rawCountries as RawFlagCountry[])
+    .filter((c) => c.iso && UN_193_ISO2.has(c.code.toLowerCase()))
+    // Put Kenya first so your default arena bout always showcases KEN-01 NJOROGE
+    .sort((a, b) => (a.code === 'ke' ? -1 : b.code === 'ke' ? 1 : a.name.localeCompare(b.name)))
 
-function buildParticipantRoster(total = 100): Participant[] {
-  const roster: Participant[] = NAMED_FIGHTERS.map(createParticipant)
-  let seed = 1337
-  const rand = () => {
-    seed = (seed * 16807) % 2147483647
-    return (seed - 1) / 2147483646
+  const roster: Participant[] = []
+
+  for (const country of countries) {
+    const code = country.code.toLowerCase()
+    const continent = country.continent || 'Europe'
+    const custom = CUSTOM_SQUADS[code]
+    const pool = CONTINENT_NAME_POOLS[continent] ?? CONTINENT_NAME_POOLS.Europe
+    const seed = hashCode(code)
+
+    for (let idx = 0; idx < fightersPerCountry; idx++) {
+      const squadNumber = idx + 1
+      const sil = SQUAD_SILHOUETTES[idx % SQUAD_SILHOUETTES.length]
+      const fighterName = custom?.[idx] ?? pool[(seed + idx * 3) % pool.length]
+      const specialty = SPECIALTY_ROTATION[(seed + idx) % SPECIALTY_ROTATION.length]
+
+      roster.push(
+        createParticipant({
+          id: `${code}_${String(squadNumber).padStart(2, '0')}`,
+          name: fighterName,
+          countryCode: code,
+          countryName: country.name,
+          continent,
+          squadNumber,
+          tier: sil.defaultTier,
+          specialty,
+          palette: {
+            headStyle: sil.headStyle,
+            pauldronStyle: sil.pauldronStyle,
+            backStyle: sil.backStyle,
+            emblemType: sil.emblemType,
+            hasTacticalStripes: sil.hasTacticalStripes,
+            flagIso2: code,
+            invertAccent: sil.invertAccent,
+          },
+        })
+      )
+    }
   }
 
-  for (let i = roster.length; i < total; i++) {
-    const spec = SPECIALTY_LIST[i % SPECIALTY_LIST.length]
-    const pal = PROCEDURAL_PALETTES[i % PROCEDURAL_PALETTES.length]
-    const code = `${PREFIXES[i % PREFIXES.length]}-${String(i + 1).padStart(2, '0')}`
-
-    roster.push(
-      createParticipant({
-        id: `bot_${i + 1}`,
-        name: code,
-        specialty: spec,
-        palette: {
-          ...pal,
-          hasTacticalStripes: rand() > 0.5,
-          emblemType: rand() > 0.5 ? 'shield' : 'chevron',
-          headStyle: HEAD_STYLES[Math.floor(rand() * HEAD_STYLES.length)],
-          pauldronStyle: PAULDRON_STYLES[Math.floor(rand() * PAULDRON_STYLES.length)],
-          backStyle: BACK_STYLES[Math.floor(rand() * BACK_STYLES.length)],
-        },
-      })
-    )
-  }
   return roster
 }
 
-export const PARTICIPANTS: Participant[] = buildParticipantRoster(100)
+export const PARTICIPANTS: Participant[] = buildWorldRoster(5)
 
 // Backward-compatible export for testbed/action pages
 export const CHARACTERS: Record<string, BoxerArchetype> = {
   agile: PARTICIPANTS[0].archetype,
-  slugger: PARTICIPANTS[1].archetype,
+  slugger: PARTICIPANTS[5].archetype,
 }
