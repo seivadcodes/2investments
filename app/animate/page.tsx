@@ -412,6 +412,7 @@ function autoClassifyMove(
 
   const isExplicitKick = /kick|roundhouse|sweep|knee/.test(lower)
   const isExplicitPunch = /punch|fist|jab|cross|hook|uppercut|box|fight/.test(lower)
+  const isAcrobatic = /flip|cartwheel|backflip|somersault|tornado|spin/.test(lower)
 
   let category =
     strikeLimb.includes('Foot') && !isExplicitPunch
@@ -432,6 +433,7 @@ function autoClassifyMove(
   else if (/knockdown|fall|ko|death/.test(lower)) category = 'knockdown'
   else if (/hit|react|hurt|stagger/.test(lower)) category = 'hit_react'
   else if (/taunt|victory|idle/.test(lower)) category = 'taunt'
+  else if (isAcrobatic) category = 'dodge'
 
   if (category === 'combo') tags.add('combo')
   if (durationSec <= 0.65) tags.add('snappy')
@@ -441,7 +443,7 @@ function autoClassifyMove(
   if (maxHipTwist > 0.75) tags.add('power')
   else tags.add('technical')
 
-  if (/spin|flying|jump|tornado|backflip/.test(lower)) tags.add('flashy')
+  if (isAcrobatic || /flying|jump/.test(lower)) tags.add('flashy')
   if (/brawl|haymaker|wild|street|fight/.test(lower)) tags.add('brawler')
   if (strikeLimb.startsWith('left')) tags.add('lead_side')
   else tags.add('rear_side')
@@ -452,7 +454,8 @@ function autoClassifyMove(
 /** Parse a Mixamo .fbx clip and retarget sampled frames into BoxerRig Keyframe[] */
 async function importMixamoFbxToKeyframes(
   file: File,
-  rig: BoxerRig
+  rig: BoxerRig,
+  clampInPlaceTravel = true
 ): Promise<{
   durationSec: number
   keyframes: Keyframe[]
@@ -485,8 +488,12 @@ async function importMixamoFbxToKeyframes(
   rig.root.position.set(0, 0, 0)
   rig.root.rotation.set(0, 0, 0)
 
+  // LoopOnce + clampWhenFinished prevents mixer.setTime(duration) from wrapping back to t = 0
   const mixer = new THREE.AnimationMixer(fbx)
-  mixer.clipAction(clip).play()
+  const action = mixer.clipAction(clip)
+  action.setLoop(THREE.LoopOnce, 1)
+  action.clampWhenFinished = true
+  action.play()
 
   mixer.setTime(0)
   fbx.updateMatrixWorld(true)
@@ -547,12 +554,12 @@ async function importMixamoFbxToKeyframes(
   const boxerShin = Math.max(0.05, rig.archetype.shinLen - 0.032)
   const boxerLegReach = boxerThigh + boxerShin
 
-  const sampleCount = Math.min(48, Math.max(12, Math.round(clip.duration * 16)))
+  const sampleCount = Math.min(48, Math.max(14, Math.round(clip.duration * 18)))
   const keyframes: Keyframe[] = []
 
   const leftFootPts: THREE.Vector3[] = []
   const rightFootPts: THREE.Vector3[] = []
-  const limbTraj: Record<StrikeLimb, THREE.Vector3[]> = {
+  const limbStrikeScores: Record<StrikeLimb, number[]> = {
     leftFist: [],
     rightFist: [],
     leftFoot: [],
@@ -561,7 +568,8 @@ async function importMixamoFbxToKeyframes(
 
   for (let i = 0; i < sampleCount; i++) {
     const u = round3(i / (sampleCount - 1))
-    mixer.setTime(u * clip.duration)
+    const sampleTime = Math.min(clip.duration * 0.9999, u * clip.duration)
+    mixer.setTime(sampleTime)
     fbx.updateMatrixWorld(true)
 
     const p = defaultIdlePose()
@@ -711,9 +719,10 @@ async function importMixamoFbxToKeyframes(
         z: round3(rig.leftShoulder.rotation.z),
       }
       p.leftElbowX = round3(rig.leftElbow.rotation.x)
-      limbTraj.leftFist.push(mWr)
+      // Extension relative to chest for accurate punch peak detection
+      limbStrikeScores.leftFist.push(mWr.distanceTo(chest))
     } else {
-      limbTraj.leftFist.push(new THREE.Vector3())
+      limbStrikeScores.leftFist.push(0)
     }
 
     if (rRArm && rRFore && rRHand) {
@@ -735,18 +744,20 @@ async function importMixamoFbxToKeyframes(
         z: round3(rig.rightShoulder.rotation.z),
       }
       p.rightElbowX = round3(rig.rightElbow.rotation.x)
-      limbTraj.rightFist.push(mWr)
+      limbStrikeScores.rightFist.push(mWr.distanceTo(chest))
     } else {
-      limbTraj.rightFist.push(new THREE.Vector3())
+      limbStrikeScores.rightFist.push(0)
     }
 
     // 5. Legs via analytical Pole-Vector 2-Bone IK + Exact World-Quaternion Flat-Foot Ankle
+    let lAnkleRigY = restLeftAnkleY
     if (rLUpLeg && rLLeg && rLFoot) {
       const mHp = toRigSpace(rLUpLeg)
       const mKn = toRigSpace(rLLeg)
       const mAn = toRigSpace(rLFoot)
+      lAnkleRigY = mAn.y
       leftFootPts.push(mAn.clone())
-      limbTraj.leftFoot.push(mAn.clone())
+      limbStrikeScores.leftFoot.push(mAn.distanceTo(hips) + Math.max(0, mAn.y - 0.35) * 0.6)
 
       const mReach = Math.max(0.01, mKn.distanceTo(mHp) + mAn.distanceTo(mKn))
       const legScale = boxerLegReach / mReach
@@ -772,15 +783,17 @@ async function importMixamoFbxToKeyframes(
       p.leftAnkleX = solveExactAnkleX(rig.leftKnee, desiredPitch)
     } else {
       leftFootPts.push(new THREE.Vector3())
-      limbTraj.leftFoot.push(new THREE.Vector3())
+      limbStrikeScores.leftFoot.push(0)
     }
 
+    let rAnkleRigY = restRightAnkleY
     if (rRUpLeg && rRLeg && rRFoot) {
       const mHp = toRigSpace(rRUpLeg)
       const mKn = toRigSpace(rRLeg)
       const mAn = toRigSpace(rRFoot)
+      rAnkleRigY = mAn.y
       rightFootPts.push(mAn.clone())
-      limbTraj.rightFoot.push(mAn.clone())
+      limbStrikeScores.rightFoot.push(mAn.distanceTo(hips) + Math.max(0, mAn.y - 0.35) * 0.6)
 
       const mReach = Math.max(0.01, mKn.distanceTo(mHp) + mAn.distanceTo(mKn))
       const legScale = boxerLegReach / mReach
@@ -806,11 +819,18 @@ async function importMixamoFbxToKeyframes(
       p.rightAnkleX = solveExactAnkleX(rig.rightKnee, desiredPitch)
     } else {
       rightFootPts.push(new THREE.Vector3())
-      limbTraj.rightFoot.push(new THREE.Vector3())
+      limbStrikeScores.rightFoot.push(0)
     }
 
+    // Unpin feet (`none`) whenever BOTH feet leave the mat (jumps, flips, aerial kicks)
+    const leftAirborne = lAnkleRigY > restLeftAnkleY + 0.11
+    const rightAirborne = rAnkleRigY > restRightAnkleY + 0.11
     const rawFoot: StanceFoot =
-      rLFoot && rRFoot ? (rLFoot.y <= rRFoot.y ? 'left' : 'right') : 'left'
+      leftAirborne && rightAirborne
+        ? 'none'
+        : lAnkleRigY <= rAnkleRigY
+          ? 'left'
+          : 'right'
 
     keyframes.push({
       id: `mixamo_${i}`,
@@ -820,27 +840,47 @@ async function importMixamoFbxToKeyframes(
     })
   }
 
-  // Lock stanceFoot to whichever foot stays planted across the move
-  const calcFootTravel = (pts: THREE.Vector3[]) => {
-    if (pts.length < 2) return 0
-    let travel = 0
-    let maxLift = 0
-    const baseY = pts[0].y
-    for (let i = 1; i < pts.length; i++) {
-      travel += pts[i].distanceTo(pts[i - 1])
-      maxLift = Math.max(maxLift, pts[i].y - baseY)
+  // Normalize excessive root XZ travel (e.g., non-In-Place Mixamo flips moving 5m across the floor)
+  // while keeping 100% of vertical jump height (hipPos.y) intact!
+  if (clampInPlaceTravel && keyframes.length > 1) {
+    const maxAllowedXZ = 1.05
+    let maxHoriz = 0
+    for (const kf of keyframes) {
+      maxHoriz = Math.max(maxHoriz, Math.hypot(kf.pose.hipPos.x, kf.pose.hipPos.z))
     }
-    return travel + maxLift * 2
-  }
-  const leftTravel = calcFootTravel(leftFootPts)
-  const rightTravel = calcFootTravel(rightFootPts)
-  if (leftTravel < 0.16 && rightTravel > leftTravel * 1.35) {
-    keyframes.forEach((kf) => (kf.stanceFoot = 'left'))
-  } else if (rightTravel < 0.16 && leftTravel > rightTravel * 1.35) {
-    keyframes.forEach((kf) => (kf.stanceFoot = 'right'))
+    if (maxHoriz > maxAllowedXZ) {
+      const xzScale = maxAllowedXZ / maxHoriz
+      for (const kf of keyframes) {
+        kf.pose.hipPos.x = round3(kf.pose.hipPos.x * xzScale)
+        kf.pose.hipPos.z = round3(kf.pose.hipPos.z * xzScale)
+      }
+    }
   }
 
-  // Auto-detect peak strike limb and impactU from interior frames (excludes end-of-clip settle)
+  // Only lock a single stanceFoot across the whole clip if the fighter never leaves the ground
+  const hasAirbornePhase = keyframes.some((kf) => kf.stanceFoot === 'none')
+  if (!hasAirbornePhase) {
+    const calcFootTravel = (pts: THREE.Vector3[]) => {
+      if (pts.length < 2) return 0
+      let travel = 0
+      let maxLift = 0
+      const baseY = pts[0].y
+      for (let i = 1; i < pts.length; i++) {
+        travel += pts[i].distanceTo(pts[i - 1])
+        maxLift = Math.max(maxLift, pts[i].y - baseY)
+      }
+      return travel + maxLift * 2
+    }
+    const leftTravel = calcFootTravel(leftFootPts)
+    const rightTravel = calcFootTravel(rightFootPts)
+    if (leftTravel < 0.16 && rightTravel > leftTravel * 1.35) {
+      keyframes.forEach((kf) => (kf.stanceFoot = 'left'))
+    } else if (rightTravel < 0.16 && leftTravel > rightTravel * 1.35) {
+      keyframes.forEach((kf) => (kf.stanceFoot = 'right'))
+    }
+  }
+
+  // Auto-detect peak strike limb and impactU from body-relative limb extension
   const lowerName = file.name.toLowerCase()
   const isPunchName = /punch|fist|jab|cross|hook|uppercut|box|fight/.test(lowerName)
   const candidateLimbs: StrikeLimb[] = isPunchName
@@ -852,14 +892,10 @@ async function importMixamoFbxToKeyframes(
   let bestIdx = Math.floor(sampleCount * 0.5)
 
   candidateLimbs.forEach((limb) => {
-    const pts = limbTraj[limb]
-    for (let i = 1; i < pts.length - 1; i++) {
-      const speed = pts[i].distanceTo(pts[i - 1])
-      const heightBonus = limb.includes('Foot') ? Math.max(0, pts[i].y - 0.35) * 0.4 : 0
-      const forwardBonus = Math.max(0, pts[i].z - 0.25) * 0.25
-      const score = speed + heightBonus + forwardBonus
-      if (score > bestScore) {
-        bestScore = score
+    const scores = limbStrikeScores[limb]
+    for (let i = 1; i < scores.length - 1; i++) {
+      if (scores[i] > bestScore) {
+        bestScore = scores[i]
         bestLimb = limb
         bestIdx = i
       }
@@ -892,6 +928,22 @@ function lerpVec3(a: Vec3, b: Vec3, t: number): Vec3 {
   }
 }
 
+const _slerpEA = new THREE.Euler()
+const _slerpEB = new THREE.Euler()
+const _slerpQA = new THREE.Quaternion()
+const _slerpQB = new THREE.Quaternion()
+
+/** Interpolates 3-axis Euler angles via Quaternion SLERP so 360-degree flips never wrap backwards */
+function slerpEulerVec3(a: Vec3, b: Vec3, t: number): Vec3 {
+  _slerpEA.set(a.x, a.y, a.z, 'XYZ')
+  _slerpEB.set(b.x, b.y, b.z, 'XYZ')
+  _slerpQA.setFromEuler(_slerpEA)
+  _slerpQB.setFromEuler(_slerpEB)
+  _slerpQA.slerp(_slerpQB, t)
+  _slerpEA.setFromQuaternion(_slerpQA, 'XYZ')
+  return { x: _slerpEA.x, y: _slerpEA.y, z: _slerpEA.z }
+}
+
 function interpolateKeyframes(
   kfs: Keyframe[],
   u: number
@@ -918,18 +970,18 @@ function interpolateKeyframes(
         stanceFoot: rawT < 0.5 ? a.stanceFoot : b.stanceFoot,
         pose: {
           hipPos: lerpVec3(a.pose.hipPos, b.pose.hipPos, t),
-          hips: lerpVec3(a.pose.hips, b.pose.hips, t),
-          lowerSpine: lerpVec3(a.pose.lowerSpine, b.pose.lowerSpine, t),
-          chest: lerpVec3(a.pose.chest, b.pose.chest, t),
-          neck: lerpVec3(a.pose.neck, b.pose.neck, t),
-          leftShoulder: lerpVec3(a.pose.leftShoulder, b.pose.leftShoulder, t),
+          hips: slerpEulerVec3(a.pose.hips, b.pose.hips, t),
+          lowerSpine: slerpEulerVec3(a.pose.lowerSpine, b.pose.lowerSpine, t),
+          chest: slerpEulerVec3(a.pose.chest, b.pose.chest, t),
+          neck: slerpEulerVec3(a.pose.neck, b.pose.neck, t),
+          leftShoulder: slerpEulerVec3(a.pose.leftShoulder, b.pose.leftShoulder, t),
           leftElbowX: THREE.MathUtils.lerp(a.pose.leftElbowX, b.pose.leftElbowX, t),
-          rightShoulder: lerpVec3(a.pose.rightShoulder, b.pose.rightShoulder, t),
+          rightShoulder: slerpEulerVec3(a.pose.rightShoulder, b.pose.rightShoulder, t),
           rightElbowX: THREE.MathUtils.lerp(a.pose.rightElbowX, b.pose.rightElbowX, t),
-          leftHip: lerpVec3(a.pose.leftHip, b.pose.leftHip, t),
+          leftHip: slerpEulerVec3(a.pose.leftHip, b.pose.leftHip, t),
           leftKneeX: THREE.MathUtils.lerp(a.pose.leftKneeX, b.pose.leftKneeX, t),
           leftAnkleX: THREE.MathUtils.lerp(a.pose.leftAnkleX, b.pose.leftAnkleX, t),
-          rightHip: lerpVec3(a.pose.rightHip, b.pose.rightHip, t),
+          rightHip: slerpEulerVec3(a.pose.rightHip, b.pose.rightHip, t),
           rightKneeX: THREE.MathUtils.lerp(a.pose.rightKneeX, b.pose.rightKneeX, t),
           rightAnkleX: THREE.MathUtils.lerp(a.pose.rightAnkleX, b.pose.rightAnkleX, t),
         },
@@ -983,6 +1035,7 @@ export default function UrcAnimatorPage() {
   const [duration, setDuration] = useState(0.65)
   const [impactU, setImpactU] = useState(0.5)
   const [strikeLimb, setStrikeLimb] = useState<StrikeLimb>('leftFist')
+  const [inPlaceClamp, setInPlaceClamp] = useState(true)
   const [u, setU] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(0.5)
@@ -1132,7 +1185,7 @@ export default function UrcAnimatorPage() {
         strikeLimb: detLimb,
         category: detCat,
         tags: detTags,
-      } = await importMixamoFbxToKeyframes(file, rigRef.current)
+      } = await importMixamoFbxToKeyframes(file, rigRef.current, inPlaceClamp)
 
       const cleanName = file.name
         .replace(/\.fbx$/i, '')
@@ -1592,9 +1645,17 @@ export default function UrcAnimatorPage() {
             <span className="text-[10px] font-black tracking-[0.2em] text-amber-400 uppercase">
               URC KEYFRAME ANIMATOR
             </span>
-            <span className="text-[10px] font-mono text-slate-400">
-              {keyframes.length} KFs
-            </span>
+            <button
+              onClick={() => setInPlaceClamp((v) => !v)}
+              className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                inPlaceClamp
+                  ? 'bg-sky-500/20 text-sky-300 border-sky-400/40'
+                  : 'bg-slate-800 text-slate-400 border-white/10'
+              }`}
+              title="Caps non-In-Place Mixamo horizontal travel to 1.05m while keeping jump height"
+            >
+              In-Place Clamp: {inPlaceClamp ? 'ON' : 'OFF'}
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1802,13 +1863,13 @@ export default function UrcAnimatorPage() {
         <div className="space-y-3 overflow-y-auto pr-1 flex-1">
           {activeGroup === 'hips' && (
             <>
-              <SliderRow label="Hip Pos X" value={currentPose.hipPos.x} min={-0.6} max={0.6} onChange={(v) => updatePose((p) => { p.hipPos.x = v })} />
-              <SliderRow label="Hip Pos Y (Height)" value={currentPose.hipPos.y} min={0.24} max={1.2} onChange={(v) => updatePose((p) => { p.hipPos.y = v })} />
-              <SliderRow label="Hip Pos Z (Step)" value={currentPose.hipPos.z} min={-0.6} max={0.8} onChange={(v) => updatePose((p) => { p.hipPos.z = v })} />
+              <SliderRow label="Hip Pos X" value={currentPose.hipPos.x} min={-1.5} max={1.5} onChange={(v) => updatePose((p) => { p.hipPos.x = v })} />
+              <SliderRow label="Hip Pos Y (Height)" value={currentPose.hipPos.y} min={0.24} max={2.2} onChange={(v) => updatePose((p) => { p.hipPos.y = v })} />
+              <SliderRow label="Hip Pos Z (Step)" value={currentPose.hipPos.z} min={-1.5} max={1.5} onChange={(v) => updatePose((p) => { p.hipPos.z = v })} />
               <div className="border-t border-white/10 pt-2" />
-              <SliderRow label="Hips Rot X (Pitch)" value={currentPose.hips.x} min={-1.8} max={1.8} onChange={(v) => updatePose((p) => { p.hips.x = v })} />
-              <SliderRow label="Hips Rot Y (Twist)" value={currentPose.hips.y} min={-2.5} max={2.5} onChange={(v) => updatePose((p) => { p.hips.y = v })} />
-              <SliderRow label="Hips Rot Z (Lean)" value={currentPose.hips.z} min={-1.5} max={1.5} onChange={(v) => updatePose((p) => { p.hips.z = v })} />
+              <SliderRow label="Hips Rot X (Pitch)" value={currentPose.hips.x} min={-3.14} max={3.14} onChange={(v) => updatePose((p) => { p.hips.x = v })} />
+              <SliderRow label="Hips Rot Y (Twist)" value={currentPose.hips.y} min={-3.14} max={3.14} onChange={(v) => updatePose((p) => { p.hips.y = v })} />
+              <SliderRow label="Hips Rot Z (Lean)" value={currentPose.hips.z} min={-3.14} max={3.14} onChange={(v) => updatePose((p) => { p.hips.z = v })} />
             </>
           )}
 
@@ -1830,9 +1891,9 @@ export default function UrcAnimatorPage() {
 
           {activeGroup === 'leftArm' && (
             <>
-              <SliderRow label="L-Shoulder X" value={currentPose.leftShoulder.x} min={-3.1} max={1.6} onChange={(v) => updatePose((p) => { p.leftShoulder.x = v })} />
-              <SliderRow label="L-Shoulder Y" value={currentPose.leftShoulder.y} min={-2.0} max={2.0} onChange={(v) => updatePose((p) => { p.leftShoulder.y = v })} />
-              <SliderRow label="L-Shoulder Z" value={currentPose.leftShoulder.z} min={-2.0} max={2.5} onChange={(v) => updatePose((p) => { p.leftShoulder.z = v })} />
+              <SliderRow label="L-Shoulder X" value={currentPose.leftShoulder.x} min={-3.14} max={3.14} onChange={(v) => updatePose((p) => { p.leftShoulder.x = v })} />
+              <SliderRow label="L-Shoulder Y" value={currentPose.leftShoulder.y} min={-3.14} max={3.14} onChange={(v) => updatePose((p) => { p.leftShoulder.y = v })} />
+              <SliderRow label="L-Shoulder Z" value={currentPose.leftShoulder.z} min={-3.14} max={3.14} onChange={(v) => updatePose((p) => { p.leftShoulder.z = v })} />
               <div className="border-t border-white/10 pt-2" />
               <SliderRow label="L-Elbow Bend (X)" value={currentPose.leftElbowX} min={-2.6} max={0.1} onChange={(v) => updatePose((p) => { p.leftElbowX = v })} />
             </>
@@ -1840,9 +1901,9 @@ export default function UrcAnimatorPage() {
 
           {activeGroup === 'rightArm' && (
             <>
-              <SliderRow label="R-Shoulder X" value={currentPose.rightShoulder.x} min={-3.1} max={1.6} onChange={(v) => updatePose((p) => { p.rightShoulder.x = v })} />
-              <SliderRow label="R-Shoulder Y" value={currentPose.rightShoulder.y} min={-2.0} max={2.0} onChange={(v) => updatePose((p) => { p.rightShoulder.y = v })} />
-              <SliderRow label="R-Shoulder Z" value={currentPose.rightShoulder.z} min={-2.5} max={2.0} onChange={(v) => updatePose((p) => { p.rightShoulder.z = v })} />
+              <SliderRow label="R-Shoulder X" value={currentPose.rightShoulder.x} min={-3.14} max={3.14} onChange={(v) => updatePose((p) => { p.rightShoulder.x = v })} />
+              <SliderRow label="R-Shoulder Y" value={currentPose.rightShoulder.y} min={-3.14} max={3.14} onChange={(v) => updatePose((p) => { p.rightShoulder.y = v })} />
+              <SliderRow label="R-Shoulder Z" value={currentPose.rightShoulder.z} min={-3.14} max={3.14} onChange={(v) => updatePose((p) => { p.rightShoulder.z = v })} />
               <div className="border-t border-white/10 pt-2" />
               <SliderRow label="R-Elbow Bend (X)" value={currentPose.rightElbowX} min={-2.6} max={0.1} onChange={(v) => updatePose((p) => { p.rightElbowX = v })} />
             </>

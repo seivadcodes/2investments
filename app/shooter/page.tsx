@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
-import { AnimState, BoxerRig } from '../../boxing/types'
+import { BoxerRig } from '../../boxing/types'
 import { Participant, PARTICIPANTS } from '../../boxing/characters'
 import { buildBoxer } from '../../boxing/buildBoxer'
 import { getBotPortrait } from '../../boxing/botPortraits'
@@ -12,17 +12,12 @@ import {
   FootPinState,
   pinStanceFootAndGround,
 } from '../../boxing/ik'
-import {
-  applyBoxerPose,
-  applyKnockdownFallPose,
-  applyTechnicalStandUpPose,
-} from '../../boxing/animations'
+import { applyKnockdownFallPose } from '../../boxing/animations'
 import {
   applyKeyframedMove,
-  initCustomAnimationLibrary,
+  CustomManifestEntry,
   LoadedCustomClip,
-  pickCustomClipForAction,
-  preloadClipsForFighters,
+  scoreClipForFighter,
 } from '../../boxing/customClipPlayer'
 import { ArenaRecorder } from '../../boxing/arenaRecorder'
 import {
@@ -45,7 +40,7 @@ const CANVAS_Y = 0.25
 const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
 const ARENA_RADIUS = 4.5
 const RING_WALK_LIMIT = 3.25
-const PREFIGHT_DURATION = 2.4
+const PREFIGHT_DURATION = 2.0
 
 const FORMAT_CYCLE: TournamentFormat[] = [
   'bracket_8',
@@ -100,6 +95,12 @@ const FORMAT_CHOICES: {
   },
 ]
 
+type ClipRole = 'idle' | 'walk' | 'knockdown' | 'combat'
+
+interface CategorizedClip extends LoadedCustomClip {
+  role: ClipRole
+}
+
 interface StrikeSpec {
   duration: number
   staminaCost: number
@@ -113,168 +114,17 @@ interface StrikeSpec {
   hitsDowned?: boolean
 }
 
-const STRIKE_SPECS: Partial<Record<AnimState, StrikeSpec>> = {
-  power_jab: {
-    duration: 0.34,
-    staminaCost: 7,
-    damage: 6,
-    hitStop: 0.024,
-    target: 'head',
-    hand: 'left',
-    severity: 'light',
-    windows: [[0.14, 0.38]],
-  },
-  jab_cross: {
-    duration: 0.5,
-    staminaCost: 14,
-    damage: 9,
-    hitStop: 0.036,
-    target: 'head',
-    hand: 'both',
-    severity: 'heavy',
-    windows: [
-      [0.1, 0.28],
-      [0.36, 0.58],
-    ],
-  },
-  combo_123: {
-    duration: 0.68,
-    staminaCost: 20,
-    damage: 6,
-    hitStop: 0.038,
-    target: 'head',
-    hand: 'both',
-    severity: 'heavy',
-    windows: [
-      [0.08, 0.22],
-      [0.3, 0.45],
-      [0.58, 0.78],
-    ],
-  },
-  combo_body_head: {
-    duration: 0.88,
-    staminaCost: 24,
-    damage: 6,
-    hitStop: 0.044,
-    target: 'head',
-    hand: 'both',
-    severity: 'crushing',
-    windows: [
-      [0.08, 0.2],
-      [0.26, 0.38],
-      [0.48, 0.62],
-      [0.72, 0.88],
-    ],
-  },
-  slip_hook: {
-    duration: 0.46,
-    staminaCost: 13,
-    damage: 13,
-    hitStop: 0.044,
-    target: 'head',
-    hand: 'left',
-    severity: 'crushing',
-    windows: [[0.28, 0.54]],
-  },
-  check_hook: {
-    duration: 0.38,
-    staminaCost: 12,
-    damage: 11,
-    hitStop: 0.036,
-    target: 'head',
-    hand: 'left',
-    severity: 'heavy',
-    windows: [[0.22, 0.48]],
-  },
-  overhand_right: {
-    duration: 0.48,
-    staminaCost: 18,
-    damage: 21,
-    hitStop: 0.056,
-    target: 'head',
-    hand: 'right',
-    severity: 'crushing',
-    windows: [[0.26, 0.52]],
-  },
-  body_hook: {
-    duration: 0.42,
-    staminaCost: 13,
-    damage: 13,
-    hitStop: 0.04,
-    target: 'body',
-    hand: 'left',
-    severity: 'heavy',
-    windows: [[0.24, 0.48]],
-  },
-  gut_punch: {
-    duration: 0.38,
-    staminaCost: 13,
-    damage: 16,
-    hitStop: 0.048,
-    target: 'body',
-    hand: 'right',
-    severity: 'crushing',
-    windows: [[0.2, 0.48]],
-  },
-  uppercut: {
-    duration: 0.42,
-    staminaCost: 16,
-    damage: 19,
-    hitStop: 0.052,
-    target: 'head',
-    hand: 'right',
-    severity: 'crushing',
-    windows: [[0.24, 0.5]],
-  },
-  roundhouse_kick: {
-    duration: 0.65,
-    staminaCost: 18,
-    damage: 24,
-    hitStop: 0.062,
-    target: 'head',
-    hand: 'rightFoot',
-    severity: 'crushing',
-    windows: [[0.32, 0.56]],
-  },
-  front_kick: {
-    duration: 0.62,
-    staminaCost: 16,
-    damage: 22,
-    hitStop: 0.058,
-    target: 'head',
-    hand: 'rightFoot',
-    severity: 'crushing',
-    windows: [[0.28, 0.52]],
-  },
-  low_sweep: {
-    duration: 0.48,
-    staminaCost: 15,
-    damage: 11,
-    hitStop: 0.045,
-    target: 'legs',
-    hand: 'rightFoot',
-    severity: 'heavy',
-    windows: [[0.22, 0.54]],
-    tripsOnHit: true,
-  },
-  ground_pound: {
-    duration: 0.56,
-    staminaCost: 14,
-    damage: 14,
-    hitStop: 0.048,
-    target: 'head',
-    hand: 'both',
-    severity: 'crushing',
-    windows: [
-      [0.14, 0.36],
-      [0.54, 0.78],
-    ],
-    hitsDowned: true,
-  },
+function classifyClipRole(entry: CustomManifestEntry): ClipRole {
+  const cat = entry.category.toLowerCase()
+  const name = entry.moveName.toLowerCase()
+  if (cat === 'idle' || /\b(idle|guard|stance)\b/.test(name)) return 'idle'
+  if (cat === 'walk' || /\b(walk|step|strafe|advance|footwork)\b/.test(name)) return 'walk'
+  if (cat === 'knockdown' || /\b(knockdown|fall|ko|death)\b/.test(name)) return 'knockdown'
+  return 'combat'
 }
 
-/** Converts a saved Mixamo/Keyframe clip's metadata into a live combat StrikeSpec. */
-function buildStrikeSpecFromClip(clip: LoadedCustomClip): StrikeSpec | undefined {
+function buildStrikeSpecFromClip(clip: CategorizedClip): StrikeSpec | undefined {
+  if (clip.role !== 'combat') return undefined
   if (['dodge', 'block', 'taunt', 'hit_react'].includes(clip.category)) {
     return undefined
   }
@@ -304,14 +154,45 @@ function buildStrikeSpecFromClip(clip: LoadedCustomClip): StrikeSpec | undefined
 
   return {
     duration: clip.durationSec,
-    staminaCost: isCombo ? 20 : isKick ? 17 : isHeavy ? 16 : 9,
-    damage: isCombo ? 7 : isKick ? 22 : isHeavy ? 18 : 8,
-    hitStop: isHeavy || isKick ? 0.05 : 0.03,
+    staminaCost: isCombo ? 16 : isKick ? 14 : isHeavy ? 13 : 8,
+    damage: isCombo ? 8 : isKick ? 22 : isHeavy ? 18 : 10,
+    hitStop: isHeavy || isKick ? 0.05 : 0.032,
     target: 'head',
     hand,
     severity: isHeavy || isKick ? 'crushing' : 'heavy',
     windows,
     hitsDowned: clip.dummyDown,
+  }
+}
+
+async function fetchAllSavedMixamoClips(): Promise<CategorizedClip[]> {
+  try {
+    const res = await fetch('/animations/manifest.json', { cache: 'no-store' })
+    if (!res.ok) return []
+    const manifest: CustomManifestEntry[] = await res.json()
+    if (!Array.isArray(manifest) || manifest.length === 0) return []
+
+    const loaded = await Promise.all(
+      manifest.map(async (entry): Promise<CategorizedClip | null> => {
+        try {
+          const clipRes = await fetch(entry.file, { cache: 'no-store' })
+          if (!clipRes.ok) return null
+          const json = await clipRes.json()
+          if (!Array.isArray(json?.keyframes) || json.keyframes.length === 0) return null
+          return {
+            ...entry,
+            keyframes: json.keyframes,
+            role: classifyClipRole(entry),
+          }
+        } catch {
+          return null
+        }
+      })
+    )
+
+    return loaded.filter((c): c is CategorizedClip => c !== null)
+  } catch {
+    return []
   }
 }
 
@@ -326,16 +207,18 @@ interface FighterAgent {
   maxStamina: number
   headDamage: number
   bodyDamage: number
-  mode: AnimState
-  activeClip: LoadedCustomClip | null
+  activeClip: CategorizedClip | null
+  lastClipName: string
   activeStrikeSpec: StrikeSpec | undefined
+  isAdvancing: boolean
+  holdGuardPause: number
+  justAttacked: boolean
   actionTime: number
   actionDuration: number
   hitWindowsUsed: Set<number>
-  staggerProgress: number
-  staggerSide: 1 | -1
-  knockdownState: 'none' | 'falling' | 'down' | 'standing'
+  knockdownState: 'none' | 'falling' | 'down'
   knockdownTimer: number
+  knockdownClip: CategorizedClip | null
   slamPlayed: boolean
   recoilPitch: number
   recoilYaw: number
@@ -391,7 +274,7 @@ function buildFighterCard(p: Participant, portraitUrl: string, streak = 0): Figh
     maxHp: p.maxHp,
     stamina: 100,
     streak,
-    mode: 'idle_guard',
+    mode: 'waiting for mixamo clip',
   }
 }
 
@@ -411,115 +294,123 @@ function preventArmOverlap(rig: BoxerRig) {
   }
 }
 
-function pickWeighted<T>(items: [T, number][]): T {
-  const total = items.reduce((s, [, w]) => s + w, 0)
+function pickWeightedClip(clips: CategorizedClip[], profile: Participant, avoidName?: string): CategorizedClip {
+  const pool =
+    avoidName && clips.length > 1
+      ? clips.filter((c) => c.moveName !== avoidName)
+      : clips
+
+  const weighted = pool.map((clip) => ({
+    clip,
+    w: Math.max(0.1, scoreClipForFighter(clip, profile)),
+  }))
+
+  const total = weighted.reduce((s, item) => s + item.w, 0)
   let r = Math.random() * total
-  for (const [item, w] of items) {
-    r -= w
-    if (r <= 0) return item
+  for (const item of weighted) {
+    r -= item.w
+    if (r <= 0) return item.clip
   }
-  return items[0][0]
+  return weighted[0].clip
 }
 
-function setFighterAction(
+function assignMixamoClip(
   f: FighterAgent,
-  mode: AnimState,
-  duration?: number,
-  customClip: LoadedCustomClip | null = null
+  clip: CategorizedClip | null,
+  opts: { isAdvancing?: boolean; holdGuardPause?: number; overrideDuration?: number } = {}
 ) {
-  const clipSpec = customClip ? buildStrikeSpecFromClip(customClip) : undefined
-  const spec = customClip ? clipSpec : STRIKE_SPECS[mode]
-
-  f.mode = mode
-  f.activeClip = customClip
-  f.activeStrikeSpec = spec
+  f.activeClip = clip
+  f.isAdvancing = Boolean(opts.isAdvancing)
+  f.holdGuardPause = opts.holdGuardPause ?? 0
   f.actionTime = 0
-  f.actionDuration = customClip ? customClip.durationSec : (duration ?? spec?.duration ?? 0.4)
   f.hitWindowsUsed.clear()
-  if (spec) {
-    f.stamina = Math.max(0, f.stamina - spec.staminaCost)
+
+  if (!clip) {
+    f.activeStrikeSpec = undefined
+    f.actionDuration = 0.4
+    return
+  }
+
+  if (f.isAdvancing || f.holdGuardPause > 0 || clip.role !== 'combat') {
+    f.activeStrikeSpec = undefined
+    f.actionDuration = opts.overrideDuration ?? clip.durationSec
+  } else {
+    f.lastClipName = clip.moveName
+    f.activeStrikeSpec = buildStrikeSpecFromClip(clip)
+    f.actionDuration = opts.overrideDuration ?? clip.durationSec
+    if (f.activeStrikeSpec) {
+      f.stamina = Math.max(0, f.stamina - f.activeStrikeSpec.staminaCost)
+    }
   }
 }
 
-function decideNextAction(self: FighterAgent, opp: FighterAgent, dist: number) {
-  if (opp.knockdownState === 'down' || opp.knockdownState === 'falling') {
-    if (opp.hp > 0 && Math.random() > self.profile.mercy) {
-      if (dist > 1.05) {
-        setFighterAction(self, 'walk_natural', 0.24)
-      } else {
-        const clip = pickCustomClipForAction('ground_pound', self.profile, dist)
-        setFighterAction(self, 'ground_pound', 0.56, clip)
-      }
+/** Chooses the next action strictly from the loaded Mixamo clip pool. */
+function decideNextMixamoOnlyAction(
+  self: FighterAgent,
+  opp: FighterAgent,
+  dist: number,
+  allClips: CategorizedClip[]
+) {
+  if (allClips.length === 0) {
+    assignMixamoClip(self, null)
+    return
+  }
+
+  const idleClips = allClips.filter((c) => c.role === 'idle')
+  const walkClips = allClips.filter((c) => c.role === 'walk')
+  const rawCombat = allClips.filter((c) => c.role === 'combat')
+  const combatClips = rawCombat.length > 0 ? rawCombat : allClips
+
+  // 1. If opponent is down, only continue if we have a ground-enabled Mixamo clip
+  if (opp.knockdownState !== 'none') {
+    const groundClips = combatClips.filter((c) => c.dummyDown)
+    if (opp.hp > 0 && groundClips.length > 0 && Math.random() > self.profile.mercy) {
+      const chosen = pickWeightedClip(groundClips, self.profile)
+      assignMixamoClip(self, chosen)
       return
     }
-    setFighterAction(self, 'idle_guard', 0.4)
+    const restClip = idleClips[0] ?? combatClips[0]
+    assignMixamoClip(self, restClip, {
+      holdGuardPause: idleClips.length > 0 ? 0 : 0.4,
+      overrideDuration: 0.45,
+    })
     return
   }
 
-  const oppSpec = opp.activeStrikeSpec
-  const oppU = opp.actionDuration > 0 ? opp.actionTime / opp.actionDuration : 1
-
-  if (oppSpec && oppU > 0.04 && oppU < 0.4 && dist < 1.38 && self.stamina > 10) {
-    if (Math.random() < 0.45) {
-      const def = pickWeighted<AnimState>([
-        ['slip_hook', 2.4],
-        ['high_guard_block', 2.6],
-        ['roll_under', 2.0],
-        ['pull_back', 2.0],
-        ['parry_deflect', 2.0],
-      ])
-      const clip = pickCustomClipForAction(def, self.profile, dist)
-      setFighterAction(self, def, def === 'high_guard_block' ? 0.42 : undefined, clip)
-      return
+  // 2. Close distance if outside Mixamo strike range
+  const targetRange = self.activeClip?.targetDistanceM ?? 1.25
+  if (dist > Math.max(1.38, targetRange + 0.18)) {
+    if (walkClips.length > 0) {
+      const walk = pickWeightedClip(walkClips, self.profile)
+      assignMixamoClip(self, walk, { isAdvancing: true, overrideDuration: Math.min(walk.durationSec, 0.45) })
+    } else if (idleClips.length > 0) {
+      const idle = pickWeightedClip(idleClips, self.profile)
+      assignMixamoClip(self, idle, { isAdvancing: true, overrideDuration: 0.35 })
+    } else {
+      // Hold frame 0 of the upcoming Mixamo combat move while closing distance
+      const nextStrike = pickWeightedClip(combatClips, self.profile, self.lastClipName)
+      assignMixamoClip(self, nextStrike, { isAdvancing: true, holdGuardPause: 0.3, overrideDuration: 0.3 })
     }
-  }
-
-  if (self.stamina < 16) {
-    const recovery = pickWeighted<AnimState>([
-      ['idle_guard', 2.5],
-      ['strafe_left', 2],
-      ['strafe_right', 2],
-      ['high_guard_block', 2],
-    ])
-    setFighterAction(self, recovery, 0.45)
     return
   }
 
-  if (dist > 0.98 && dist < 1.65 && Math.random() < 0.72) {
-    const kickChoice = pickWeighted<AnimState>([
-      ['front_kick', (self.profile.moveWeights.front_kick ?? 2.4) * 1.5],
-      ['roundhouse_kick', (self.profile.moveWeights.roundhouse_kick ?? 2) * 1.3],
-      ['low_sweep', (self.profile.moveWeights.low_sweep ?? 1.5) * 1.1],
-      ['walk_natural', 1.2],
-    ])
-    const clip =
-      kickChoice === 'walk_natural'
-        ? null
-        : pickCustomClipForAction(kickChoice, self.profile, dist)
-    setFighterAction(self, kickChoice, STRIKE_SPECS[kickChoice]?.duration ?? 0.28, clip)
+  // 3. Brief guard recovery beat between exchanges (uses Mixamo idle if available, or u=0 guard hold)
+  if (self.justAttacked && (self.stamina < 18 || Math.random() < 0.35)) {
+    self.justAttacked = false
+    if (idleClips.length > 0) {
+      const idle = pickWeightedClip(idleClips, self.profile)
+      assignMixamoClip(self, idle, { overrideDuration: Math.min(idle.durationSec, 0.45) })
+    } else {
+      const nextStrike = pickWeightedClip(combatClips, self.profile, self.lastClipName)
+      assignMixamoClip(self, nextStrike, { holdGuardPause: 0.22, overrideDuration: 0.22 })
+    }
     return
   }
 
-  if (dist >= 1.65) {
-    setFighterAction(self, 'walk_natural', 0.3)
-    return
-  }
-
-  if (dist < 1.12 && (self.profile.moveWeights.gut_punch ?? 0) > 0 && Math.random() < 0.22) {
-    const clip = pickCustomClipForAction('gut_punch', self.profile, dist)
-    setFighterAction(self, 'gut_punch', STRIKE_SPECS.gut_punch?.duration ?? 0.38, clip)
-    return
-  }
-
-  const pool: [AnimState, number][] = (
-    Object.entries(self.profile.moveWeights) as [AnimState, number][]
-  ).filter(([, w]) => w > 0)
-  pool.push(['strafe_left', 0.9], ['strafe_right', 0.9])
-
-  const chosen = pickWeighted(pool)
-  const isLocomotion = chosen === 'strafe_left' || chosen === 'strafe_right' || chosen === 'walk_natural' || chosen === 'idle_guard'
-  const clip = isLocomotion ? null : pickCustomClipForAction(chosen, self.profile, dist)
-  setFighterAction(self, chosen, STRIKE_SPECS[chosen]?.duration ?? 0.36, clip)
+  // 4. Execute a saved Mixamo combat move
+  const chosen = pickWeightedClip(combatClips, self.profile, self.lastClipName)
+  self.justAttacked = true
+  assignMixamoClip(self, chosen)
 }
 
 function resolveBodySeparation(a: FighterAgent, b: FighterAgent) {
@@ -633,7 +524,7 @@ function BracketMatchBox({
   )
 }
 
-export default function UrcArenaPage() {
+export default function MixamoOnlyTestArenaPage() {
   const mountRef = useRef<HTMLDivElement>(null)
   const impactFlashRef = useRef<HTMLDivElement>(null)
 
@@ -649,10 +540,23 @@ export default function UrcArenaPage() {
   const [formatKey, setFormatKey] = useState<TournamentFormat>('bracket_8')
   const [isRecording, setIsRecording] = useState(false)
   const [recSeconds, setRecSeconds] = useState(0)
+  const [clipCount, setClipCount] = useState(0)
+  const [reloadStatus, setReloadStatus] = useState<string | null>(null)
+
+  const allClipsRef = useRef<CategorizedClip[]>([])
+
+  const reloadMixamoClips = async () => {
+    setReloadStatus('Loading...')
+    const clips = await fetchAllSavedMixamoClips()
+    allClipsRef.current = clips
+    setClipCount(clips.length)
+    setReloadStatus(`Loaded ${clips.length}`)
+    setTimeout(() => setReloadStatus(null), 1800)
+  }
 
   useEffect(() => {
     setMounted(true)
-    void initCustomAnimationLibrary()
+    void reloadMixamoClips()
   }, [])
 
   const tournamentRef = useRef<TournamentEngine | null>(null)
@@ -857,16 +761,18 @@ export default function UrcArenaPage() {
         maxStamina: 100,
         headDamage: 0,
         bodyDamage: 0,
-        mode: 'idle_guard',
         activeClip: null,
+        lastClipName: '',
         activeStrikeSpec: undefined,
+        isAdvancing: false,
+        holdGuardPause: 0,
+        justAttacked: false,
         actionTime: 0,
-        actionDuration: 0.35,
+        actionDuration: 0.4,
         hitWindowsUsed: new Set(),
-        staggerProgress: 0,
-        staggerSide: side === 'hero' ? 1 : -1,
         knockdownState: 'none',
         knockdownTimer: 0,
+        knockdownClip: null,
         slamPlayed: false,
         recoilPitch: 0,
         recoilYaw: 0,
@@ -881,7 +787,6 @@ export default function UrcArenaPage() {
     let rival = spawnAgent('rival', startBout.fighterB, 0.95, -Math.PI * 0.5, 0)
     let heroPortrait = getBotPortrait(hero.profile)
     let rivalPortrait = getBotPortrait(rival.profile)
-    void preloadClipsForFighters([hero.profile, rival.profile])
 
     let preFightTimer = PREFIGHT_DURATION
     let roundTime = 0
@@ -928,7 +833,6 @@ export default function UrcArenaPage() {
       rival = spawnAgent('rival', nextB, 0.95, -Math.PI * 0.5, rivalStreak)
       heroPortrait = getBotPortrait(hero.profile)
       rivalPortrait = getBotPortrait(rival.profile)
-      void preloadClipsForFighters([hero.profile, rival.profile])
 
       const snap = engine.getSnapshot()
       statusText = `${snap.roundLabel} — ${hero.profile.archetype.name} VS ${rival.profile.archetype.name}`
@@ -996,7 +900,7 @@ export default function UrcArenaPage() {
       spec.windows.forEach(([wStart, wEnd], idx) => {
         if (attacker.hitWindowsUsed.has(idx) || u < wStart || u > wEnd) return
 
-        const isBody = spec.target === 'body' || (attacker.mode === 'combo_body_head' && idx === 2)
+        const isBody = spec.target === 'body'
         const isLegs = spec.target === 'legs'
         const targetObj = isLegs
           ? defender.rig.leftKnee
@@ -1027,13 +931,11 @@ export default function UrcArenaPage() {
             _weaponPos.distanceTo(_guardB)
           )
 
-          const hurtRadius = spec.hitsDowned ? 0.55 : isLegs ? 0.42 : isBody ? 0.34 : 0.28
+          const hurtRadius = spec.hitsDowned ? 0.55 : isLegs ? 0.42 : isBody ? 0.34 : 0.32
+          const isDefending =
+            defender.activeClip?.category === 'block' || defender.activeClip?.category === 'dodge'
           const guardRadius =
-            defender.knockdownState !== 'none' || isLegs
-              ? 0
-              : defender.mode === 'high_guard_block'
-                ? 0.26
-                : 0.15
+            defender.knockdownState !== 'none' || isLegs ? 0 : isDefending ? 0.28 : 0.14
 
           const hitGuard = guardRadius > 0 && distToGuard <= guardRadius && distToGuard < distToHurt
           const hitClean = distToHurt <= hurtRadius
@@ -1041,10 +943,7 @@ export default function UrcArenaPage() {
 
           attacker.hitWindowsUsed.add(idx)
 
-          if (
-            defender.knockdownState === 'none' &&
-            (defender.mode === 'roll_under' || defender.mode === 'pull_back')
-          ) {
+          if (defender.knockdownState === 'none' && defender.activeClip?.category === 'dodge') {
             statusText = `${defender.profile.archetype.name} EVADES!`
             return
           }
@@ -1078,26 +977,23 @@ export default function UrcArenaPage() {
           cutIndex++
 
           if (defender.knockdownState === 'none') {
-            const recoilScale = blocked ? 0.35 : spec.severity === 'crushing' ? 1.45 : 0.9
-            defender.recoilPitchVel -= 10.5 * recoilScale
-            defender.recoilYawVel += (Math.random() > 0.5 ? 1 : -1) * 11.5 * recoilScale
+            const recoilScale = blocked ? 0.35 : spec.severity === 'crushing' ? 1.35 : 0.85
+            defender.recoilPitchVel -= 9.5 * recoilScale
+            defender.recoilYawVel += (Math.random() > 0.5 ? 1 : -1) * 10.5 * recoilScale
 
-            const push = blocked ? 0.06 : spec.severity === 'crushing' ? 0.22 : 0.11
+            const push = blocked ? 0.05 : spec.severity === 'crushing' ? 0.18 : 0.1
             defender.pin.worldPos.x += _dir.x * push
             defender.pin.worldPos.z += _dir.z * push
             defender.pin.lockedFootWorldPos.x += _dir.x * push
             defender.pin.lockedFootWorldPos.z += _dir.z * push
           }
 
-          if (!blocked && spec.severity !== 'light') {
-            defender.staggerProgress = 0.85
-            defender.staggerSide = Math.random() > 0.5 ? 1 : -1
-          }
-
           if (defender.hp <= 0) {
             if (defender.knockdownState === 'none') {
+              const koClips = allClipsRef.current.filter((c) => c.role === 'knockdown')
               defender.knockdownState = 'falling'
               defender.knockdownTimer = 0
+              defender.knockdownClip = koClips.length > 0 ? koClips[0] : null
               defender.slamPlayed = false
             }
             if (!pendingResult) {
@@ -1108,21 +1004,6 @@ export default function UrcArenaPage() {
               statusText = `URC KO! ${attacker.profile.archetype.name} ADVANCES!`
             }
             break
-          }
-
-          if (
-            !blocked &&
-            defender.knockdownState === 'none' &&
-            (spec.tripsOnHit ||
-              (spec.severity === 'crushing' &&
-                defender.hp < defender.maxHp * 0.45 &&
-                Math.random() < 0.35))
-          ) {
-            defender.knockdownState = 'falling'
-            defender.knockdownTimer = 0
-            defender.slamPlayed = false
-            slowMoTimer = 0.55
-            statusText = spec.tripsOnHit ? 'LEG SWEEP — DOWN!' : 'CRUSHING KNOCKDOWN!'
           }
           break
         }
@@ -1183,96 +1064,69 @@ export default function UrcArenaPage() {
       )
 
       const updateFighter = (f: FighterAgent, opp: FighterAgent) => {
+        const availableClips = allClipsRef.current
+
+        // Knockdown handling (uses Mixamo knockdown clip if saved, otherwise final KO pose)
         if (f.knockdownState !== 'none') {
           f.knockdownTimer += simDt
-          if (f.knockdownState === 'falling') {
-            const p = Math.min(1, f.knockdownTimer / 0.45)
+          if (f.knockdownClip) {
+            const p = Math.min(1, f.knockdownTimer / Math.max(0.3, f.knockdownClip.durationSec))
+            applyKeyframedMove(f.rig, p, f.knockdownClip, 0.4, 1)
+            enforceFloorContact(f.rig, FLOOR_SURFACE_Y, true)
+            if (p >= 0.8 && !f.slamPlayed) {
+              f.slamPlayed = true
+              director.onMatSlam(f.rig.root.position)
+            }
+          } else {
+            const p = f.knockdownState === 'falling' ? Math.min(1, f.knockdownTimer / 0.45) : 1
             applyKnockdownFallPose(f.rig, p)
             enforceFloorContact(f.rig, FLOOR_SURFACE_Y, true)
             if (p >= 0.85 && !f.slamPlayed) {
               f.slamPlayed = true
               director.onMatSlam(f.rig.root.position)
             }
-            if (p >= 1) {
-              f.knockdownState = 'down'
-              f.knockdownTimer = 0
-            }
-          } else if (f.knockdownState === 'down') {
-            applyKnockdownFallPose(f.rig, 1)
-            enforceFloorContact(f.rig, FLOOR_SURFACE_Y, true)
-            if (f.hp > 0 && f.knockdownTimer > 1.4) {
-              f.knockdownState = 'standing'
-              f.knockdownTimer = 0
-            }
-          } else if (f.knockdownState === 'standing') {
-            const p = Math.min(1, f.knockdownTimer / 1.25)
-            applyTechnicalStandUpPose(f.rig, p)
-            enforceFloorContact(f.rig, FLOOR_SURFACE_Y, true)
-            if (p >= 1) {
-              f.knockdownState = 'none'
-              f.stamina = Math.min(f.maxStamina, f.stamina + 30)
-              f.pin.hasLockedFoot = false
-              setFighterAction(f, 'idle_guard', 0.3)
-            }
+            if (p >= 1) f.knockdownState = 'down'
           }
           return
         }
 
         if (!f.activeStrikeSpec) {
-          f.stamina = Math.min(f.maxStamina, f.stamina + 20 * simDt)
+          f.stamina = Math.min(f.maxStamina, f.stamina + 22 * simDt)
         }
-        f.staggerProgress = Math.max(0, f.staggerProgress - 1.35 * simDt)
 
         f.actionTime += simDt
-        if (boutEndTimer <= 0) {
-          if (f.actionTime >= f.actionDuration) {
-            decideNextAction(f, opp, dist)
-          }
-        } else if (f.mode !== 'idle_guard') {
-          setFighterAction(f, 'idle_guard', 1.0)
+
+        // Pick next Mixamo clip if none active, library just loaded, or current clip finished
+        if (
+          boutEndTimer <= 0 &&
+          ((!f.activeClip && availableClips.length > 0) || f.actionTime >= f.actionDuration)
+        ) {
+          decideNextMixamoOnlyAction(f, opp, dist, availableClips)
         }
 
-        if (f.mode === 'walk_natural' && dist > 0.88) {
+        // Advance toward opponent when closing distance
+        if (f.isAdvancing && dist > 1.05) {
           const nx = (opp.pin.worldPos.x - f.pin.worldPos.x) / (dist || 1)
           const nz = (opp.pin.worldPos.z - f.pin.worldPos.z) / (dist || 1)
-          f.pin.worldPos.x += nx * 2.1 * simDt
-          f.pin.worldPos.z += nz * 2.1 * simDt
+          f.pin.worldPos.x += nx * 1.9 * simDt
+          f.pin.worldPos.z += nz * 1.9 * simDt
           f.pin.hasLockedFoot = false
         }
 
-        const spec = f.activeStrikeSpec
-        let strikeTarget: THREE.Vector3 | undefined
-        if (spec) {
-          const tObj = spec.target === 'body' ? opp.rig.bodyTarget : opp.rig.chinTarget
-          tObj.getWorldPosition(_targetPos)
-          strikeTarget = _targetPos.clone()
-        }
+        const blendRate = 1 - Math.exp(-38 * Math.max(simDt, 0.008))
+        let stanceFoot: 'left' | 'right' | 'none' = 'left'
 
-        const clampedT = spec ? Math.min(f.actionTime, f.actionDuration * 0.995) : f.actionTime
-        const isSnapKick = f.mode === 'front_kick' || f.mode === 'roundhouse_kick'
-        const blendRate = isSnapKick
-          ? 1 - Math.exp(-90 * Math.max(simDt, 0.008))
-          : 1 - Math.exp(-48 * Math.max(simDt, 0.008))
-
-        let stanceFoot: 'left' | 'right' | 'none'
         if (f.activeClip) {
-          const u = THREE.MathUtils.clamp(
-            f.actionTime / Math.max(0.05, f.actionDuration),
-            0,
-            1
-          )
+          const u =
+            f.holdGuardPause > 0
+              ? 0
+              : THREE.MathUtils.clamp(f.actionTime / Math.max(0.05, f.actionDuration), 0, 1)
           stanceFoot = applyKeyframedMove(f.rig, u, f.activeClip, blendRate, 1)
-        } else {
-          stanceFoot = applyBoxerPose(f.rig, clampedT, f.mode, blendRate, undefined, strikeTarget, {
-            staggerProgress: f.staggerProgress,
-            staggerSide: f.staggerSide,
-            fatigue: 1 - f.stamina / f.maxStamina,
-            stanceSign: 1,
-            animDuration: f.actionDuration,
-          })
         }
+
         preventArmOverlap(f.rig)
 
+        // Subtle physical head/chest recoil on impact
         const stiffness = 140
         const damping = 14
         f.recoilPitchVel += (-stiffness * f.recoilPitch - damping * f.recoilPitchVel) * simDt
@@ -1280,10 +1134,10 @@ export default function UrcArenaPage() {
         f.recoilPitch += f.recoilPitchVel * simDt
         f.recoilYaw += f.recoilYawVel * simDt
 
-        f.rig.chest.rotation.x += f.recoilPitch * 0.55
-        f.rig.chest.rotation.y += f.recoilYaw * 0.45
-        f.rig.neck.rotation.x += f.recoilPitch * 0.75
-        f.rig.neck.rotation.y += f.recoilYaw * 0.85
+        f.rig.chest.rotation.x += f.recoilPitch * 0.45
+        f.rig.chest.rotation.y += f.recoilYaw * 0.35
+        f.rig.neck.rotation.x += f.recoilPitch * 0.65
+        f.rig.neck.rotation.y += f.recoilYaw * 0.75
 
         const desiredYaw = Math.atan2(
           opp.pin.worldPos.x - f.pin.worldPos.x,
@@ -1363,7 +1217,9 @@ export default function UrcArenaPage() {
             maxHp: hero.maxHp,
             stamina: hero.stamina,
             streak: hero.streak,
-            mode: hero.activeClip ? hero.activeClip.moveName : hero.mode,
+            mode: hero.activeClip
+              ? `${hero.activeClip.moveName}${hero.isAdvancing ? ' (closing)' : ''}`
+              : 'no mixamo clips saved',
           },
           rival: {
             id: rival.profile.id,
@@ -1375,7 +1231,9 @@ export default function UrcArenaPage() {
             maxHp: rival.maxHp,
             stamina: rival.stamina,
             streak: rival.streak,
-            mode: rival.activeClip ? rival.activeClip.moveName : rival.mode,
+            mode: rival.activeClip
+              ? `${rival.activeClip.moveName}${rival.isAdvancing ? ' (closing)' : ''}`
+              : 'no mixamo clips saved',
           },
         })
       }
@@ -1431,6 +1289,21 @@ export default function UrcArenaPage() {
         }}
       />
 
+      {/* Empty Library Warning Banner */}
+      {!hudHidden && !setupOpen && clipCount === 0 && (
+        <div className="absolute top-28 left-1/2 -translate-x-1/2 z-20 bg-rose-950/90 border border-rose-400 rounded-xl px-4 py-2 text-xs text-rose-100 flex items-center gap-3 shadow-xl">
+          <span>
+            No saved Mixamo clips found in <code className="font-mono">public/animations/</code> yet.
+          </span>
+          <button
+            onClick={reloadMixamoClips}
+            className="px-2.5 py-1 rounded bg-amber-400 text-black font-black text-[11px]"
+          >
+            Reload Clips
+          </button>
+        </div>
+      )}
+
       {/* Format Selection & Bracket Setup Overlay */}
       {!hudHidden && setupOpen && (
         <div className="absolute inset-0 z-30 bg-slate-950/90 backdrop-blur-md p-4 md:p-6 flex flex-col justify-between overflow-y-auto">
@@ -1438,13 +1311,19 @@ export default function UrcArenaPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-[11px] font-black tracking-[0.22em] text-amber-400 uppercase">
-                  URC · ULTIMATE ROBOT CHAMPIONSHIP · TOURNAMENT SETUP
+                  URC · MIXAMO-ONLY TEST ARENA ({clipCount} SAVED CLIPS)
                 </div>
                 <div className="text-sm text-slate-300 mt-0.5">
-                  Pick a tournament format & fighter count below—bouts stay staged until you press Start.
+                  Fighters use strictly your saved Mixamo animations—no procedural strikes or movement.
                 </div>
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  onClick={reloadMixamoClips}
+                  className="px-3 py-2 rounded-lg text-xs font-black bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/50"
+                >
+                  {reloadStatus ?? `Reload Clips (${clipCount})`}
+                </button>
                 <button
                   onClick={startBoutFromSetup}
                   className="px-5 py-2 rounded-lg text-xs font-black bg-emerald-500 hover:bg-emerald-400 text-black uppercase tracking-wider shadow-lg"
@@ -1618,10 +1497,10 @@ export default function UrcArenaPage() {
           <div className="w-full max-w-3xl bg-slate-950/90 border border-amber-500/40 rounded-2xl p-6 shadow-2xl">
             <div className="text-center mb-4">
               <div className="text-[11px] font-bold tracking-[0.25em] text-amber-400 uppercase">
-                URC · {hud.formatLabel} · {hud.roundLabel}
+                MIXAMO-ONLY TEST · {hud.formatLabel} · {hud.roundLabel}
               </div>
               <div className="text-xs text-slate-400 mt-0.5">
-                BOUT #{hud.boutNumber} · FIGHTERS ENTERING CAGE
+                BOUT #{hud.boutNumber} · {clipCount} SAVED CLIPS IN POOL
               </div>
             </div>
 
@@ -1705,22 +1584,22 @@ export default function UrcArenaPage() {
                     style={{ width: `${hud.hero.stamina}%` }}
                   />
                 </div>
-                <div className="mt-1 text-[10px] uppercase tracking-widest text-slate-400 truncate">
-                  MOVE: {hud.hero.mode.replace(/_/g, ' ')}
+                <div className="mt-1 text-[10px] uppercase tracking-widest text-amber-300 truncate">
+                  MIXAMO CLIP: {hud.hero.mode.replace(/_/g, ' ')}
                 </div>
               </div>
             </div>
 
             <div className="flex flex-col items-center bg-black/75 backdrop-blur-md border border-amber-500/30 rounded-lg px-5 py-2 min-w-[260px]">
               <span className="text-[10px] uppercase tracking-widest text-amber-400 font-bold">
-                URC · {hud.roundLabel} · BOUT #{hud.boutNumber}
+                MIXAMO-ONLY · {clipCount} CLIPS · BOUT #{hud.boutNumber}
               </span>
               <span className="text-2xl font-mono font-bold">{formatClock(hud.roundTime)}</span>
               <span className="text-[11px] font-semibold text-white tracking-wide text-center">
                 {hud.statusText}
               </span>
               <span className="mt-1 text-[10px] uppercase tracking-wider text-sky-300 text-center">
-                {hud.upNextText} · {hud.remainingCount} BOTS IN POOL
+                {hud.upNextText}
               </span>
             </div>
 
@@ -1742,8 +1621,8 @@ export default function UrcArenaPage() {
                     style={{ width: `${hud.rival.stamina}%` }}
                   />
                 </div>
-                <div className="mt-1 text-right text-[10px] uppercase tracking-widest text-slate-400 truncate">
-                  MOVE: {hud.rival.mode.replace(/_/g, ' ')}
+                <div className="mt-1 text-right text-[10px] uppercase tracking-widest text-amber-300 truncate">
+                  MIXAMO CLIP: {hud.rival.mode.replace(/_/g, ' ')}
                 </div>
               </div>
               {mounted && hud.rival.portraitUrl && (
@@ -1766,6 +1645,13 @@ export default function UrcArenaPage() {
               {playing ? 'Pause' : 'Play'}
             </button>
             <button
+              onClick={reloadMixamoClips}
+              className="px-2.5 py-1 rounded-md text-xs font-black bg-amber-500 text-black"
+              title="Re-fetch public/animations/manifest.json after saving new clips"
+            >
+              {reloadStatus ?? `Reload Clips (${clipCount})`}
+            </button>
+            <button
               onClick={() => {
                 setSetupOpen((prev) => {
                   const next = !prev
@@ -1776,12 +1662,6 @@ export default function UrcArenaPage() {
               className="px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/50"
             >
               Setup & Bracket (B)
-            </button>
-            <button
-              onClick={cycleTournamentFormat}
-              className="px-2.5 py-1 rounded-md text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/50"
-            >
-              {hud.formatLabel} (T)
             </button>
             <button
               onClick={cycleEnvironment}

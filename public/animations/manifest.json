@@ -1,0 +1,34 @@
+[
+  {
+    "moveName": "fist_fight_b",
+    "category": "combo",
+    "tags": [
+      "combo",
+      "power",
+      "brawler",
+      "lead_side"
+    ],
+    "durationSec": 4.667,
+    "impactU": 0.617,
+    "strikeLimb": "leftFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/fist_fight_b.json",
+    "updatedAt": "2026-12-12T18:52:27.027Z"
+  },
+  {
+    "moveName": "punching",
+    "category": "strike",
+    "tags": [
+      "power",
+      "lead_side"
+    ],
+    "durationSec": 1.267,
+    "impactU": 0.474,
+    "strikeLimb": "rightFist",
+    "targetDistanceM": 1.2,
+    "dummyDown": false,
+    "file": "/animations/clips/punching.json",
+    "updatedAt": "2026-12-12T18:47:38.820Z"
+  }
+]

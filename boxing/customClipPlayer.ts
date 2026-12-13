@@ -74,7 +74,6 @@ let manifestPromise: Promise<CustomManifestEntry[]> | null = null
 const clipDataCache = new Map<string, LoadedCustomClip>()
 const inFlightFetches = new Map<string, Promise<LoadedCustomClip | null>>()
 
-/** Loads /animations/manifest.json once (safe if no clips have been saved yet). */
 export async function initCustomAnimationLibrary(): Promise<CustomManifestEntry[]> {
   if (manifestLoaded) return manifestCache
   if (manifestPromise) return manifestPromise
@@ -141,7 +140,6 @@ export async function fetchCustomClip(
   return promise
 }
 
-/** Computes how strongly a fighter's identity favors a given clip. */
 export function scoreClipForFighter(
   entry: CustomManifestEntry,
   profile: Participant
@@ -152,12 +150,10 @@ export function scoreClipForFighter(
 
   let score = 1.0
 
-  // 1. Explicit signature moves get a strong priority boost
   if (ext.favoriteMoves?.includes(entry.moveName)) {
     score *= 6.0
   }
 
-  // 2. Explicit tag multipliers if defined on the fighter
   if (ext.styleWeights) {
     for (const tag of entry.tags) {
       const mult = ext.styleWeights[tag]
@@ -167,7 +163,6 @@ export function scoreClipForFighter(
     }
   }
 
-  // 3. Automatic affinity inferred from existing specialty & moveWeights
   const spec = profile.specialty.toLowerCase()
   const mw = profile.moveWeights
 
@@ -193,7 +188,6 @@ export function scoreClipForFighter(
   return score
 }
 
-/** Preloads top affinity-matched clips for the two fighters entering the cage. */
 export async function preloadClipsForFighters(
   fighters: Participant[],
   maxPerFighter = 24
@@ -217,11 +211,6 @@ export async function preloadClipsForFighters(
   await Promise.all(Array.from(toFetch.values()).map((entry) => fetchCustomClip(entry)))
 }
 
-/**
- * Picks a custom clip matching the AI's chosen AnimState (or a fighter's favorite move).
- * Returns a cached LoadedCustomClip if ready, or triggers background fetch and returns null
- * so the fighter seamlessly falls back to procedural animation on that turn.
- */
 export function pickCustomClipForAction(
   desiredMode: AnimState,
   profile: Participant,
@@ -231,7 +220,6 @@ export function pickCustomClipForAction(
 
   const ext = profile as Participant & FighterIdentityOverrides
 
-  // Filter clips whose mapped AnimState matches desiredMode (or is in fighter's favoriteMoves at valid range)
   const candidates = manifestCache.filter((entry) => {
     if (ext.bannedMoves?.includes(entry.moveName)) return false
     const mappedState = CATEGORY_TO_ANIM_STATE[entry.category] ?? 'overhand_right'
@@ -266,18 +254,35 @@ export function pickCustomClipForAction(
   const cached = clipDataCache.get(chosen.moveName)
   if (cached) return cached
 
-  // Kick off background fetch for next time and fall back to procedural this time
   void fetchCustomClip(chosen)
   return null
 }
 
-function lerpAngle(current: number, target: number, alpha: number): number {
-  return THREE.MathUtils.lerp(current, target, alpha)
+// Scratch objects for zero-allocation Quaternion SLERP
+const _eA = new THREE.Euler()
+const _eB = new THREE.Euler()
+const _qA = new THREE.Quaternion()
+const _qB = new THREE.Quaternion()
+
+function slerpBoneEuler(
+  bone: THREE.Object3D,
+  va: ClipVec3,
+  vb: ClipVec3,
+  t: number,
+  blendRate: number,
+  stanceSign: 1 | -1
+) {
+  _eA.set(va.x, va.y * stanceSign, va.z * stanceSign, 'XYZ')
+  _eB.set(vb.x, vb.y * stanceSign, vb.z * stanceSign, 'XYZ')
+  _qA.setFromEuler(_eA)
+  _qB.setFromEuler(_eB)
+  _qA.slerp(_qB, t)
+  bone.quaternion.slerp(_qA, blendRate)
 }
 
 /**
- * Smoothly blends a saved Mixamo/Keyframe clip onto a BoxerRig at normalized progress u in [0, 1].
- * Returns the active stanceFoot for pinStanceFootAndGround().
+ * Smoothly blends a saved Mixamo/Keyframe clip onto a BoxerRig using Quaternion SLERP
+ * so 360-degree flips and spinning kicks never suffer Euler wrap-around snaps.
  */
 export function applyKeyframedMove(
   rig: BoxerRig,
@@ -319,29 +324,15 @@ export function applyKeyframedMove(
   const ty = THREE.MathUtils.lerp(pa.hipPos.y, pb.hipPos.y, t)
   const tz = THREE.MathUtils.lerp(pa.hipPos.z, pb.hipPos.z, t)
   rig.hips.position.set(
-    lerpAngle(rig.hips.position.x, tx, blendRate),
-    lerpAngle(rig.hips.position.y, ty, blendRate),
-    lerpAngle(rig.hips.position.z, tz, blendRate)
+    THREE.MathUtils.lerp(rig.hips.position.x, tx, blendRate),
+    THREE.MathUtils.lerp(rig.hips.position.y, ty, blendRate),
+    THREE.MathUtils.lerp(rig.hips.position.z, tz, blendRate)
   )
 
-  const blendEuler = (
-    euler: THREE.Euler,
-    va: ClipVec3,
-    vb: ClipVec3,
-    signY = stanceSign,
-    signZ = stanceSign
-  ) => {
-    euler.set(
-      lerpAngle(euler.x, THREE.MathUtils.lerp(va.x, vb.x, t), blendRate),
-      lerpAngle(euler.y, THREE.MathUtils.lerp(va.y, vb.y, t) * signY, blendRate),
-      lerpAngle(euler.z, THREE.MathUtils.lerp(va.z, vb.z, t) * signZ, blendRate)
-    )
-  }
-
-  blendEuler(rig.hips.rotation, pa.hips, pb.hips)
-  blendEuler(rig.lowerSpine.rotation, pa.lowerSpine, pb.lowerSpine)
-  blendEuler(rig.chest.rotation, pa.chest, pb.chest)
-  blendEuler(rig.neck.rotation, pa.neck, pb.neck)
+  slerpBoneEuler(rig.hips, pa.hips, pb.hips, t, blendRate, stanceSign)
+  slerpBoneEuler(rig.lowerSpine, pa.lowerSpine, pb.lowerSpine, t, blendRate, stanceSign)
+  slerpBoneEuler(rig.chest, pa.chest, pb.chest, t, blendRate, stanceSign)
+  slerpBoneEuler(rig.neck, pa.neck, pb.neck, t, blendRate, stanceSign)
 
   rig.leftClavicle.rotation.set(0, 0, 0)
   rig.rightClavicle.rotation.set(0, 0, 0)
@@ -353,9 +344,9 @@ export function applyKeyframedMove(
   const rShA = mirror ? pa.leftShoulder : pa.rightShoulder
   const rShB = mirror ? pb.leftShoulder : pb.rightShoulder
 
-  blendEuler(rig.leftShoulder.rotation, lShA, lShB)
+  slerpBoneEuler(rig.leftShoulder, lShA, lShB, t, blendRate, stanceSign)
   rig.leftElbow.rotation.set(
-    lerpAngle(
+    THREE.MathUtils.lerp(
       rig.leftElbow.rotation.x,
       THREE.MathUtils.lerp(
         mirror ? pa.rightElbowX : pa.leftElbowX,
@@ -368,9 +359,9 @@ export function applyKeyframedMove(
     0
   )
 
-  blendEuler(rig.rightShoulder.rotation, rShA, rShB)
+  slerpBoneEuler(rig.rightShoulder, rShA, rShB, t, blendRate, stanceSign)
   rig.rightElbow.rotation.set(
-    lerpAngle(
+    THREE.MathUtils.lerp(
       rig.rightElbow.rotation.x,
       THREE.MathUtils.lerp(
         mirror ? pa.leftElbowX : pa.rightElbowX,
@@ -388,9 +379,9 @@ export function applyKeyframedMove(
   const rHpA = mirror ? pa.leftHip : pa.rightHip
   const rHpB = mirror ? pb.leftHip : pb.rightHip
 
-  blendEuler(rig.leftHip.rotation, lHpA, lHpB)
+  slerpBoneEuler(rig.leftHip, lHpA, lHpB, t, blendRate, stanceSign)
   rig.leftKnee.rotation.set(
-    lerpAngle(
+    THREE.MathUtils.lerp(
       rig.leftKnee.rotation.x,
       THREE.MathUtils.lerp(
         mirror ? pa.rightKneeX : pa.leftKneeX,
@@ -403,7 +394,7 @@ export function applyKeyframedMove(
     0
   )
   rig.leftAnkle.rotation.set(
-    lerpAngle(
+    THREE.MathUtils.lerp(
       rig.leftAnkle.rotation.x,
       THREE.MathUtils.lerp(
         mirror ? pa.rightAnkleX : pa.leftAnkleX,
@@ -416,9 +407,9 @@ export function applyKeyframedMove(
     0
   )
 
-  blendEuler(rig.rightHip.rotation, rHpA, rHpB)
+  slerpBoneEuler(rig.rightHip, rHpA, rHpB, t, blendRate, stanceSign)
   rig.rightKnee.rotation.set(
-    lerpAngle(
+    THREE.MathUtils.lerp(
       rig.rightKnee.rotation.x,
       THREE.MathUtils.lerp(
         mirror ? pa.leftKneeX : pa.rightKneeX,
@@ -431,7 +422,7 @@ export function applyKeyframedMove(
     0
   )
   rig.rightAnkle.rotation.set(
-    lerpAngle(
+    THREE.MathUtils.lerp(
       rig.rightAnkle.rotation.x,
       THREE.MathUtils.lerp(
         mirror ? pa.leftAnkleX : pa.rightAnkleX,
