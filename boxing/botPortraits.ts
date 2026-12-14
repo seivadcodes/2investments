@@ -8,6 +8,8 @@ type QueueItem = {
   cacheKey: string
 }
 
+const PORTRAIT_SIZE = 128
+
 const portraitCache = new Map<string, string>()
 const pendingCallbacks = new Map<string, ((url: string) => void)[]>()
 const renderQueue: QueueItem[] = []
@@ -24,11 +26,25 @@ const TIER_BADGE_STYLES: Record<LeagueTier, { bg: string; text: string; label: s
   junior: { bg: '#15803d', text: '#dcfce7', label: 'JUNIOR' },
 }
 
+function buildCacheKey(participant: Participant): string {
+  return `${participant.id}_${participant.tier}_${participant.countryCode}`
+}
+
+function nextAnimationFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => resolve())
+  })
+}
+
 export function setPortraitQueuePaused(paused: boolean) {
   queuePaused = paused
   if (!paused && renderQueue.length > 0 && !queueRunning) {
     void drainPortraitQueue()
   }
+}
+
+export function clearPortraitCache() {
+  portraitCache.clear()
 }
 
 function ensurePortraitRig() {
@@ -41,27 +57,34 @@ function ensurePortraitRig() {
   }
 
   const renderer = new THREE.WebGLRenderer({
-    antialias: false,
+    antialias: true,
     alpha: false,
+    preserveDrawingBuffer: true,
   })
-  renderer.setSize(128, 128)
+  renderer.setSize(PORTRAIT_SIZE, PORTRAIT_SIZE, false)
   renderer.setPixelRatio(1)
+  renderer.outputColorSpace = THREE.SRGBColorSpace
   renderer.toneMapping = THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = 1.08
 
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(0x090e1a)
 
-  const key = new THREE.DirectionalLight(0xffffff, 2.8)
-  key.position.set(1.2, 2.4, 2.1)
+  // Balanced neutral studio lighting so fighter armor & flag colors stay true
+  const hemi = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 1.35)
+  scene.add(hemi)
+
+  const key = new THREE.DirectionalLight(0xffffff, 2.2)
+  key.position.set(1.4, 2.5, 2.2)
   scene.add(key)
 
-  const rim = new THREE.DirectionalLight(0x38bdf8, 2.0)
-  rim.position.set(-1.6, 1.6, -1.2)
-  scene.add(rim)
+  const fill = new THREE.DirectionalLight(0xf1f5f9, 1.05)
+  fill.position.set(-1.6, 1.5, 1.6)
+  scene.add(fill)
 
-  const warm = new THREE.PointLight(0xf97316, 1.6, 4.5)
-  warm.position.set(0.9, 1.4, 1.3)
-  scene.add(warm)
+  const backRim = new THREE.DirectionalLight(0xe2e8f0, 0.9)
+  backRim.position.set(0.0, 2.0, -2.2)
+  scene.add(backRim)
 
   const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 20)
   camera.position.set(0, 1.54, 1.24)
@@ -78,7 +101,7 @@ function compositePortraitWithBadges(
   participant: Participant,
   flagCanvas?: HTMLCanvasElement
 ): string {
-  const size = 128
+  const size = PORTRAIT_SIZE
   const out = document.createElement('canvas')
   out.width = size
   out.height = size
@@ -128,63 +151,79 @@ function compositePortraitWithBadges(
   return out.toDataURL('image/webp', 0.85)
 }
 
+function flushCallbacks(cacheKey: string, url: string) {
+  const cbs = pendingCallbacks.get(cacheKey) ?? []
+  pendingCallbacks.delete(cacheKey)
+  for (const cb of cbs) {
+    cb(url)
+  }
+}
+
 async function drainPortraitQueue() {
   if (queueRunning || queuePaused) return
   queueRunning = true
 
-  while (renderQueue.length > 0) {
-    if (queuePaused) {
-      queueRunning = false
-      return
+  try {
+    while (renderQueue.length > 0) {
+      if (queuePaused) {
+        return
+      }
+
+      const item = renderQueue.shift()!
+      const { participant, cacheKey } = item
+
+      const cachedUrl = portraitCache.get(cacheKey)
+      if (cachedUrl) {
+        flushCallbacks(cacheKey, cachedUrl)
+        continue
+      }
+
+      const rigContext = ensurePortraitRig()
+      if (!rigContext) break
+
+      let flagCanvas: HTMLCanvasElement | undefined
+      try {
+        const pal = await loadFlagPalette(participant.countryCode)
+        const img = pal?.flagTexture?.image
+        if (img instanceof HTMLCanvasElement) {
+          flagCanvas = img
+        }
+      } catch {
+        // Fallback without flag badge if texture load fails
+      }
+
+      if (queuePaused) {
+        renderQueue.unshift(item)
+        return
+      }
+
+      const { renderer, scene, camera } = rigContext
+      const rig = buildBoxer(scene, participant.archetype)
+      rig.root.position.set(0, 0, 0)
+      rig.root.rotation.set(0, 0.2, 0)
+      rig.root.updateMatrixWorld(true)
+
+      // Allow any async material/texture hooks attached during buildBoxer to settle
+      await nextAnimationFrame()
+      await nextAnimationFrame()
+
+      if (queuePaused) {
+        scene.remove(rig.root)
+        renderQueue.unshift(item)
+        return
+      }
+
+      rig.root.updateMatrixWorld(true)
+      renderer.render(scene, camera)
+      const url = compositePortraitWithBadges(renderer.domElement, participant, flagCanvas)
+      scene.remove(rig.root)
+
+      portraitCache.set(cacheKey, url)
+      flushCallbacks(cacheKey, url)
     }
-
-    const item = renderQueue.shift()!
-    const { participant, cacheKey } = item
-
-    if (portraitCache.has(cacheKey)) {
-      const url = portraitCache.get(cacheKey)!
-      const cbs = pendingCallbacks.get(cacheKey) ?? []
-      pendingCallbacks.delete(cacheKey)
-      cbs.forEach((cb) => cb(url))
-      continue
-    }
-
-    const rigContext = ensurePortraitRig()
-    if (!rigContext) break
-
-    let flagCanvas: HTMLCanvasElement | undefined
-    try {
-      const pal = await loadFlagPalette(participant.countryCode)
-      flagCanvas = pal.flagTexture.image as HTMLCanvasElement
-    } catch {
-      // Fallback without flag
-    }
-
-    if (queuePaused) {
-      renderQueue.unshift(item)
-      queueRunning = false
-      return
-    }
-
-    await new Promise<void>((r) => requestAnimationFrame(() => r()))
-
-    const { renderer, scene, camera } = rigContext
-    const rig = buildBoxer(scene, participant.archetype)
-    rig.root.position.set(0, 0, 0)
-    rig.root.rotation.set(0, 0.2, 0)
-    rig.root.updateMatrixWorld(true)
-
-    renderer.render(scene, camera)
-    const url = compositePortraitWithBadges(renderer.domElement, participant, flagCanvas)
-    scene.remove(rig.root)
-
-    portraitCache.set(cacheKey, url)
-    const cbs = pendingCallbacks.get(cacheKey) ?? []
-    pendingCallbacks.delete(cacheKey)
-    cbs.forEach((cb) => cb(url))
+  } finally {
+    queueRunning = false
   }
-
-  queueRunning = false
 }
 
 export function getBotPortrait(
@@ -196,19 +235,28 @@ export function getBotPortrait(
     return ''
   }
 
-  const cacheKey = `${participant.id}_${participant.tier}`
+  const cacheKey = buildCacheKey(participant)
   const cached = portraitCache.get(cacheKey)
-  if (cached) return cached
+  if (cached) {
+    if (onReady) onReady(cached)
+    return cached
+  }
 
   const existing = pendingCallbacks.get(cacheKey)
   if (existing) {
-    if (onReady) existing.push(onReady)
+    if (onReady && !existing.includes(onReady)) {
+      existing.push(onReady)
+    }
     return ''
   }
 
   pendingCallbacks.set(cacheKey, onReady ? [onReady] : [])
-  if (priority) renderQueue.unshift({ participant, cacheKey })
-  else renderQueue.push({ participant, cacheKey })
+
+  const alreadyQueued = renderQueue.some((q) => q.cacheKey === cacheKey)
+  if (!alreadyQueued) {
+    if (priority) renderQueue.unshift({ participant, cacheKey })
+    else renderQueue.push({ participant, cacheKey })
+  }
 
   void drainPortraitQueue()
   return ''

@@ -579,7 +579,7 @@ export default function WrcArenaPage() {
         </div>
       )}
 
-      {/* GPU-ANIMATED UFC-STYLE POST-FIGHT OFFICIAL RESULT CARD */}
+      {/* GPU-ANIMATED POST-FIGHT WINNER CARD */}
       {!hudHidden && !setupOpen && hud?.postFightVisible && hud.postFightResult && (
         <div
           key={`post_${hud.boutNumber}`}
@@ -587,7 +587,7 @@ export default function WrcArenaPage() {
         >
           <div className="wrc-anim-result w-full max-w-3xl rounded-2xl overflow-hidden border-[3px] border-amber-500 bg-gradient-to-br from-slate-950 to-amber-950/95 shadow-2xl">
             <div className="bg-amber-500 py-2 px-4 text-center text-sm md:text-base font-black tracking-[0.2em] text-slate-950 uppercase">
-              OFFICIAL RESULT · KNOCKOUT · {hud.postFightResult.roundLabel}
+              {hud.postFightResult.roundLabel} WINNER
             </div>
 
             <div className="p-6 flex items-center gap-6">
@@ -601,14 +601,16 @@ export default function WrcArenaPage() {
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2.5 mb-1">
                   <FlagIcon url={hud.postFightResult.winner.flagUrl} code={hud.postFightResult.winner.countryCode} sizeClass="w-8 h-6" />
-                  <span className="text-xs font-black tracking-widest text-amber-400 uppercase">WINNER BY KNOCKOUT</span>
+                  <span className="text-xs font-black tracking-widest text-amber-400 uppercase">
+                    {hud.postFightResult.roundLabel} WINNER
+                  </span>
                   <TierBadge tier={hud.postFightResult.winner.tier} />
                 </div>
                 <div className="text-2xl md:text-4xl font-black text-white truncate">
                   {hud.postFightResult.winner.codeName}
                 </div>
                 <div className="text-sm font-bold text-emerald-400 mt-1.5 uppercase">
-                  METHOD: KO ({hud.postFightResult.finishingMove}) · TIME: {formatClock(hud.postFightResult.boutDurationSec)}
+                  TIME: {formatClock(hud.postFightResult.boutDurationSec)}
                 </div>
                 <div className="text-xs text-slate-300 mt-1 uppercase">
                   DEFEATED: {hud.postFightResult.loser.codeName} ({hud.postFightResult.loser.countryName}) · NEW STREAK: {hud.postFightResult.winner.streak}
@@ -625,78 +627,108 @@ export default function WrcArenaPage() {
         </div>
       )}
 
-      {/* LIVE TOP HUD & BOTTOM CONTROLS */}
+  {/* LIVE TOP HUD & BOTTOM CONTROLS */}
       {!hudHidden && hud && (
         <>
-          <div className="pointer-events-none absolute top-4 left-6 right-6 flex items-start justify-between gap-6 z-10">
-            <div className="w-2/5 max-w-md bg-slate-950/85 border border-sky-400/35 rounded-lg p-2.5 flex items-center gap-3">
-              {mounted && hud.hero.portraitUrl && (
-                <img src={hud.hero.portraitUrl} alt={hud.hero.name} className="w-14 h-14 rounded-md object-cover border border-sky-400/40 shrink-0" />
-              )}
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between gap-2 text-xs uppercase tracking-wider mb-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <FlagIcon url={hud.hero.flagUrl} code={hud.hero.countryCode} sizeClass="w-5 h-3.5" />
-                    <span className="font-bold text-sky-300 truncate">{hud.hero.codeName}</span>
-                    <TierBadge tier={hud.hero.tier} compact />
+          {!setupOpen && (
+            <div className="pointer-events-none absolute top-2.5 left-4 right-4 flex items-start justify-between gap-2.5 z-10">
+              {/* HERO CARD (ALL ORIGINAL DATA KEPT, COMPACT) */}
+              <div className="w-[31%] max-w-[350px] bg-slate-950/80 backdrop-blur-sm border border-sky-400/35 rounded-lg px-2.5 py-1.5 flex items-center gap-2.5 shadow-lg">
+                {mounted && hud.hero.portraitUrl && (
+                  <img
+                    src={hud.hero.portraitUrl}
+                    alt={hud.hero.name}
+                    className="w-11 h-11 rounded object-cover border border-sky-400/40 shrink-0"
+                  />
+                )}
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-1.5 text-[11px] uppercase tracking-wider leading-tight mb-1">
+                    <div className="flex items-center gap-1 min-w-0">
+                      <FlagIcon url={hud.hero.flagUrl} code={hud.hero.countryCode} sizeClass="w-4 h-3" />
+                      <span className="font-black text-sky-300 truncate">{hud.hero.codeName}</span>
+                      <TierBadge tier={hud.hero.tier} compact />
+                    </div>
+                    <span className="text-slate-300 shrink-0 text-[9px] font-bold">STK {hud.hero.streak}</span>
                   </div>
-                  <span className="text-slate-300 shrink-0 text-[10px]">STK {hud.hero.streak}</span>
-                </div>
-                <div className="w-full h-3 bg-slate-800 rounded overflow-hidden">
-                  <div className="h-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-all duration-100" style={{ width: `${(hud.hero.hp / hud.hero.maxHp) * 100}%` }} />
-                </div>
-                <div className="w-full h-1.5 bg-slate-900 rounded overflow-hidden mt-1.5">
-                  <div className="h-full bg-amber-400 transition-all duration-75" style={{ width: `${hud.hero.stamina}%` }} />
-                </div>
-                <div className="mt-1 text-[10px] uppercase tracking-widest text-amber-300 truncate">
-                  {hud.hero.countryName} · [{hud.hero.intent}] {hud.hero.mode.replace(/_/g, ' ')}
+                  <div className="w-full h-2 bg-slate-800/90 rounded-sm overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-all duration-100"
+                      style={{ width: `${(hud.hero.hp / hud.hero.maxHp) * 100}%` }}
+                    />
+                  </div>
+                  <div className="w-full h-1 bg-slate-900/90 rounded-sm overflow-hidden mt-1">
+                    <div
+                      className="h-full bg-amber-400 transition-all duration-75"
+                      style={{ width: `${hud.hero.stamina}%` }}
+                    />
+                  </div>
+                  <div className="mt-1 text-[9px] uppercase tracking-wider text-amber-300/95 truncate leading-none">
+                    {hud.hero.countryName} · [{hud.hero.intent}] {hud.hero.mode.replace(/_/g, ' ')}
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="flex flex-col items-center bg-slate-950/90 border border-amber-500/40 rounded-lg px-5 py-2 min-w-[260px]">
-              <span className="text-[10px] uppercase tracking-widest text-amber-400 font-bold">
-                WRC · {hud.roundLabel} · BOUT #{hud.boutNumber}
-              </span>
-              <span className="text-2xl font-mono font-bold">{formatClock(hud.roundTime)}</span>
-              <span className="text-[11px] font-semibold text-white tracking-wide text-center">{hud.statusText}</span>
-              {hud.lastTierEvent && (
-                <span className="mt-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[10px] font-black text-amber-300 uppercase">
-                  {hud.lastTierEvent}
+              {/* CENTER CLOCK & STATUS (ALL ORIGINAL DATA KEPT, COMPACT) */}
+              <div className="flex flex-col items-center bg-slate-950/85 backdrop-blur-sm border border-amber-500/40 rounded-lg px-3.5 py-1.5 min-w-[210px] max-w-[300px] shadow-lg">
+                <span className="text-[9px] uppercase tracking-widest text-amber-400 font-black leading-none">
+                  WRC · {hud.roundLabel} · BOUT #{hud.boutNumber}
                 </span>
-              )}
-              <span className="mt-1 text-[10px] uppercase tracking-wider text-sky-300 text-center">
-                {hud.upNextText} · {hud.remainingCount} BOTS IN POOL
-              </span>
-            </div>
+                <span className="text-xl font-mono font-black leading-tight my-0.5">
+                  {formatClock(hud.roundTime)}
+                </span>
+                <span className="text-[10px] font-bold text-white tracking-wide text-center truncate max-w-full leading-tight">
+                  {hud.statusText}
+                </span>
+                {hud.lastTierEvent && (
+                  <span className="mt-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[8px] font-black text-amber-300 uppercase truncate max-w-full">
+                    {hud.lastTierEvent}
+                  </span>
+                )}
+                <span className="mt-1 text-[9px] uppercase tracking-wider text-sky-300 text-center truncate max-w-full leading-tight">
+                  {hud.upNextText} · {hud.remainingCount} BOTS IN POOL
+                </span>
+              </div>
 
-            <div className="w-2/5 max-w-md bg-slate-950/85 border border-orange-500/35 rounded-lg p-2.5 flex items-center justify-end gap-3">
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between gap-2 text-xs uppercase tracking-wider mb-1">
-                  <span className="text-slate-300 shrink-0 text-[10px]">STK {hud.rival.streak}</span>
-                  <div className="flex items-center gap-1.5 min-w-0 justify-end">
-                    <TierBadge tier={hud.rival.tier} compact />
-                    <span className="font-bold text-orange-400 truncate">{hud.rival.codeName}</span>
-                    <FlagIcon url={hud.rival.flagUrl} code={hud.rival.countryCode} sizeClass="w-5 h-3.5" />
+              {/* RIVAL CARD (ALL ORIGINAL DATA KEPT, COMPACT) */}
+              <div className="w-[31%] max-w-[350px] bg-slate-950/80 backdrop-blur-sm border border-orange-500/35 rounded-lg px-2.5 py-1.5 flex items-center justify-end gap-2.5 shadow-lg">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-1.5 text-[11px] uppercase tracking-wider leading-tight mb-1">
+                    <span className="text-slate-300 shrink-0 text-[9px] font-bold">STK {hud.rival.streak}</span>
+                    <div className="flex items-center gap-1 min-w-0 justify-end">
+                      <TierBadge tier={hud.rival.tier} compact />
+                      <span className="font-black text-orange-400 truncate">{hud.rival.codeName}</span>
+                      <FlagIcon url={hud.rival.flagUrl} code={hud.rival.countryCode} sizeClass="w-4 h-3" />
+                    </div>
+                  </div>
+                  <div className="w-full h-2 bg-slate-800/90 rounded-sm overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-l from-red-600 to-orange-400 transition-all duration-100 ml-auto"
+                      style={{ width: `${(hud.rival.hp / hud.rival.maxHp) * 100}%` }}
+                    />
+                  </div>
+                  <div className="w-full h-1 bg-slate-900/90 rounded-sm overflow-hidden mt-1">
+                    <div
+                      className="h-full bg-amber-400 transition-all duration-75 ml-auto"
+                      style={{ width: `${hud.rival.stamina}%` }}
+                    />
+                  </div>
+                  <div className="mt-1 text-right text-[9px] uppercase tracking-wider text-amber-300/95 truncate leading-none">
+                    {hud.rival.mode.replace(/_/g, ' ')} [{hud.rival.intent}] · {hud.rival.countryName}
                   </div>
                 </div>
-                <div className="w-full h-3 bg-slate-800 rounded overflow-hidden">
-                  <div className="h-full bg-gradient-to-l from-red-600 to-orange-400 transition-all duration-100 ml-auto" style={{ width: `${(hud.rival.hp / hud.rival.maxHp) * 100}%` }} />
-                </div>
-                <div className="w-full h-1.5 bg-slate-900 rounded overflow-hidden mt-1.5">
-                  <div className="h-full bg-amber-400 transition-all duration-75 ml-auto" style={{ width: `${hud.rival.stamina}%` }} />
-                </div>
-                <div className="mt-1 text-right text-[10px] uppercase tracking-widest text-amber-300 truncate">
-                  {hud.rival.mode.replace(/_/g, ' ')} [{hud.rival.intent}] · {hud.rival.countryName}
-                </div>
+                {mounted && hud.rival.portraitUrl && (
+                  <img
+                    src={hud.rival.portraitUrl}
+                    alt={hud.rival.name}
+                    className="w-11 h-11 rounded object-cover border border-orange-500/40 shrink-0"
+                  />
+                )}
               </div>
-              {mounted && hud.rival.portraitUrl && (
-                <img src={hud.rival.portraitUrl} alt={hud.rival.name} className="w-14 h-14 rounded-md object-cover border border-orange-500/40 shrink-0" />
-              )}
             </div>
-          </div>
+          )}
 
-          <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-2 bg-slate-950/90 border border-white/15 rounded-xl px-3 py-2 max-w-[95vw] z-10">
+          {/* BOTTOM CONTROLS */}
+          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/85 backdrop-blur-sm border border-white/15 rounded-xl px-2.5 py-1.5 max-w-[95vw] z-10">
             <button onClick={() => setPlaying((p) => !p)} className={`px-3 py-1 rounded-md text-xs font-bold ${playing ? 'bg-red-600' : 'bg-emerald-600'}`}>
               {playing ? 'Pause' : 'Play'}
             </button>
