@@ -96,7 +96,7 @@ export class FightEngine {
       preserveDrawingBuffer: true,
     })
     this.renderer.setSize(window.innerWidth, window.innerHeight)
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
@@ -150,6 +150,9 @@ export class FightEngine {
     this.refreshPortraits()
     this.statusText = `${startBout.roundLabel} — ${this.hero.profile.archetype.name} VS ${this.rival.profile.archetype.name}`
 
+    // Pre-compile WebGL shaders before the match starts so the first camera cut doesn't hitch
+    this.renderer.compile(this.scene, this.camera)
+
     window.addEventListener('pointerdown', this.unlockAudio)
     window.addEventListener('keydown', this.unlockAudio)
     window.addEventListener('resize', this.onResize)
@@ -189,6 +192,7 @@ export class FightEngine {
         this.postResultSoundPlayed = false
         this.audio.playBell('ko')
         this.statusText = `WRC KO! ${winner.profile.archetype.name} ADVANCES!`
+        this.syncHudNow()
       },
     }
   }
@@ -369,6 +373,7 @@ export class FightEngine {
 
     const snap = this.engine.getSnapshot()
     this.statusText = `${snap.roundLabel} — ${this.hero.profile.archetype.name} VS ${this.rival.profile.archetype.name}`
+    this.syncHudNow()
   }
 
   private commitBoutOutcomeAndNext() {
@@ -472,7 +477,6 @@ export class FightEngine {
         : THREE.MathUtils.clamp(f.actionTime / clipSpan, 0, 1)
       stanceFoot = applyClipPose(f.rig, u, f.activeClip, blendRate, f.stanceSign)
 
-      // Fire air-cut whoosh sound on every strike window (hits AND misses)
       if (f.intent === 'attack' && f.activeStrikeSpec) {
         const spec = f.activeStrikeSpec
         const kind = spec.isKick ? 'kick' : spec.severity === 'light' ? 'jab' : 'heavy'
@@ -655,6 +659,7 @@ export class FightEngine {
         this.preFightTimer = Math.max(0, this.preFightTimer - rawDt)
         if (this.preFightTimer === 0) {
           this.audio.playBell('start')
+          this.syncHudNow()
         }
       } else {
         const timeScale = this.slowMoTimer > 0 ? 0.28 : 1.0
@@ -669,6 +674,7 @@ export class FightEngine {
           if (!this.postResultSoundPlayed && this.boutEndTimer <= postCardWindow && this.boutEndTimer > 0) {
             this.postResultSoundPlayed = true
             this.audio.playCardSlam('result')
+            this.syncHudNow()
           }
           if (this.boutEndTimer <= 0) this.commitBoutOutcomeAndNext()
         }
@@ -759,16 +765,12 @@ export class FightEngine {
 
     this.renderer.render(this.scene, this.camera)
 
-    const isCardAnimating =
-      (this.preFightTimer > 0 && !this.setupOpen) ||
-      (this.boutEndTimer > 0 && !this.setupOpen)
-
     if (this.recorder.isRecording) {
       this.recorder.captureFrame(this.buildHudSnapshot())
     }
 
-    const hudInterval = isCardAnimating ? 16 : 60
-    if (now - this.lastHudSync > hudInterval) {
+    // Keep HUD sync lightweight (~10fps); card entrances run on GPU CSS keyframes
+    if (now - this.lastHudSync > 95) {
       this.lastHudSync = now
       this.syncHudNow()
     }

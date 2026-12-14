@@ -3,7 +3,15 @@ import { LeagueTier, Participant } from './characters'
 import { buildBoxer } from './buildBoxer'
 import { loadFlagPalette } from './flagPalette'
 
+type QueueItem = {
+  participant: Participant
+  cacheKey: string
+}
+
 const portraitCache = new Map<string, string>()
+const pendingCallbacks = new Map<string, ((url: string) => void)[]>()
+const renderQueue: QueueItem[] = []
+let queueRunning = false
 
 let sharedRenderer: THREE.WebGLRenderer | null = null
 let sharedScene: THREE.Scene | null = null
@@ -69,17 +77,14 @@ function compositePortraitWithBadges(
   out.height = size
   const ctx = out.getContext('2d')!
 
-  // 1. 3D Robot Headshot
   ctx.drawImage(webglCanvas, 0, 0, size, size)
 
-  // 2. Bottom vignette for crisp badge readability
   const grad = ctx.createLinearGradient(0, size * 0.65, 0, size)
   grad.addColorStop(0, 'rgba(9, 14, 26, 0)')
   grad.addColorStop(1, 'rgba(9, 14, 26, 0.88)')
   ctx.fillStyle = grad
   ctx.fillRect(0, size * 0.65, size, size * 0.35)
 
-  // 3. Real SVG Flag (top-left)
   if (flagCanvas) {
     const fw = 40
     const fh = 30
@@ -88,7 +93,6 @@ function compositePortraitWithBadges(
     ctx.drawImage(flagCanvas, 8, 8, fw, fh)
   }
 
-  // 4. Squad Code (bottom-left, e.g. KE-01)
   const codeTag = `${participant.countryCode}-${String(participant.squadNumber).padStart(2, '0')}`
   ctx.font = '800 12px Arial, sans-serif'
   ctx.fillStyle = '#f8fafc'
@@ -96,7 +100,6 @@ function compositePortraitWithBadges(
   ctx.textBaseline = 'bottom'
   ctx.fillText(codeTag, 8, size - 7)
 
-  // 5. Tier Badge Pill (bottom-right)
   const tierStyle = TIER_BADGE_STYLES[participant.tier] ?? TIER_BADGE_STYLES.premier
   ctx.font = '800 10px Arial, sans-serif'
   const textW = ctx.measureText(tierStyle.label).width
@@ -118,6 +121,55 @@ function compositePortraitWithBadges(
   return out.toDataURL('image/png')
 }
 
+async function drainPortraitQueue() {
+  if (queueRunning) return
+  queueRunning = true
+
+  while (renderQueue.length > 0) {
+    const item = renderQueue.shift()!
+    const { participant, cacheKey } = item
+
+    if (portraitCache.has(cacheKey)) {
+      const url = portraitCache.get(cacheKey)!
+      const cbs = pendingCallbacks.get(cacheKey) ?? []
+      pendingCallbacks.delete(cacheKey)
+      cbs.forEach((cb) => cb(url))
+      continue
+    }
+
+    const rigContext = ensurePortraitRig()
+    if (!rigContext) break
+
+    let flagCanvas: HTMLCanvasElement | undefined
+    try {
+      const pal = await loadFlagPalette(participant.countryCode)
+      flagCanvas = pal.flagTexture.image as HTMLCanvasElement
+    } catch {
+      // Fallback without flag
+    }
+
+    // Yield one animation frame per portrait so WebGL & UI never stall
+    await new Promise<void>((r) => requestAnimationFrame(() => r()))
+
+    const { renderer, scene, camera } = rigContext
+    const rig = buildBoxer(scene, participant.archetype)
+    rig.root.position.set(0, 0, 0)
+    rig.root.rotation.set(0, 0.2, 0)
+    rig.root.updateMatrixWorld(true)
+
+    renderer.render(scene, camera)
+    const url = compositePortraitWithBadges(renderer.domElement, participant, flagCanvas)
+    scene.remove(rig.root)
+
+    portraitCache.set(cacheKey, url)
+    const cbs = pendingCallbacks.get(cacheKey) ?? []
+    pendingCallbacks.delete(cacheKey)
+    cbs.forEach((cb) => cb(url))
+  }
+
+  queueRunning = false
+}
+
 export function getBotPortrait(
   participant: Participant,
   onReady?: (url: string) => void
@@ -126,49 +178,19 @@ export function getBotPortrait(
     return ''
   }
 
-  // Cache key includes tier so promotions/relegations refresh the badge
   const cacheKey = `${participant.id}_${participant.tier}`
   const cached = portraitCache.get(cacheKey)
   if (cached) return cached
 
-  const rigContext = ensurePortraitRig()
-  if (!rigContext) return ''
+  const existing = pendingCallbacks.get(cacheKey)
+  if (existing) {
+    if (onReady) existing.push(onReady)
+    return ''
+  }
 
-  // Render once asynchronously after the real SVG flag + armor colors resolve
-  loadFlagPalette(participant.countryCode)
-    .then((pal) => {
-      const { renderer, scene, camera } = rigContext
-      const rig = buildBoxer(scene, participant.archetype)
-      rig.root.position.set(0, 0, 0)
-      rig.root.rotation.set(0, 0.2, 0)
-      rig.root.updateMatrixWorld(true)
-
-      // Allow applyFlagLiveryAsync (already cached) to flush on next microtask
-      queueMicrotask(() => {
-        renderer.render(scene, camera)
-        const url = compositePortraitWithBadges(
-          renderer.domElement,
-          participant,
-          pal.flagTexture.image as HTMLCanvasElement
-        )
-        scene.remove(rig.root)
-        portraitCache.set(cacheKey, url)
-        onReady?.(url)
-      })
-    })
-    .catch(() => {
-      // Fallback without flag if SVG fails
-      const { renderer, scene, camera } = rigContext
-      const rig = buildBoxer(scene, participant.archetype)
-      rig.root.position.set(0, 0, 0)
-      rig.root.rotation.set(0, 0.2, 0)
-      rig.root.updateMatrixWorld(true)
-      renderer.render(scene, camera)
-      const url = compositePortraitWithBadges(renderer.domElement, participant)
-      scene.remove(rig.root)
-      portraitCache.set(cacheKey, url)
-      onReady?.(url)
-    })
+  pendingCallbacks.set(cacheKey, onReady ? [onReady] : [])
+  renderQueue.push({ participant, cacheKey })
+  void drainPortraitQueue()
 
   return ''
 }

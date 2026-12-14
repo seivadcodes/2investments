@@ -14,10 +14,10 @@ import { BracketSlot, TournamentFormat } from '../../boxing/tournamentEngine'
 import { FightEngine, HudSnapshot } from '../../boxing/fightEngine'
 
 const FORMAT_CYCLE: TournamentFormat[] = [
+  'bracket_8',
   'world_premier_64',
   'continental_qualifiers_32',
   'junior_stage_32',
-  'bracket_8',
   'bracket_4',
   'bracket_16',
   'bracket_64',
@@ -31,10 +31,10 @@ const FORMAT_CHOICES: {
   fightersCount: string
   description: string
 }[] = [
+  { id: 'bracket_8', shortLabel: '8-Bot Quarterfinals', fightersCount: '8 Bots', description: 'Fast international clash: Quarterfinals, Semifinals, and Grand Final.' },
   { id: 'world_premier_64', shortLabel: 'Premier World Stage', fightersCount: '64 Premier', description: 'Top-tier global championship featuring promoted Premier fighters across 193 nations.' },
   { id: 'continental_qualifiers_32', shortLabel: 'Continental Qualifiers', fightersCount: '32 Qualifiers', description: 'Mid-tier nations battling for 2-win streaks to earn promotion to WRC Premier.' },
   { id: 'junior_stage_32', shortLabel: 'Junior / Challenger', fightersCount: '32 Juniors', description: 'Rookie & relegated bots fighting to climb back into Continental Qualifiers.' },
-  { id: 'bracket_8', shortLabel: '8-Bot Quarterfinals', fightersCount: '8 Bots', description: 'Fast international clash: Quarterfinals, Semifinals, and Grand Final.' },
   { id: 'bracket_16', shortLabel: '16-Bot Sweet 16', fightersCount: '16 Bots', description: 'Four knockout rounds from Round of 16 to the WRC title.' },
   { id: 'gauntlet_100', shortLabel: '100-Nation Gauntlet', fightersCount: '100 Bots', description: 'Winner stays in the cage as challengers from 100 nations step up one by one.' },
 ]
@@ -43,10 +43,6 @@ const TIER_STYLES: Record<LeagueTier, { cls: string; label: string }> = {
   premier: { cls: 'bg-amber-500/25 text-amber-300 border-amber-400/50', label: 'PREMIER' },
   qualifier: { cls: 'bg-sky-500/25 text-sky-300 border-sky-400/50', label: 'QUALIFIER' },
   junior: { cls: 'bg-emerald-500/25 text-emerald-300 border-emerald-400/50', label: 'JUNIOR' },
-}
-
-function easeOutExpo(t: number): number {
-  return t >= 1 ? 1 : 1 - Math.pow(2, -10 * Math.max(0, t))
 }
 
 function TierBadge({ tier, compact = false }: { tier: LeagueTier; compact?: boolean }) {
@@ -171,7 +167,7 @@ export default function WrcArenaPage() {
   const [playbackSpeed, setPlaybackSpeed] = useState(1)
   const [cameraMode, setCameraMode] = useState<CameraMode>('auto')
   const [envKey, setEnvKey] = useState<EnvPresetKey>('underground')
-  const [formatKey, setFormatKey] = useState<TournamentFormat>('world_premier_64')
+  const [formatKey, setFormatKey] = useState<TournamentFormat>('bracket_8')
   const [isRecording, setIsRecording] = useState(false)
   const [recSeconds, setRecSeconds] = useState(0)
   const [reloadStatus, setReloadStatus] = useState<string | null>(null)
@@ -288,23 +284,32 @@ export default function WrcArenaPage() {
   const topStandings = hud ? hud.standings.filter((r) => r.wins > 0 || r.losses > 0).slice(0, 12) : []
   const topCountries = hud ? hud.countryStandings.filter((c) => c.wins > 0 || c.losses > 0).slice(0, 12) : []
 
-  // Pre-fight animation transforms
-  const preP = hud?.preFightProgress ?? 0
-  const preEnter = easeOutExpo(Math.min(1, preP / 0.24))
-  const preExit = preP > 0.84 ? easeOutExpo((preP - 0.84) / 0.16) : 0
-  const preAlpha = Math.max(0, Math.min(1, preEnter * (1 - preExit)))
-  const preSlidePx = (1 - preEnter) * 140 + preExit * 140
-  const vsScale = Math.max(0.1, easeOutExpo(Math.min(1, Math.max(0, (preP - 0.06) / 0.22))) * (1 - preExit * 0.4))
-
-  // Post-fight animation transforms
-  const postP = hud?.postFightProgress ?? 0
-  const postEnter = easeOutExpo(Math.min(1, postP / 0.22))
-  const postExit = postP > 0.88 ? easeOutExpo((postP - 0.88) / 0.12) : 0
-  const postAlpha = Math.max(0, Math.min(1, postEnter * (1 - postExit)))
-  const postScale = 0.88 + 0.12 * postEnter
-
   return (
     <div className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-black overflow-hidden font-sans select-none text-white">
+      <style>{`
+        @keyframes wrcSlideLeft {
+          0% { opacity: 0; transform: translate3d(-120px, 0, 0); }
+          100% { opacity: 1; transform: translate3d(0, 0, 0); }
+        }
+        @keyframes wrcSlideRight {
+          0% { opacity: 0; transform: translate3d(120px, 0, 0); }
+          100% { opacity: 1; transform: translate3d(0, 0, 0); }
+        }
+        @keyframes wrcDiamondPop {
+          0% { opacity: 0; transform: scale(0.2) rotate(45deg); }
+          70% { opacity: 1; transform: scale(1.12) rotate(45deg); }
+          100% { opacity: 1; transform: scale(1) rotate(45deg); }
+        }
+        @keyframes wrcResultPop {
+          0% { opacity: 0; transform: scale(0.86); }
+          100% { opacity: 1; transform: scale(1); }
+        }
+        .wrc-anim-left { animation: wrcSlideLeft 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        .wrc-anim-right { animation: wrcSlideRight 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        .wrc-anim-vs { animation: wrcDiamondPop 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        .wrc-anim-result { animation: wrcResultPop 0.36s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+      `}</style>
+
       <div
         ref={mountRef}
         className="w-full h-full"
@@ -322,7 +327,7 @@ export default function WrcArenaPage() {
 
       {/* SETUP / BRACKET OVERLAY */}
       {!hudHidden && setupOpen && hud && (
-        <div className="absolute inset-0 z-30 bg-slate-950/90 backdrop-blur-md p-4 md:p-6 flex flex-col justify-between overflow-y-auto">
+        <div className="absolute inset-0 z-30 bg-slate-950/95 p-4 md:p-6 flex flex-col justify-between overflow-y-auto">
           <div className="space-y-3 pb-3 border-b border-white/15">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -520,11 +525,11 @@ export default function WrcArenaPage() {
         </div>
       )}
 
-      {/* ANIMATED UFC-STYLE PRE-FIGHT TALE OF THE TAPE */}
+      {/* GPU-ANIMATED UFC-STYLE PRE-FIGHT TALE OF THE TAPE */}
       {!hudHidden && !setupOpen && hud?.preFightVisible && (
         <div
-          className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-slate-950/55 backdrop-blur-[2px] z-20 px-6"
-          style={{ opacity: preAlpha }}
+          key={`pre_${hud.boutNumber}`}
+          className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-slate-950/60 z-20 px-6"
         >
           <div className="mb-4 px-6 py-1.5 rounded-lg bg-slate-900/95 border-2 border-amber-500 text-center shadow-2xl">
             <span className="text-xs md:text-sm font-black tracking-[0.22em] text-amber-400 uppercase">
@@ -533,10 +538,7 @@ export default function WrcArenaPage() {
           </div>
 
           <div className="w-full max-w-5xl grid grid-cols-[1fr_auto_1fr] items-center gap-4">
-            <div
-              className="flex items-center gap-4 bg-gradient-to-r from-sky-900/90 to-slate-950/95 border-2 border-sky-400 rounded-xl p-4 shadow-2xl"
-              style={{ transform: `translateX(${-preSlidePx}px)` }}
-            >
+            <div className="wrc-anim-left flex items-center gap-4 bg-gradient-to-r from-sky-950/95 to-slate-950/95 border-2 border-sky-400 rounded-xl p-4 shadow-2xl">
               {mounted && hud.hero.portraitUrl && (
                 <img src={hud.hero.portraitUrl} alt={hud.hero.name} className="w-24 h-24 rounded-lg object-cover border-2 border-sky-300 shrink-0" />
               )}
@@ -551,17 +553,11 @@ export default function WrcArenaPage() {
               </div>
             </div>
 
-            <div
-              className="w-16 h-16 md:w-20 md:h-20 rotate-45 bg-red-600 border-4 border-amber-400 flex items-center justify-center shadow-2xl mx-2"
-              style={{ transform: `scale(${vsScale}) rotate(45deg)` }}
-            >
+            <div className="wrc-anim-vs w-16 h-16 md:w-20 md:h-20 bg-red-600 border-4 border-amber-400 flex items-center justify-center shadow-2xl mx-2">
               <span className="-rotate-45 text-2xl md:text-3xl font-black italic text-white">VS</span>
             </div>
 
-            <div
-              className="flex items-center justify-end gap-4 bg-gradient-to-l from-orange-900/90 to-slate-950/95 border-2 border-orange-500 rounded-xl p-4 text-right shadow-2xl"
-              style={{ transform: `translateX(${preSlidePx}px)` }}
-            >
+            <div className="wrc-anim-right flex items-center justify-end gap-4 bg-gradient-to-l from-orange-950/95 to-slate-950/95 border-2 border-orange-500 rounded-xl p-4 text-right shadow-2xl">
               <div className="min-w-0">
                 <div className="flex items-center justify-end gap-2 mb-1.5">
                   <TierBadge tier={hud.rival.tier} />
@@ -577,22 +573,19 @@ export default function WrcArenaPage() {
             </div>
           </div>
 
-          <div className="mt-4 px-5 py-1.5 rounded-lg bg-slate-950/90 border border-sky-400/40 text-xs font-bold tracking-wider text-sky-300 uppercase">
+          <div className="mt-4 px-5 py-1.5 rounded-lg bg-slate-950/95 border border-sky-400/40 text-xs font-bold tracking-wider text-sky-300 uppercase">
             {hud.upNextText}
           </div>
         </div>
       )}
 
-      {/* ANIMATED UFC-STYLE POST-FIGHT OFFICIAL RESULT CARD */}
+      {/* GPU-ANIMATED UFC-STYLE POST-FIGHT OFFICIAL RESULT CARD */}
       {!hudHidden && !setupOpen && hud?.postFightVisible && hud.postFightResult && (
         <div
-          className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] z-20 px-6"
-          style={{ opacity: postAlpha }}
+          key={`post_${hud.boutNumber}`}
+          className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/65 z-20 px-6"
         >
-          <div
-            className="w-full max-w-3xl rounded-2xl overflow-hidden border-[3px] border-amber-500 bg-gradient-to-br from-slate-950/95 to-amber-950/90 shadow-2xl"
-            style={{ transform: `scale(${postScale})` }}
-          >
+          <div className="wrc-anim-result w-full max-w-3xl rounded-2xl overflow-hidden border-[3px] border-amber-500 bg-gradient-to-br from-slate-950 to-amber-950/95 shadow-2xl">
             <div className="bg-amber-500 py-2 px-4 text-center text-sm md:text-base font-black tracking-[0.2em] text-slate-950 uppercase">
               OFFICIAL RESULT · KNOCKOUT · {hud.postFightResult.roundLabel}
             </div>
@@ -636,7 +629,7 @@ export default function WrcArenaPage() {
       {!hudHidden && hud && (
         <>
           <div className="pointer-events-none absolute top-4 left-6 right-6 flex items-start justify-between gap-6 z-10">
-            <div className="w-2/5 max-w-md bg-black/70 backdrop-blur-md border border-sky-400/30 rounded-lg p-2.5 flex items-center gap-3">
+            <div className="w-2/5 max-w-md bg-slate-950/85 border border-sky-400/35 rounded-lg p-2.5 flex items-center gap-3">
               {mounted && hud.hero.portraitUrl && (
                 <img src={hud.hero.portraitUrl} alt={hud.hero.name} className="w-14 h-14 rounded-md object-cover border border-sky-400/40 shrink-0" />
               )}
@@ -661,7 +654,7 @@ export default function WrcArenaPage() {
               </div>
             </div>
 
-            <div className="flex flex-col items-center bg-black/75 backdrop-blur-md border border-amber-500/30 rounded-lg px-5 py-2 min-w-[260px]">
+            <div className="flex flex-col items-center bg-slate-950/90 border border-amber-500/40 rounded-lg px-5 py-2 min-w-[260px]">
               <span className="text-[10px] uppercase tracking-widest text-amber-400 font-bold">
                 WRC · {hud.roundLabel} · BOUT #{hud.boutNumber}
               </span>
@@ -677,7 +670,7 @@ export default function WrcArenaPage() {
               </span>
             </div>
 
-            <div className="w-2/5 max-w-md bg-black/70 backdrop-blur-md border border-orange-500/30 rounded-lg p-2.5 flex items-center justify-end gap-3">
+            <div className="w-2/5 max-w-md bg-slate-950/85 border border-orange-500/35 rounded-lg p-2.5 flex items-center justify-end gap-3">
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2 text-xs uppercase tracking-wider mb-1">
                   <span className="text-slate-300 shrink-0 text-[10px]">STK {hud.rival.streak}</span>
@@ -703,7 +696,7 @@ export default function WrcArenaPage() {
             </div>
           </div>
 
-          <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-2 bg-black/80 backdrop-blur-md border border-white/15 rounded-xl px-3 py-2 max-w-[95vw] z-10">
+          <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-2 bg-slate-950/90 border border-white/15 rounded-xl px-3 py-2 max-w-[95vw] z-10">
             <button onClick={() => setPlaying((p) => !p)} className={`px-3 py-1 rounded-md text-xs font-bold ${playing ? 'bg-red-600' : 'bg-emerald-600'}`}>
               {playing ? 'Pause' : 'Play'}
             </button>
@@ -731,7 +724,13 @@ export default function WrcArenaPage() {
             <button onClick={() => setPlaybackSpeed((s) => (s < 0.8 ? 1 : 0.25))} className="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-amber-300">
               {playbackSpeed < 0.8 ? '0.25x' : '1.0x'} (S)
             </button>
-            <button onClick={() => setAudioEnabled((a) => !a)} className="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-sky-300">
+            <button
+              onClick={() => {
+                if (!audioUnlocked && audioEnabled) return
+                setAudioEnabled((a) => !a)
+              }}
+              className="px-2.5 py-1 rounded-md text-xs font-bold bg-slate-800 text-sky-300"
+            >
               {audioEnabled ? (audioUnlocked ? 'SFX On' : 'Click SFX') : 'SFX Off'}
             </button>
             <div className="w-px h-4 bg-white/20 mx-1" />

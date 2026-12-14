@@ -1,25 +1,12 @@
 export type SwingKind = 'jab' | 'heavy' | 'kick'
 export type ImpactSoundKind = 'light' | 'heavy' | 'crushing' | 'mat_slam' | 'blocked' | 'clash'
 
-const OPTIONAL_SAMPLES: Record<string, string> = {
-  whoosh_jab: '/sfx/whoosh_jab.mp3',
-  whoosh_heavy: '/sfx/whoosh_heavy.mp3',
-  whoosh_kick: '/sfx/whoosh_kick.mp3',
-  evade: '/sfx/evade.mp3',
-  bell_start: '/sfx/bell_start.mp3',
-  bell_ko: '/sfx/bell_ko.mp3',
-  card_slam: '/sfx/card_slam.mp3',
-}
-
 export class ArenaAudio {
   private ctx: AudioContext | null = null
   private dest: MediaStreamAudioDestinationNode | null = null
   private enabled = true
   private playbackSpeed = 1
   private onUnlock?: () => void
-
-  private sampleBuffers = new Map<string, AudioBuffer | null>()
-  private samplesChecked = false
 
   constructor(onUnlock?: () => void) {
     this.onUnlock = onUnlock
@@ -51,8 +38,6 @@ export class ArenaAudio {
       keepAliveOsc.connect(keepAliveGain)
       keepAliveGain.connect(this.dest)
       keepAliveOsc.start()
-
-      void this.preloadOptionalSamples()
     }
 
     if (this.ctx.state === 'suspended') {
@@ -63,44 +48,6 @@ export class ArenaAudio {
     } else if (this.ctx.state === 'running') {
       this.onUnlock?.()
     }
-  }
-
-  private async preloadOptionalSamples() {
-    if (this.samplesChecked || !this.ctx) return
-    this.samplesChecked = true
-
-    for (const [key, url] of Object.entries(OPTIONAL_SAMPLES)) {
-      try {
-        const res = await fetch(url)
-        if (!res.ok) {
-          this.sampleBuffers.set(key, null)
-          continue
-        }
-        const arr = await res.arrayBuffer()
-        const decoded = await this.ctx.decodeAudioData(arr)
-        this.sampleBuffers.set(key, decoded)
-      } catch {
-        this.sampleBuffers.set(key, null)
-      }
-    }
-  }
-
-  private tryPlaySample(key: string, volume = 0.75, pitchJitter = 0.06): boolean {
-    if (!this.ctx || this.ctx.state !== 'running') return false
-    const buf = this.sampleBuffers.get(key)
-    if (!buf) return false
-
-    const src = this.ctx.createBufferSource()
-    src.buffer = buf
-    const jitter = 1 + (Math.random() * 2 - 1) * pitchJitter
-    src.playbackRate.value = this.getPitchScale() * jitter
-
-    const gain = this.ctx.createGain()
-    gain.gain.value = volume
-    src.connect(gain)
-    this.routeToOutputs(gain)
-    src.start(this.ctx.currentTime)
-    return true
   }
 
   private getPitchScale(): number {
@@ -124,16 +71,10 @@ export class ArenaAudio {
     return buf
   }
 
-  // =========================================================================
-  // 1. MOVIE-STYLE SWING / MISS WHOOSH (Clear Air Whip + Low Doppler Sweep)
-  // =========================================================================
   public playSwingWhoosh(kind: SwingKind) {
     if (!this.enabled) return
     this.ensureAudio()
     if (!this.ctx || this.ctx.state !== 'running') return
-
-    const sampleKey = `whoosh_${kind}`
-    if (this.tryPlaySample(sampleKey, kind === 'kick' ? 0.85 : 0.7)) return
 
     const ctx = this.ctx
     const now = ctx.currentTime
@@ -146,7 +87,6 @@ export class ArenaAudio {
     const endFreq = (kind === 'jab' ? 210 : 120) * p
     const peakGain = kind === 'kick' ? 0.85 : kind === 'heavy' ? 0.72 : 0.55
 
-    // Layer A: Broad air-whip noise sweep (low Q so it cuts loudly through the mix)
     const noise = ctx.createBufferSource()
     noise.buffer = this.createNoiseBuffer(dur + 0.03)
 
@@ -168,7 +108,6 @@ export class ArenaAudio {
     noise.start(now)
     noise.stop(now + dur + 0.02)
 
-    // Layer B: Low-end air pressure wave ("fwoom" chest feel)
     const subWhoosh = ctx.createOscillator()
     const subGain = ctx.createGain()
     subWhoosh.type = 'sine'
@@ -176,7 +115,10 @@ export class ArenaAudio {
     subWhoosh.frequency.exponentialRampToValueAtTime((kind === 'jab' ? 68 : 48) * p, now + dur)
 
     subGain.gain.setValueAtTime(0.001, now)
-    subGain.gain.linearRampToValueAtTime(kind === 'kick' ? 0.34 : kind === 'heavy' ? 0.28 : 0.18, now + dur * 0.35)
+    subGain.gain.linearRampToValueAtTime(
+      kind === 'kick' ? 0.34 : kind === 'heavy' ? 0.28 : 0.18,
+      now + dur * 0.35
+    )
     subGain.gain.exponentialRampToValueAtTime(0.001, now + dur)
 
     subWhoosh.connect(subGain)
@@ -184,13 +126,15 @@ export class ArenaAudio {
     subWhoosh.start(now)
     subWhoosh.stop(now + dur + 0.02)
 
-    // Layer C: Hydraulic actuator whine on heavy punches & kicks
     if (kind !== 'jab') {
       const servo = ctx.createOscillator()
       const sGain = ctx.createGain()
       servo.type = 'triangle'
       servo.frequency.setValueAtTime((kind === 'kick' ? 310 : 230) * p, now)
-      servo.frequency.exponentialRampToValueAtTime((kind === 'kick' ? 720 : 510) * p, now + dur * 0.72)
+      servo.frequency.exponentialRampToValueAtTime(
+        (kind === 'kick' ? 720 : 510) * p,
+        now + dur * 0.72
+      )
 
       sGain.gain.setValueAtTime(0.001, now)
       sGain.gain.linearRampToValueAtTime(0.075, now + dur * 0.28)
@@ -203,14 +147,10 @@ export class ArenaAudio {
     }
   }
 
-  // =========================================================================
-  // 2. DODGE / SLIP AIR ZIP
-  // =========================================================================
   public playEvade() {
     if (!this.enabled) return
     this.ensureAudio()
     if (!this.ctx || this.ctx.state !== 'running') return
-    if (this.tryPlaySample('evade', 0.65)) return
 
     const ctx = this.ctx
     const now = ctx.currentTime
@@ -238,9 +178,6 @@ export class ArenaAudio {
     noise.stop(now + dur + 0.01)
   }
 
-  // =========================================================================
-  // 3. ROBOTIC ACTUATOR SERVO (BLOCK / STAND-UP)
-  // =========================================================================
   public playServo(direction: 'up' | 'down' = 'up') {
     if (!this.enabled) return
     this.ensureAudio()
@@ -269,16 +206,10 @@ export class ArenaAudio {
     osc.stop(now + dur + 0.01)
   }
 
-  // =========================================================================
-  // 4. ARENA RING BELL (BOUT START & TRIPLE-CLANG KO)
-  // =========================================================================
   public playBell(type: 'start' | 'ko') {
     if (!this.enabled) return
     this.ensureAudio()
     if (!this.ctx || this.ctx.state !== 'running') return
-
-    const sampleKey = type === 'ko' ? 'bell_ko' : 'bell_start'
-    if (this.tryPlaySample(sampleKey, 0.85, 0.01)) return
 
     const strikes = type === 'ko' ? [0, 0.22, 0.44] : [0]
     strikes.forEach((delay) => this.triggerSingleBellStrike(delay, type === 'ko' ? 0.85 : 1.15))
@@ -309,14 +240,10 @@ export class ArenaAudio {
     })
   }
 
-  // =========================================================================
-  // 5. UFC BROADCAST CARD SLAM
-  // =========================================================================
   public playCardSlam(type: 'intro' | 'result') {
     if (!this.enabled) return
     this.ensureAudio()
     if (!this.ctx || this.ctx.state !== 'running') return
-    if (this.tryPlaySample('card_slam', 0.75, 0.02)) return
 
     const ctx = this.ctx
     const now = ctx.currentTime
@@ -338,9 +265,6 @@ export class ArenaAudio {
     sub.stop(now + dur + 0.02)
   }
 
-  // =========================================================================
-  // 6. IMPACTS, BLOCKS, STEEL CLASHES & CRUSHING CROWD SWELL
-  // =========================================================================
   public playImpact(severity: ImpactSoundKind) {
     if (!this.enabled) return
     this.ensureAudio()
