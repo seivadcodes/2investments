@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { AnimState } from './types'
 import { Participant, PARTICIPANTS } from './characters'
 import { buildBoxer } from './buildBoxer'
-import { getBotPortrait } from './botPortraits'
+import { getBotPortrait, setPortraitQueuePaused } from './botPortraits'
 import { createFootPinState, pinStanceFootAndGround } from './ik'
 import { applyBoxerPose } from './animations'
 import { applyClipPose, fetchAllArenaClips } from './clipPlayer'
@@ -48,6 +48,7 @@ export class FightEngine {
   private director: DirectorBot
   private recorder: ArenaRecorder
   private engine: TournamentEngine
+  private cachedSnap: ReturnType<TournamentEngine['getSnapshot']>
 
   private catalog: ClipCatalog = buildCatalog([])
   private hero!: FighterAgent
@@ -79,6 +80,13 @@ export class FightEngine {
   private lastFrame = 0
   private lastHudSync = 0
 
+  // Lightweight live frame-time profiler (updates DOM text directly, zero React cost)
+  private perfEl: HTMLDivElement
+  private lastPerfSync = 0
+  private avgFrameMs = 16.6
+  private avgSimMs = 0
+  private avgRenderMs = 0
+
   constructor(
     mount: HTMLElement,
     initialFormat: TournamentFormat,
@@ -89,22 +97,27 @@ export class FightEngine {
     this.callbacks = callbacks
     this.envKey = initialEnv
     this.engine = new TournamentEngine(initialFormat, PARTICIPANTS)
+    this.cachedSnap = this.engine.getSnapshot()
 
     mount.innerHTML = ''
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: true,
     })
     this.renderer.setSize(window.innerWidth, window.innerHeight)
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
+    this.renderer.setPixelRatio(1)
     this.renderer.shadowMap.enabled = true
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    this.renderer.shadowMap.type = THREE.PCFShadowMap
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.domElement.style.display = 'block'
     this.renderer.domElement.style.width = '100%'
     this.renderer.domElement.style.height = '100%'
     mount.appendChild(this.renderer.domElement)
+
+    this.perfEl = document.createElement('div')
+    this.perfEl.style.cssText =
+      'position:fixed;left:12px;bottom:12px;z-index:10000;pointer-events:none;background:rgba(2,6,23,0.82);color:#94a3b8;font:700 11px/1.3 monospace;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.12);'
+    mount.appendChild(this.perfEl)
 
     this.scene = new THREE.Scene()
     this.camera = new THREE.PerspectiveCamera(
@@ -138,6 +151,7 @@ export class FightEngine {
       isPlaying: () => this.playing,
       setPlaying: (val) => {
         this.playing = val
+        this.updatePortraitThrottle()
         callbacks.onPlayingChange(val)
       },
       onStateChange: ({ isRecording, elapsedSeconds }) => {
@@ -151,7 +165,6 @@ export class FightEngine {
     this.refreshPortraits()
     this.statusText = `${startBout.roundLabel} — ${this.hero.profile.archetype.name} VS ${this.rival.profile.archetype.name}`
 
-    // Pre-compile WebGL shaders before the match starts so the first camera cut doesn't hitch
     this.renderer.compile(this.scene, this.camera)
 
     window.addEventListener('pointerdown', this.unlockAudio)
@@ -162,6 +175,14 @@ export class FightEngine {
     this.lastFrame = performance.now()
     this.syncHudNow()
     this.raf = requestAnimationFrame(this.tick)
+  }
+
+  private refreshTournamentCache() {
+    this.cachedSnap = this.engine.getSnapshot()
+  }
+
+  private updatePortraitThrottle() {
+    setPortraitQueuePaused(this.playing && !this.setupOpen)
   }
 
   private getPhysicsHooks(): CombatPhysicsHooks {
@@ -199,14 +220,22 @@ export class FightEngine {
   }
 
   private refreshPortraits() {
-    this.heroPortrait = getBotPortrait(this.hero.profile, (url) => {
-      this.heroPortrait = url
-      this.syncHudNow()
-    })
-    this.rivalPortrait = getBotPortrait(this.rival.profile, (url) => {
-      this.rivalPortrait = url
-      this.syncHudNow()
-    })
+    this.heroPortrait = getBotPortrait(
+      this.hero.profile,
+      (url) => {
+        this.heroPortrait = url
+        this.syncHudNow()
+      },
+      true
+    )
+    this.rivalPortrait = getBotPortrait(
+      this.rival.profile,
+      (url) => {
+        this.rivalPortrait = url
+        this.syncHudNow()
+      },
+      true
+    )
   }
 
   public async reloadClips(): Promise<number> {
@@ -229,6 +258,7 @@ export class FightEngine {
       this.audio.playCardSlam('intro')
     }
     this.playing = val
+    this.updatePortraitThrottle()
   }
 
   public setSetupOpen(val: boolean) {
@@ -236,6 +266,8 @@ export class FightEngine {
       this.audio.playCardSlam('intro')
     }
     this.setupOpen = val
+    if (val) this.refreshTournamentCache()
+    this.updatePortraitThrottle()
     this.syncHudNow()
   }
 
@@ -260,6 +292,7 @@ export class FightEngine {
 
   public setTournamentFormat(format: TournamentFormat) {
     this.engine.reset(format, PARTICIPANTS)
+    this.refreshTournamentCache()
     const bout = this.engine.getCurrentBout()
     this.loadBoutIntoArena(bout.fighterA, bout.fighterB)
     this.syncHudNow()
@@ -284,7 +317,12 @@ export class FightEngine {
 
   private unlockAudio = () => this.audio.ensureAudio()
   private onResize = () => {
-    if (!this.recorder.isRecording) this.recorder.restoreViewportResolution()
+    if (!this.recorder.isRecording) {
+      this.renderer.setPixelRatio(1)
+      this.renderer.setSize(window.innerWidth, window.innerHeight)
+      this.camera.aspect = window.innerWidth / window.innerHeight
+      this.camera.updateProjectionMatrix()
+    }
   }
 
   private spawnAgent(
@@ -388,15 +426,17 @@ export class FightEngine {
           ? prevHero.streak
           : 0
 
+    this.director.unregisterFighter(this.hero.rig)
+    this.director.unregisterFighter(this.rival.rig)
     this.scene.remove(this.hero.rig.root)
     this.scene.remove(this.rival.rig.root)
 
     this.hero = this.spawnAgent('hero', nextA, -1.15, Math.PI * 0.5, heroStreak)
     this.rival = this.spawnAgent('rival', nextB, 1.15, -Math.PI * 0.5, rivalStreak)
     this.refreshPortraits()
+    this.refreshTournamentCache()
 
-    const snap = this.engine.getSnapshot()
-    this.statusText = `${snap.roundLabel} — ${this.hero.profile.archetype.name} VS ${this.rival.profile.archetype.name}`
+    this.statusText = `${this.cachedSnap.roundLabel} — ${this.hero.profile.archetype.name} VS ${this.rival.profile.archetype.name}`
     this.syncHudNow()
   }
 
@@ -404,14 +444,17 @@ export class FightEngine {
     if (!this.pendingResult) return
     const { winner, loser } = this.pendingResult
     const outcome = this.engine.recordBoutResult(winner.profile.id, loser.profile.id, this.roundTime)
+    this.refreshTournamentCache()
 
     if (outcome.isChampionshipComplete && outcome.champion) {
       this.statusText = `WRC CHAMPION CROWNED: ${outcome.champion.name}!`
       this.engine.reset()
+      this.refreshTournamentCache()
       const fresh = this.engine.getCurrentBout()
       this.loadBoutIntoArena(fresh.fighterA, fresh.fighterB)
       this.setupOpen = true
       this.playing = false
+      this.updatePortraitThrottle()
       this.callbacks.onSetupOpenChange(true)
       this.callbacks.onPlayingChange(false)
       this.syncHudNow()
@@ -426,8 +469,6 @@ export class FightEngine {
       return
     }
 
-    f.rig.root.updateMatrixWorld(true)
-    opp.rig.root.updateMatrixWorld(true)
     const geom = getTrueCombatGeometry(f, opp)
     const oppGeom = getTrueCombatGeometry(opp, f)
 
@@ -510,9 +551,9 @@ export class FightEngine {
       }
     }
 
+    f.rig.root.updateMatrixWorld(true)
     applyPunchAimHoming(f, opp, geom.dist)
     preventArmOverlap(f.rig)
-    updateLimbSwingAudio(f, simDt, this.audio)
 
     const stiffness = 145
     const damping = 14
@@ -555,6 +596,9 @@ export class FightEngine {
       targetYaw,
       turnRate
     )
+
+    f.rig.root.updateMatrixWorld(true)
+    updateLimbSwingAudio(f, simDt, this.audio)
   }
 
   private buildFighterCard(f: FighterAgent, portraitUrl: string): FighterHudCard {
@@ -590,8 +634,8 @@ export class FightEngine {
     }
   }
 
-  private buildHudSnapshot(): HudSnapshot {
-    const snap = this.engine.getSnapshot()
+  private buildHudSnapshot(includeHeavyLists = false): HudSnapshot {
+    const snap = this.cachedSnap
     const heroCard = this.buildFighterCard(this.hero, this.heroPortrait)
     const rivalCard = this.buildFighterCard(this.rival, this.rivalPortrait)
 
@@ -642,25 +686,29 @@ export class FightEngine {
       postFightProgress,
       postFightResult,
       clipCount: this.catalog.all.length,
-      bracketSlots: snap.bracketSlots,
-      standings: snap.standings,
-      countryStandings: snap.countryStandings,
-      history: snap.history,
+      bracketSlots: includeHeavyLists ? snap.bracketSlots : [],
+      standings: includeHeavyLists ? snap.standings : [],
+      countryStandings: includeHeavyLists ? snap.countryStandings : [],
+      history: includeHeavyLists ? snap.history : [],
       hero: heroCard,
       rival: rivalCard,
     }
   }
 
   private syncHudNow() {
-    this.callbacks.onHudSync(this.buildHudSnapshot())
+    this.callbacks.onHudSync(this.buildHudSnapshot(this.setupOpen))
   }
 
   private tick = (now: number) => {
     if (this.disposed) return
     this.raf = requestAnimationFrame(this.tick)
 
-    const rawDt = Math.min((now - this.lastFrame) / 1000, 0.05)
+    const frameDeltaMs = Math.min(now - this.lastFrame, 100)
+    const rawDt = Math.min(frameDeltaMs / 1000, 0.05)
     this.lastFrame = now
+    this.avgFrameMs = this.avgFrameMs * 0.9 + frameDeltaMs * 0.1
+
+    const tSimStart = performance.now()
 
     if (this.clashCooldown > 0) this.clashCooldown -= rawDt
 
@@ -695,6 +743,8 @@ export class FightEngine {
     }
 
     if (simDt > 0) {
+      this.hero.rig.root.updateMatrixWorld(true)
+      this.rival.rig.root.updateMatrixWorld(true)
       this.updateFighter(this.hero, this.rival, simDt)
       this.updateFighter(this.rival, this.hero, simDt)
       resolveBodySeparation(this.hero, this.rival)
@@ -776,16 +826,29 @@ export class FightEngine {
       winnerSide: this.pendingResult ? this.pendingResult.winner.side : null,
     })
 
+    const tRenderStart = performance.now()
+    this.avgSimMs = this.avgSimMs * 0.9 + (tRenderStart - tSimStart) * 0.1
+
     this.renderer.render(this.scene, this.camera)
 
+    const tRenderEnd = performance.now()
+    this.avgRenderMs = this.avgRenderMs * 0.9 + (tRenderEnd - tRenderStart) * 0.1
+
     if (this.recorder.isRecording) {
-      this.recorder.captureFrame(this.buildHudSnapshot())
+      this.recorder.captureFrame(this.buildHudSnapshot(false))
     }
 
-    // Keep HUD sync lightweight (~10fps); card entrances run on GPU CSS keyframes
-    if (now - this.lastHudSync > 95) {
+    if (now - this.lastHudSync > 110) {
       this.lastHudSync = now
       this.syncHudNow()
+    }
+
+    if (now - this.lastPerfSync > 250) {
+      this.lastPerfSync = now
+      const fps = Math.round(1000 / Math.max(1, this.avgFrameMs))
+      const calls = this.renderer.info.render.calls
+      const tris = Math.round(this.renderer.info.render.triangles / 1000)
+      this.perfEl.textContent = `${fps} FPS | SIM ${this.avgSimMs.toFixed(1)}ms | RENDER ${this.avgRenderMs.toFixed(1)}ms | ${calls} calls | ${tris}k tris`
     }
   }
 }
