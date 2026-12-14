@@ -1,19 +1,70 @@
 export type SwingKind = 'jab' | 'heavy' | 'kick'
 export type ImpactSoundKind = 'light' | 'heavy' | 'crushing' | 'mat_slam' | 'blocked' | 'clash'
 
+export interface AudioDebugStats {
+  state: AudioContextState | 'uninitialized'
+  whooshReady: boolean
+  activeNodes: number
+  peakActiveNodes: number
+  whooshesPlayed: number
+  whooshesThrottled: number
+  impactsPlayed: number
+}
+
 export class ArenaAudio {
   private ctx: AudioContext | null = null
   private masterGain: GainNode | null = null
   private dest: MediaStreamAudioDestinationNode | null = null
   private sharedNoiseBuffer: AudioBuffer | null = null
+  private whooshBuffers: Partial<Record<SwingKind, AudioBuffer>> = {}
+  private whooshBaking = false
+  private whooshReady = false
+
   private enabled = true
   private playbackSpeed = 1
   private unlockedNotified = false
   private lastWhooshTime = 0
   private onUnlock?: () => void
 
+  // Lightweight zero-allocation diagnostics
+  private activeNodes = 0
+  private peakActiveNodes = 0
+  private whooshesPlayed = 0
+  private whooshesThrottled = 0
+  private impactsPlayed = 0
+
   constructor(onUnlock?: () => void) {
     this.onUnlock = onUnlock
+  }
+
+  public getDebugStats(): AudioDebugStats {
+    return {
+      state: this.ctx ? this.ctx.state : 'uninitialized',
+      whooshReady: this.whooshReady,
+      activeNodes: this.activeNodes,
+      peakActiveNodes: this.peakActiveNodes,
+      whooshesPlayed: this.whooshesPlayed,
+      whooshesThrottled: this.whooshesThrottled,
+      impactsPlayed: this.impactsPlayed,
+    }
+  }
+
+  public resetDebugPeaks() {
+    this.peakActiveNodes = this.activeNodes
+    this.whooshesPlayed = 0
+    this.whooshesThrottled = 0
+    this.impactsPlayed = 0
+  }
+
+  private trackNodeStart(count = 1) {
+    this.activeNodes += count
+    if (this.activeNodes > this.peakActiveNodes) {
+      this.peakActiveNodes = this.activeNodes
+    }
+  }
+
+  private trackNodeEnd(count = 1) {
+    this.activeNodes = Math.max(0, this.activeNodes - count)
   }
 
   public setEnabled(enabled: boolean) {
@@ -52,12 +103,11 @@ export class ArenaAudio {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       this.ctx = new Ctx({ latencyHint: 'interactive' })
 
-      // Single master bus: all transient nodes connect here once
       this.masterGain = this.ctx.createGain()
       this.masterGain.gain.value = this.enabled ? 1 : 0
       this.masterGain.connect(this.ctx.destination)
 
-      // Pre-bake 2.5 seconds of white noise once
+      // Pre-bake 2.5s of white noise once
       const len = Math.floor(this.ctx.sampleRate * 2.5)
       const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate)
       const data = buf.getChannelData(0)
@@ -65,6 +115,8 @@ export class ArenaAudio {
         data[i] = Math.random() * 2 - 1
       }
       this.sharedNoiseBuffer = buf
+
+      void this.bakeWhooshBuffers()
     }
 
     if (this.ctx.state === 'suspended') {
@@ -80,6 +132,58 @@ export class ArenaAudio {
     } else if (this.ctx.state === 'running' && !this.unlockedNotified) {
       this.unlockedNotified = true
       this.onUnlock?.()
+    }
+  }
+
+  private async bakeWhooshBuffers() {
+    if (!this.ctx || !this.sharedNoiseBuffer || this.whooshBaking) return
+    this.whooshBaking = true
+    const sr = this.ctx.sampleRate
+
+    const specs: {
+      kind: SwingKind
+      dur: number
+      attack: number
+      f0: number
+      f1: number
+      f2: number
+      gain: number
+    }[] = [
+      { kind: 'jab', dur: 0.12, attack: 0.016, f0: 1950, f1: 780, f2: 210, gain: 0.55 },
+      { kind: 'heavy', dur: 0.17, attack: 0.018, f0: 1400, f1: 460, f2: 120, gain: 0.72 },
+      { kind: 'kick', dur: 0.23, attack: 0.024, f0: 1600, f1: 540, f2: 120, gain: 0.85 },
+    ]
+
+    try {
+      for (const s of specs) {
+        const offline = new OfflineAudioContext(1, Math.ceil(sr * (s.dur + 0.03)), sr)
+        const src = offline.createBufferSource()
+        src.buffer = this.sharedNoiseBuffer
+
+        const bp = offline.createBiquadFilter()
+        bp.type = 'bandpass'
+        bp.Q.value = 1.2
+        bp.frequency.setValueAtTime(s.f0, 0)
+        bp.frequency.exponentialRampToValueAtTime(s.f1, s.attack + 0.03)
+        bp.frequency.exponentialRampToValueAtTime(s.f2, s.dur)
+
+        const env = offline.createGain()
+        env.gain.setValueAtTime(0.001, 0)
+        env.gain.linearRampToValueAtTime(s.gain, s.attack)
+        env.gain.exponentialRampToValueAtTime(0.001, s.dur)
+
+        src.connect(bp)
+        bp.connect(env)
+        env.connect(offline.destination)
+        src.start(0, 0, s.dur + 0.02)
+
+        this.whooshBuffers[s.kind] = await offline.startRendering()
+      }
+      this.whooshReady = true
+    } catch {
+      this.whooshReady = false
+    } finally {
+      this.whooshBaking = false
     }
   }
 
@@ -102,54 +206,32 @@ export class ArenaAudio {
     this.playSwingWhoosh(kind, 0.72 + norm * 0.45)
   }
 
-  public playSwingWhoosh(kind: SwingKind, intensity = 1.0) {
-    if (!this.enabled || !this.ctx || this.ctx.state !== 'running' || !this.sharedNoiseBuffer) {
+  public playSwingWhoosh(kind: SwingKind, _intensity = 1.0) {
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running' || !this.masterGain) return
+
+    const buf = this.whooshBuffers[kind]
+    if (!buf) return
+
+    const now = this.ctx.currentTime
+    if (now - this.lastWhooshTime < 0.12) {
+      this.whooshesThrottled++
       return
     }
-
-    const ctx = this.ctx
-    const now = ctx.currentTime
-
-    // Global throttle: prevents stacked whooshes from flooding the audio graph
-    if (now - this.lastWhooshTime < 0.11) return
     this.lastWhooshTime = now
+    this.whooshesPlayed++
 
-    const p = this.getPitchScale()
-    const jitter = 0.95 + Math.random() * 0.1
+    // Single-node playback: zero filters, zero ramps
+    const src = this.ctx.createBufferSource()
+    src.buffer = buf
+    src.playbackRate.value = this.getPitchScale() * (0.94 + Math.random() * 0.12)
+    src.connect(this.masterGain)
+    this.trackNodeStart(1)
 
-    const dur = (kind === 'kick' ? 0.22 : kind === 'heavy' ? 0.16 : 0.11) / p
-    const attackSec = kind === 'kick' ? 0.024 : 0.016
-    const startFreq = (kind === 'jab' ? 1950 : kind === 'heavy' ? 1400 : 1600) * p * jitter
-    const peakFreq = (kind === 'jab' ? 780 : kind === 'heavy' ? 460 : 540) * p * jitter
-    const endFreq = (kind === 'jab' ? 210 : 120) * p
-    const peakGain = (kind === 'kick' ? 0.85 : kind === 'heavy' ? 0.72 : 0.54) * intensity
-
-    // Lightweight 3-node whoosh (noise -> bandpass -> gain)
-    const noise = ctx.createBufferSource()
-    noise.buffer = this.sharedNoiseBuffer
-
-    const bp = ctx.createBiquadFilter()
-    bp.type = 'bandpass'
-    bp.Q.value = 1.2
-    bp.frequency.setValueAtTime(startFreq, now)
-    bp.frequency.exponentialRampToValueAtTime(peakFreq, now + attackSec + 0.03)
-    bp.frequency.exponentialRampToValueAtTime(endFreq, now + dur)
-
-    const env = ctx.createGain()
-    env.gain.setValueAtTime(0.001, now)
-    env.gain.linearRampToValueAtTime(peakGain, now + attackSec)
-    env.gain.exponentialRampToValueAtTime(0.001, now + dur)
-
-    noise.connect(bp)
-    bp.connect(env)
-    this.routeToMaster(env)
-
-    noise.onended = () => {
-      noise.disconnect()
-      bp.disconnect()
-      env.disconnect()
+    src.onended = () => {
+      src.disconnect()
+      this.trackNodeEnd(1)
     }
-    noise.start(now, this.randomNoiseOffset(dur + 0.02), dur + 0.02)
+    src.start(now)
   }
 
   public playEvade() {
@@ -177,10 +259,13 @@ export class ArenaAudio {
     noise.connect(hp)
     hp.connect(gain)
     this.routeToMaster(gain)
+    this.trackNodeStart(3)
+
     noise.onended = () => {
       noise.disconnect()
       hp.disconnect()
       gain.disconnect()
+      this.trackNodeEnd(3)
     }
     noise.start(now, this.randomNoiseOffset(dur + 0.02), dur + 0.02)
   }
@@ -205,9 +290,12 @@ export class ArenaAudio {
 
     osc.connect(gain)
     this.routeToMaster(gain)
+    this.trackNodeStart(2)
+
     osc.onended = () => {
       osc.disconnect()
       gain.disconnect()
+      this.trackNodeEnd(2)
     }
     osc.start(now)
     osc.stop(now + dur + 0.01)
@@ -239,9 +327,12 @@ export class ArenaAudio {
 
       osc.connect(gain)
       this.routeToMaster(gain)
+      this.trackNodeStart(2)
+
       osc.onended = () => {
         osc.disconnect()
         gain.disconnect()
+        this.trackNodeEnd(2)
       }
       osc.start(t0)
       osc.stop(t0 + dur + 0.02)
@@ -267,9 +358,12 @@ export class ArenaAudio {
 
     sub.connect(subGain)
     this.routeToMaster(subGain)
+    this.trackNodeStart(2)
+
     sub.onended = () => {
       sub.disconnect()
       subGain.disconnect()
+      this.trackNodeEnd(2)
     }
     sub.start(now)
     sub.stop(now + dur + 0.02)
@@ -278,6 +372,7 @@ export class ArenaAudio {
   public playImpact(severity: ImpactSoundKind) {
     if (!this.enabled || !this.ctx || this.ctx.state !== 'running' || !this.sharedNoiseBuffer) return
 
+    this.impactsPlayed++
     const ctx = this.ctx
     const now = ctx.currentTime
     const pitchScale = this.getPitchScale()
@@ -307,9 +402,12 @@ export class ArenaAudio {
     subGain.gain.exponentialRampToValueAtTime(0.001, now + subDur)
     subOsc.connect(subGain)
     this.routeToMaster(subGain)
+    this.trackNodeStart(2)
+
     subOsc.onended = () => {
       subOsc.disconnect()
       subGain.disconnect()
+      this.trackNodeEnd(2)
     }
     subOsc.start(now)
     subOsc.stop(now + subDur + 0.02)
@@ -358,10 +456,13 @@ export class ArenaAudio {
       mOsc.connect(bp)
       bp.connect(mGain)
       this.routeToMaster(mGain)
+      this.trackNodeStart(3)
+
       mOsc.onended = () => {
         mOsc.disconnect()
         bp.disconnect()
         mGain.disconnect()
+        this.trackNodeEnd(3)
       }
       mOsc.start(now)
       mOsc.stop(now + clangDur + 0.02)
@@ -379,10 +480,13 @@ export class ArenaAudio {
     noise.connect(hp)
     hp.connect(nGain)
     this.routeToMaster(nGain)
+    this.trackNodeStart(3)
+
     noise.onended = () => {
       noise.disconnect()
       hp.disconnect()
       nGain.disconnect()
+      this.trackNodeEnd(3)
     }
     noise.start(now, this.randomNoiseOffset(dur + 0.01), dur + 0.01)
 
@@ -403,10 +507,13 @@ export class ArenaAudio {
       roar.connect(lp)
       lp.connect(rGain)
       this.routeToMaster(rGain)
+      this.trackNodeStart(3)
+
       roar.onended = () => {
         roar.disconnect()
         lp.disconnect()
         rGain.disconnect()
+        this.trackNodeEnd(3)
       }
       roar.start(now, this.randomNoiseOffset(roarDur + 0.02), roarDur + 0.02)
     }
