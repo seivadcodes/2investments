@@ -6,6 +6,7 @@ import { loadFlagPalette } from './flagPalette'
 type QueueItem = {
   participant: Participant
   cacheKey: string
+  priority: boolean
 }
 
 const PORTRAIT_SIZE = 128
@@ -70,7 +71,6 @@ function ensurePortraitRig() {
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(0x090e1a)
 
-  // Balanced neutral studio lighting so fighter armor & flag colors stay true
   const hemi = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 1.35)
   scene.add(hemi)
 
@@ -160,16 +160,21 @@ function flushCallbacks(cacheKey: string, url: string) {
 }
 
 async function drainPortraitQueue() {
-  if (queueRunning || queuePaused) return
+  if (queueRunning) return
   queueRunning = true
 
   try {
     while (renderQueue.length > 0) {
-      if (queuePaused) {
+      // When paused during live fights, still allow priority (active fighter) portraits to render
+      const nextIdx = queuePaused
+        ? renderQueue.findIndex((q) => q.priority)
+        : 0
+
+      if (nextIdx === -1) {
         return
       }
 
-      const item = renderQueue.shift()!
+      const [item] = renderQueue.splice(nextIdx, 1)
       const { participant, cacheKey } = item
 
       const cachedUrl = portraitCache.get(cacheKey)
@@ -192,34 +197,39 @@ async function drainPortraitQueue() {
         // Fallback without flag badge if texture load fails
       }
 
-      if (queuePaused) {
+      if (queuePaused && !item.priority) {
         renderQueue.unshift(item)
         return
       }
 
-      const { renderer, scene, camera } = rigContext
-      const rig = buildBoxer(scene, participant.archetype)
-      rig.root.position.set(0, 0, 0)
-      rig.root.rotation.set(0, 0.2, 0)
-      rig.root.updateMatrixWorld(true)
+      try {
+        const { renderer, scene, camera } = rigContext
+        const rig = buildBoxer(scene, participant.archetype)
+        rig.root.position.set(0, 0, 0)
+        rig.root.rotation.set(0, 0.2, 0)
+        rig.root.updateMatrixWorld(true)
 
-      // Allow any async material/texture hooks attached during buildBoxer to settle
-      await nextAnimationFrame()
-      await nextAnimationFrame()
+        // Allow async flag livery textures to settle
+        await nextAnimationFrame()
+        await nextAnimationFrame()
 
-      if (queuePaused) {
+        if (queuePaused && !item.priority) {
+          scene.remove(rig.root)
+          renderQueue.unshift(item)
+          return
+        }
+
+        rig.root.updateMatrixWorld(true)
+        renderer.render(scene, camera)
+        const url = compositePortraitWithBadges(renderer.domElement, participant, flagCanvas)
         scene.remove(rig.root)
-        renderQueue.unshift(item)
-        return
+
+        portraitCache.set(cacheKey, url)
+        flushCallbacks(cacheKey, url)
+      } catch {
+        // Skip broken item without stalling the rest of the queue
+        pendingCallbacks.delete(cacheKey)
       }
-
-      rig.root.updateMatrixWorld(true)
-      renderer.render(scene, camera)
-      const url = compositePortraitWithBadges(renderer.domElement, participant, flagCanvas)
-      scene.remove(rig.root)
-
-      portraitCache.set(cacheKey, url)
-      flushCallbacks(cacheKey, url)
     }
   } finally {
     queueRunning = false
@@ -242,20 +252,37 @@ export function getBotPortrait(
     return cached
   }
 
-  const existing = pendingCallbacks.get(cacheKey)
-  if (existing) {
-    if (onReady && !existing.includes(onReady)) {
-      existing.push(onReady)
+  const existingCbs = pendingCallbacks.get(cacheKey)
+  if (existingCbs) {
+    if (onReady && !existingCbs.includes(onReady)) {
+      existingCbs.push(onReady)
+    }
+    // Promote already-queued item to front if requested with priority
+    if (priority) {
+      const idx = renderQueue.findIndex((q) => q.cacheKey === cacheKey)
+      if (idx > 0) {
+        const [item] = renderQueue.splice(idx, 1)
+        item.priority = true
+        renderQueue.unshift(item)
+      } else if (idx === 0) {
+        renderQueue[0].priority = true
+      }
+      void drainPortraitQueue()
     }
     return ''
   }
 
   pendingCallbacks.set(cacheKey, onReady ? [onReady] : [])
 
-  const alreadyQueued = renderQueue.some((q) => q.cacheKey === cacheKey)
-  if (!alreadyQueued) {
-    if (priority) renderQueue.unshift({ participant, cacheKey })
-    else renderQueue.push({ participant, cacheKey })
+  const existingIdx = renderQueue.findIndex((q) => q.cacheKey === cacheKey)
+  if (existingIdx === -1) {
+    const item: QueueItem = { participant, cacheKey, priority }
+    if (priority) renderQueue.unshift(item)
+    else renderQueue.push(item)
+  } else if (priority) {
+    const [item] = renderQueue.splice(existingIdx, 1)
+    item.priority = true
+    renderQueue.unshift(item)
   }
 
   void drainPortraitQueue()

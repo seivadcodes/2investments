@@ -27,10 +27,9 @@ import {
 
 const CASUAL_ROUND_PRESETS = [
   'ROUND 1',
-  'ROUND 2',
-  'ROUND 3',
   'NATIONAL #1 TRIAL',
   'GRUDGE MATCH',
+  'TITLE EXHIBITION',
   'CHAMPIONSHIP SPAR',
 ]
 
@@ -135,10 +134,12 @@ function BotAvatar({
   p,
   mounted,
   sizeClass,
+  priority = false,
 }: {
   p: Participant
   mounted: boolean
   sizeClass: string
+  priority?: boolean
 }) {
   const [src, setSrc] = useState('')
 
@@ -150,13 +151,13 @@ function BotAvatar({
       (readyUrl) => {
         if (active) setSrc(readyUrl)
       },
-      true
+      priority
     )
     if (immediate) setSrc(immediate)
     return () => {
       active = false
     }
-  }, [p, mounted])
+  }, [p, mounted, priority])
 
   return (
     <img
@@ -413,7 +414,10 @@ export default function WrcSandboxPage() {
     mode: SandboxMode,
     format: TournamentFormat,
     roundLabelOverride?: string,
-    allowedOverride?: string[]
+    allowedOverride?: string[],
+    bestOfOverride?: 1 | 3 | 5 | 7,
+    roundNumOverride?: number,
+    scoreOverride?: { left: number; right: number }
   ) => {
     if (!engine) return
 
@@ -423,6 +427,19 @@ export default function WrcSandboxPage() {
     const teams = isExhibition ? [] : (allowedOverride ?? allowedCountriesRef.current)
 
     engine.setCustomMatchup(hero, rival, targetFormat, label, isExhibition, teams)
+
+    if (isExhibition) {
+      const bo = bestOfOverride ?? seriesBestOfRef.current
+      const rNum = roundNumOverride ?? seriesRoundNumRef.current
+      const sc = scoreOverride ?? seriesScoreRef.current
+      engine.configureExhibitionSeries(
+        bo,
+        roundLabelOverride ?? casualRoundLabelRef.current,
+        rNum,
+        sc.left,
+        sc.right
+      )
+    }
 
     const scriptSide =
       winnerScriptRef.current === 'left'
@@ -444,6 +461,9 @@ export default function WrcSandboxPage() {
     let initialFormat: TournamentFormat = 'bracket_8'
     let initialAllowed: string[] = []
     let initialLabel = 'ROUND 1'
+    let initialBestOf: 1 | 3 | 5 | 7 = 1
+    let initialRoundNum = 1
+    let initialScore = { left: 0, right: 0 }
 
     if (saved) {
       const foundL = PARTICIPANTS.find((p) => p.id === saved.leftFighterId)
@@ -454,6 +474,9 @@ export default function WrcSandboxPage() {
       initialFormat = saved.format
       initialAllowed = saved.allowedCountries ?? []
       initialLabel = saved.casualRoundLabel || 'ROUND 1'
+      initialBestOf = saved.seriesBestOf ?? 1
+      initialRoundNum = saved.seriesRoundNum ?? 1
+      initialScore = saved.seriesScore ?? { left: 0, right: 0 }
 
       setSelectedLeft(initialLeft)
       setSelectedRight(initialRight)
@@ -461,9 +484,9 @@ export default function WrcSandboxPage() {
       setFormatKey(initialFormat)
       setAllowedCountries(initialAllowed)
       setCasualRoundLabel(initialLabel)
-      setSeriesBestOf(saved.seriesBestOf ?? 1)
-      setSeriesRoundNum(saved.seriesRoundNum ?? 1)
-      setSeriesScore(saved.seriesScore ?? { left: 0, right: 0 })
+      setSeriesBestOf(initialBestOf)
+      setSeriesRoundNum(initialRoundNum)
+      setSeriesScore(initialScore)
       setWinnerScript(saved.winnerScript ?? 'fair')
       setFinishIntensity(saved.finishIntensity ?? 'natural')
     }
@@ -472,22 +495,29 @@ export default function WrcSandboxPage() {
       onHudSync: (snap) => {
         setHud(snap)
 
+        if (sandboxModeRef.current === 'exhibition' && engineRef.current) {
+          const engSeries = engineRef.current.getExhibitionSeriesState()
+          if (
+            engSeries.heroWins !== seriesScoreRef.current.left ||
+            engSeries.rivalWins !== seriesScoreRef.current.right
+          ) {
+            const nextScore = { left: engSeries.heroWins, right: engSeries.rivalWins }
+            setSeriesScore(nextScore)
+            persistCurrentSession({ score: nextScore, roundNum: engSeries.round })
+          }
+          if (engSeries.round !== seriesRoundNumRef.current) {
+            setSeriesRoundNum(engSeries.round)
+            persistCurrentSession({ roundNum: engSeries.round })
+          }
+        }
+
         if (
           snap.postFightVisible &&
           snap.postFightResult &&
           lastCountedBoutRef.current !== snap.boutNumber
         ) {
           lastCountedBoutRef.current = snap.boutNumber
-
-          if (sandboxModeRef.current === 'exhibition') {
-            const winId = snap.postFightResult.winner.id
-            const nextScore = {
-              left: seriesScoreRef.current.left + (winId === snap.hero.id ? 1 : 0),
-              right: seriesScoreRef.current.right + (winId === snap.rival.id ? 1 : 0),
-            }
-            setSeriesScore(nextScore)
-            persistCurrentSession({ score: nextScore })
-          } else {
+          if (sandboxModeRef.current !== 'exhibition') {
             persistCurrentSession()
           }
         }
@@ -502,13 +532,7 @@ export default function WrcSandboxPage() {
       },
       onCameraModeChange: (mode) => setCameraMode(mode),
       onPlayingChange: (val) => setPlaying(val),
-      onSetupOpenChange: (open) => {
-        setSetupOpen(open)
-        if (!open) {
-          // Keep selected corners aligned with active tournament fighters when advancing brackets
-          setSelectedLeft((prev) => prev)
-        }
-      },
+      onSetupOpenChange: (open) => setSetupOpen(open),
     })
 
     engine.setCameraMode('auto')
@@ -524,7 +548,10 @@ export default function WrcSandboxPage() {
           initialMode,
           initialFormat,
           initialLabel,
-          initialAllowed
+          initialAllowed,
+          initialBestOf,
+          initialRoundNum,
+          initialScore
         )
       }
       const scriptSide =
@@ -542,7 +569,10 @@ export default function WrcSandboxPage() {
         initialMode,
         initialFormat,
         initialLabel,
-        initialAllowed
+        initialAllowed,
+        initialBestOf,
+        initialRoundNum,
+        initialScore
       )
     }
 
@@ -585,23 +615,62 @@ export default function WrcSandboxPage() {
 
   const handleSelectLeft = (p: Participant) => {
     setSelectedLeft(p)
-    syncMatchupToEngine(engineRef.current, p, selectedRight, sandboxMode, formatKey)
-    persistCurrentSession({ left: p })
+    setSeriesRoundNum(1)
+    setSeriesScore({ left: 0, right: 0 })
+    syncMatchupToEngine(
+      engineRef.current,
+      p,
+      selectedRight,
+      sandboxMode,
+      formatKey,
+      undefined,
+      undefined,
+      seriesBestOf,
+      1,
+      { left: 0, right: 0 }
+    )
+    persistCurrentSession({ left: p, roundNum: 1, score: { left: 0, right: 0 } })
   }
 
   const handleSelectRight = (p: Participant) => {
     setSelectedRight(p)
-    syncMatchupToEngine(engineRef.current, selectedLeft, p, sandboxMode, formatKey)
-    persistCurrentSession({ right: p })
+    setSeriesRoundNum(1)
+    setSeriesScore({ left: 0, right: 0 })
+    syncMatchupToEngine(
+      engineRef.current,
+      selectedLeft,
+      p,
+      sandboxMode,
+      formatKey,
+      undefined,
+      undefined,
+      seriesBestOf,
+      1,
+      { left: 0, right: 0 }
+    )
+    persistCurrentSession({ right: p, roundNum: 1, score: { left: 0, right: 0 } })
   }
 
   const swapCorners = () => {
     const nextLeft = selectedRight
     const nextRight = selectedLeft
+    const nextScore = { left: seriesScore.right, right: seriesScore.left }
     setSelectedLeft(nextLeft)
     setSelectedRight(nextRight)
-    syncMatchupToEngine(engineRef.current, nextLeft, nextRight, sandboxMode, formatKey)
-    persistCurrentSession({ left: nextLeft, right: nextRight })
+    setSeriesScore(nextScore)
+    syncMatchupToEngine(
+      engineRef.current,
+      nextLeft,
+      nextRight,
+      sandboxMode,
+      formatKey,
+      undefined,
+      undefined,
+      seriesBestOf,
+      seriesRoundNum,
+      nextScore
+    )
+    persistCurrentSession({ left: nextLeft, right: nextRight, score: nextScore })
   }
 
   const randomizeSide = (side: 'left' | 'right' | 'both') => {
@@ -624,17 +693,29 @@ export default function WrcSandboxPage() {
 
     setSelectedLeft(nextLeft)
     setSelectedRight(nextRight)
-    syncMatchupToEngine(engineRef.current, nextLeft, nextRight, sandboxMode, formatKey)
-    persistCurrentSession({ left: nextLeft, right: nextRight })
+    setSeriesRoundNum(1)
+    setSeriesScore({ left: 0, right: 0 })
+    syncMatchupToEngine(
+      engineRef.current,
+      nextLeft,
+      nextRight,
+      sandboxMode,
+      formatKey,
+      undefined,
+      undefined,
+      seriesBestOf,
+      1,
+      { left: 0, right: 0 }
+    )
+    persistCurrentSession({ left: nextLeft, right: nextRight, roundNum: 1, score: { left: 0, right: 0 } })
   }
 
-  // 1-Click National #1 Trial setup for any chosen country
   const setupNationalNumberOneTrial = (countryCode: string) => {
     const squad = PARTICIPANTS.filter((p) => p.countryCode === countryCode)
     if (squad.length < 2) return
 
     const cName = squad[0].countryName.toUpperCase()
-    const label = `${cName} #1 TRIAL · ROUND 1`
+    const label = `${cName} #1 TRIAL`
     setSandboxMode('exhibition')
     setLeftCountry(countryCode)
     setRightCountry(countryCode)
@@ -646,7 +727,18 @@ export default function WrcSandboxPage() {
     setSeriesScore({ left: 0, right: 0 })
     lastCountedBoutRef.current = -1
 
-    syncMatchupToEngine(engineRef.current, squad[0], squad[1], 'exhibition', formatKey, label, [])
+    syncMatchupToEngine(
+      engineRef.current,
+      squad[0],
+      squad[1],
+      'exhibition',
+      formatKey,
+      label,
+      [],
+      3,
+      1,
+      { left: 0, right: 0 }
+    )
     persistCurrentSession({
       mode: 'exhibition',
       left: squad[0],
@@ -682,7 +774,18 @@ export default function WrcSandboxPage() {
     setSeriesRoundNum(1)
     setSeriesScore({ left: 0, right: 0 })
     lastCountedBoutRef.current = -1
-    syncMatchupToEngine(engineRef.current, selectedLeft, selectedRight, nextMode, formatKey)
+    syncMatchupToEngine(
+      engineRef.current,
+      selectedLeft,
+      selectedRight,
+      nextMode,
+      formatKey,
+      undefined,
+      undefined,
+      seriesBestOf,
+      1,
+      { left: 0, right: 0 }
+    )
     persistCurrentSession({
       mode: nextMode,
       roundNum: 1,
@@ -707,29 +810,34 @@ export default function WrcSandboxPage() {
   }
 
   const startBoutFromSetup = () => {
-    syncMatchupToEngine(engineRef.current, selectedLeft, selectedRight, sandboxMode, formatKey)
-    persistCurrentSession()
-    setSetupOpen(false)
-    setPlaying(true)
-  }
+    const winsNeeded = Math.ceil(seriesBestOf / 2)
+    const isSeriesOver =
+      sandboxMode === 'exhibition' &&
+      seriesBestOf > 1 &&
+      (seriesScore.left >= winsNeeded || seriesScore.right >= winsNeeded)
 
-  const queueNextCasualRound = () => {
-    const nextRound = seriesRoundNum + 1
-    const baseTag = casualRoundLabel.replace(/\s*·?\s*ROUND\s*\d+$/i, '').trim()
-    const nextLabel = baseTag && baseTag !== 'ROUND' ? `${baseTag} · ROUND ${nextRound}` : `ROUND ${nextRound}`
+    const startRound = isSeriesOver ? 1 : seriesRoundNum
+    const startScore = isSeriesOver ? { left: 0, right: 0 } : seriesScore
 
-    setSeriesRoundNum(nextRound)
-    setCasualRoundLabel(nextLabel)
+    if (isSeriesOver) {
+      setSeriesRoundNum(1)
+      setSeriesScore({ left: 0, right: 0 })
+    }
+
     lastCountedBoutRef.current = -1
     syncMatchupToEngine(
       engineRef.current,
       selectedLeft,
       selectedRight,
-      'exhibition',
+      sandboxMode,
       formatKey,
-      nextLabel
+      casualRoundLabel,
+      allowedCountries,
+      seriesBestOf,
+      startRound,
+      startScore
     )
-    persistCurrentSession({ roundNum: nextRound, label: nextLabel })
+    persistCurrentSession({ roundNum: startRound, score: startScore })
     setSetupOpen(false)
     setPlaying(true)
   }
@@ -762,6 +870,7 @@ export default function WrcSandboxPage() {
   const handleApplyPreset = (preset: SavedTeamPreset) => {
     const left = PARTICIPANTS.find((p) => p.id === preset.leftFighterId) ?? selectedLeft
     const right = PARTICIPANTS.find((p) => p.id === preset.rightFighterId) ?? selectedRight
+    const bo = preset.seriesBestOf ?? 1
 
     setSandboxMode(preset.mode)
     setFormatKey(preset.format)
@@ -769,7 +878,7 @@ export default function WrcSandboxPage() {
     setSelectedLeft(left)
     setSelectedRight(right)
     setCasualRoundLabel(preset.roundLabel || 'ROUND 1')
-    setSeriesBestOf(preset.seriesBestOf ?? 1)
+    setSeriesBestOf(bo)
     setSeriesRoundNum(1)
     setSeriesScore({ left: 0, right: 0 })
     setWinnerScript(preset.winnerScript ?? 'fair')
@@ -783,7 +892,10 @@ export default function WrcSandboxPage() {
       preset.mode,
       preset.format,
       preset.roundLabel,
-      preset.allowedCountries ?? []
+      preset.allowedCountries ?? [],
+      bo,
+      1,
+      { left: 0, right: 0 }
     )
     persistCurrentSession({
       mode: preset.mode,
@@ -792,7 +904,7 @@ export default function WrcSandboxPage() {
       left,
       right,
       label: preset.roundLabel,
-      bestOf: preset.seriesBestOf ?? 1,
+      bestOf: bo,
       roundNum: 1,
       score: { left: 0, right: 0 },
       script: preset.winnerScript ?? 'fair',
@@ -808,7 +920,18 @@ export default function WrcSandboxPage() {
     setSeriesRoundNum(1)
     setSeriesScore({ left: 0, right: 0 })
     setWinnerScript('fair')
-    syncMatchupToEngine(engineRef.current, selectedLeft, selectedRight, sandboxMode, formatKey, 'ROUND 1', [])
+    syncMatchupToEngine(
+      engineRef.current,
+      selectedLeft,
+      selectedRight,
+      sandboxMode,
+      formatKey,
+      'ROUND 1',
+      [],
+      1,
+      1,
+      { left: 0, right: 0 }
+    )
     flashToast('Saved session cleared')
   }
 
@@ -870,7 +993,7 @@ export default function WrcSandboxPage() {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedLeft, selectedRight, sandboxMode, formatKey])
+  }, [selectedLeft, selectedRight, sandboxMode, formatKey, seriesBestOf, seriesRoundNum, seriesScore])
 
   const formatClock = (sec: number) =>
     `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
@@ -885,11 +1008,15 @@ export default function WrcSandboxPage() {
           : null
       : null
 
+  const isChampionScreen = Boolean(
+  typeof engineRef.current?.isChampionshipComplete === 'function'
+    ? engineRef.current.isChampionshipComplete()
+    : hud?.postFightResult?.roundLabel.toUpperCase().includes('CHAMPION')
+)
+
   const activeRoundBanner =
     sandboxMode === 'exhibition'
-      ? seriesBestOf > 1
-        ? `${casualRoundLabel} · BEST OF ${seriesBestOf} (${seriesScore.left}-${seriesScore.right})`
-        : casualRoundLabel
+      ? hud?.roundLabel ?? casualRoundLabel
       : hud?.roundLabel ?? 'TOURNAMENT'
 
   const leftSlots = hud ? hud.bracketSlots.filter((s) => s.side === 'left') : []
@@ -955,7 +1082,7 @@ export default function WrcSandboxPage() {
                   )}
                 </div>
                 <div className="text-xs text-slate-300 mt-0.5">
-                  Run Best-of-N Series (National #1 Trials / Rivalries) or filter Tournament Brackets to specific teams—auto-saved locally.
+                  Multi-Round Series auto-advance round-by-round until a fighter wins the majority—or filter Tournament Brackets to specific teams.
                 </div>
               </div>
 
@@ -999,7 +1126,7 @@ export default function WrcSandboxPage() {
                   onClick={startBoutFromSetup}
                   className="px-5 py-2 rounded-lg text-xs font-black bg-emerald-500 hover:bg-emerald-400 text-black uppercase tracking-wider shadow-lg"
                 >
-                  Launch Fight (Space)
+                  {seriesWinnerName ? 'Rematch Series (Space)' : 'Launch Fight (Space)'}
                 </button>
               </div>
             </div>
@@ -1008,14 +1135,20 @@ export default function WrcSandboxPage() {
               <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/80 border border-sky-400/25 rounded-xl p-2.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[10px] font-black uppercase tracking-wider text-sky-400 mr-1">
-                    Round Label:
+                    Series Title:
                   </span>
                   {CASUAL_ROUND_PRESETS.map((preset) => (
                     <button
                       key={preset}
                       onClick={() => {
                         setCasualRoundLabel(preset)
-                        engineRef.current?.setCustomRoundLabel(preset)
+                        engineRef.current?.configureExhibitionSeries(
+                          seriesBestOf,
+                          preset,
+                          seriesRoundNum,
+                          seriesScore.left,
+                          seriesScore.right
+                        )
                         persistCurrentSession({ label: preset })
                       }}
                       className={`px-2.5 py-1 rounded text-[11px] font-bold border ${
@@ -1033,16 +1166,22 @@ export default function WrcSandboxPage() {
                     onChange={(e) => {
                       const val = e.target.value.toUpperCase()
                       setCasualRoundLabel(val)
-                      engineRef.current?.setCustomRoundLabel(val)
+                      engineRef.current?.configureExhibitionSeries(
+                        seriesBestOf,
+                        val,
+                        seriesRoundNum,
+                        seriesScore.left,
+                        seriesScore.right
+                      )
                     }}
-                    placeholder="Custom label..."
+                    placeholder="Custom title..."
                     className="ml-1 px-2.5 py-1 rounded bg-black/60 border border-white/20 text-xs font-bold text-white w-44 focus:outline-none focus:border-sky-400"
                   />
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                    Series Format:
+                    Rounds:
                   </span>
                   {([1, 3, 5, 7] as const).map((bo) => (
                     <button
@@ -1051,6 +1190,13 @@ export default function WrcSandboxPage() {
                         setSeriesBestOf(bo)
                         setSeriesRoundNum(1)
                         setSeriesScore({ left: 0, right: 0 })
+                        engineRef.current?.configureExhibitionSeries(
+                          bo,
+                          casualRoundLabel,
+                          1,
+                          0,
+                          0
+                        )
                         persistCurrentSession({ bestOf: bo, roundNum: 1, score: { left: 0, right: 0 } })
                       }}
                       className={`px-2.5 py-1 rounded text-[11px] font-black border ${
@@ -1242,7 +1388,7 @@ export default function WrcSandboxPage() {
                       }`}
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <BotAvatar p={p} mounted={mounted} sizeClass="w-7 h-7" />
+                        <BotAvatar p={p} mounted={mounted} sizeClass="w-7 h-7" priority={isPicked} />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <FlagIcon url={p.flagUrl} code={p.countryCode} sizeClass="w-4 h-3" />
@@ -1265,7 +1411,9 @@ export default function WrcSandboxPage() {
               <div>
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="text-[10px] font-black uppercase tracking-[0.22em] text-amber-400">
-                    {activeRoundBanner}
+                    {seriesWinnerName
+                      ? `SERIES WINNER: ${seriesWinnerName} (${seriesScore.left}-${seriesScore.right})`
+                      : activeRoundBanner}
                   </span>
                   <div className="flex items-center gap-1">
                     {(['ALL', 'premier', 'qualifier', 'junior'] as const).map((t) => (
@@ -1286,7 +1434,7 @@ export default function WrcSandboxPage() {
 
                 <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
                   <div className="flex flex-col items-center bg-sky-950/45 border border-sky-400/40 rounded-xl p-2.5 text-center">
-                    <BotAvatar p={selectedLeft} mounted={mounted} sizeClass="w-14 h-14 mb-1.5" />
+                    <BotAvatar p={selectedLeft} mounted={mounted} sizeClass="w-14 h-14 mb-1.5" priority />
                     <div className="flex items-center gap-1.5 mb-1">
                       <FlagIcon url={selectedLeft.flagUrl} code={selectedLeft.countryCode} />
                       <TierBadge tier={selectedLeft.tier} compact />
@@ -1316,7 +1464,7 @@ export default function WrcSandboxPage() {
                   </div>
 
                   <div className="flex flex-col items-center bg-orange-950/45 border border-orange-500/40 rounded-xl p-2.5 text-center">
-                    <BotAvatar p={selectedRight} mounted={mounted} sizeClass="w-14 h-14 mb-1.5" />
+                    <BotAvatar p={selectedRight} mounted={mounted} sizeClass="w-14 h-14 mb-1.5" priority />
                     <div className="flex items-center gap-1.5 mb-1">
                       <FlagIcon url={selectedRight.flagUrl} code={selectedRight.countryCode} />
                       <TierBadge tier={selectedRight.tier} compact />
@@ -1570,7 +1718,7 @@ export default function WrcSandboxPage() {
                       }`}
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <BotAvatar p={p} mounted={mounted} sizeClass="w-7 h-7" />
+                        <BotAvatar p={p} mounted={mounted} sizeClass="w-7 h-7" priority={isPicked} />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <FlagIcon url={p.flagUrl} code={p.countryCode} sizeClass="w-4 h-3" />
@@ -1607,7 +1755,7 @@ export default function WrcSandboxPage() {
         >
           <div className="mb-4 px-6 py-1.5 rounded-lg bg-slate-900/95 border-2 border-amber-500 text-center shadow-2xl">
             <span className="text-xs md:text-sm font-black tracking-[0.22em] text-amber-400 uppercase">
-              WRC · {activeRoundBanner} · BOUT #{hud.boutNumber}
+              WRC · {activeRoundBanner}
             </span>
           </div>
 
@@ -1675,16 +1823,16 @@ export default function WrcSandboxPage() {
         </div>
       )}
 
-      {/* POST-FIGHT WINNER CARD */}
+      {/* POST-FIGHT / CHAMPION WINNER CARD */}
       {!hudHidden && !setupOpen && hud?.postFightVisible && hud.postFightResult && (
         <div
-          key={`post_${hud.boutNumber}`}
-          className="absolute inset-0 flex items-center justify-center bg-slate-950/65 z-20 px-6"
+          key={`post_${hud.boutNumber}_${isChampionScreen ? 'champ' : 'bout'}`}
+          className={`${isChampionScreen ? '' : 'pointer-events-none'} absolute inset-0 flex items-center justify-center bg-slate-950/65 z-20 px-6`}
         >
           <div className="wrc-anim-result w-full max-w-3xl rounded-2xl overflow-hidden border-[3px] border-amber-500 bg-gradient-to-br from-slate-950 to-amber-950/95 shadow-2xl">
-            <div className="bg-amber-500 py-2 px-4 text-center text-sm md:text-base font-black tracking-[0.2em] text-slate-950 uppercase">
-              {seriesWinnerName
-                ? `SERIES CHAMPION: ${seriesWinnerName} (${seriesScore.left}-${seriesScore.right})`
+            <div className="bg-amber-500 py-2.5 px-4 text-center text-sm md:text-base font-black tracking-[0.2em] text-slate-950 uppercase">
+              {isChampionScreen
+                ? hud.postFightResult.roundLabel
                 : `${activeRoundBanner} WINNER`}
             </div>
 
@@ -1711,7 +1859,7 @@ export default function WrcSandboxPage() {
                 <div className="text-sm font-bold text-emerald-400 mt-1.5 uppercase">
                   TIME: {formatClock(hud.postFightResult.boutDurationSec)}
                   {sandboxMode === 'exhibition' && seriesBestOf > 1
-                    ? ` · SERIES SCORE: ${seriesScore.left}-${seriesScore.right}`
+                    ? ` · FINAL SERIES: ${seriesScore.left}-${seriesScore.right}`
                     : ''}
                 </div>
                 <div className="text-xs text-slate-300 mt-1 uppercase">
@@ -1719,25 +1867,34 @@ export default function WrcSandboxPage() {
                   {hud.postFightResult.loser.countryName})
                 </div>
 
-                {sandboxMode === 'exhibition' && (
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    {!seriesWinnerName && (
-                      <button
-                        onClick={queueNextCasualRound}
-                        className="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black uppercase"
-                      >
-                        Start Round {seriesRoundNum + 1}
-                      </button>
-                    )}
+                {!isChampionScreen && sandboxMode === 'exhibition' && seriesBestOf > 1 && !seriesWinnerName && (
+                  <div className="mt-2 text-xs font-black tracking-wider text-amber-300 uppercase">
+                    AUTO-ADVANCING TO ROUND {seriesRoundNum + 1}...
+                  </div>
+                )}
+
+                {isChampionScreen && (
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
                     <button
                       onClick={() => {
                         setPlaying(false)
                         setSetupOpen(true)
                       }}
-                      className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold border border-white/20"
+                      className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-black uppercase tracking-wider"
                     >
-                      {seriesWinnerName ? 'Series Complete — Back to Setup' : 'Change Fighters / Outcome'}
+                      Back to Sandbox Setup
                     </button>
+                    <button
+                      onClick={startBoutFromSetup}
+                      className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black uppercase tracking-wider"
+                    >
+                      Rematch / New Run
+                    </button>
+                    {isRecording && (
+                      <span className="text-[11px] font-bold text-amber-300 ml-1">
+                        Finishing recording & auto-downloading...
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -1898,7 +2055,7 @@ export default function WrcSandboxPage() {
                   : 'Red Favored'}
             </button>
 
-            {!setupOpen && (
+            {!setupOpen && !isChampionScreen && (
               <button
                 onClick={triggerInstantScriptedKO}
                 className="px-2.5 py-1 rounded-md text-xs font-black bg-amber-500 text-black"

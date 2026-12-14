@@ -182,7 +182,6 @@ export class ArenaRecorder {
 
     // 2. Top Broadcast HUD (responsive for 16:9 vs 9:16 TikTok safe zones)
     if (isVertical) {
-      // Keep top margin clear of TikTok top search/following bar (~76px)
       const topY = 76
       this.drawCenterBug(ctx, hud, W / 2, topY, true)
       const bugH = hud.lastTierEvent ? 96 : 78
@@ -203,35 +202,9 @@ export class ArenaRecorder {
       this.drawPreFightCard(ctx, hud, W, H, hud.preFightProgress ?? 0.5)
     }
 
-    // 4. Animated Post-Fight Winner Card
+    // 4. Animated Post-Fight / Champion Winner Card
     if (hud.postFightVisible && hud.postFightResult) {
       this.drawPostFightCard(ctx, hud.postFightResult, W, H, hud.postFightProgress ?? 0.5)
-    }
-
-    // 5. Bottom Up-Next Ticker (lifted above TikTok bottom caption/UI safe zone on vertical)
-    if (hud.upNextText && !hud.preFightVisible && !hud.postFightVisible) {
-      ctx.save()
-      ctx.font = isVertical ? '700 13px Arial, sans-serif' : '700 15px Arial, sans-serif'
-      const text = hud.upNextText.toUpperCase()
-      const tw = ctx.measureText(text).width
-      const maxW = isVertical ? W - 48 : W - 96
-      const bw = Math.min(maxW, tw + 28)
-      const bx = (W - bw) / 2
-      const by = isVertical ? H - 150 : H - 44
-
-      ctx.fillStyle = 'rgba(2, 6, 23, 0.72)'
-      ctx.beginPath()
-      ctx.roundRect(bx, by, bw, 28, 7)
-      ctx.fill()
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
-      ctx.lineWidth = 1.25
-      ctx.stroke()
-
-      ctx.fillStyle = '#7dd3fc'
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText(text, W / 2, by + 14.5, bw - 16)
-      ctx.restore()
     }
   }
 
@@ -355,7 +328,6 @@ export class ArenaRecorder {
       const totalH = plateH * 2 + gap
       const topY = cy - totalH / 2
 
-      // Top Header Pill
       ctx.fillStyle = 'rgba(15, 23, 42, 0.94)'
       ctx.beginPath()
       ctx.roundRect(cx - cardW / 2, topY - 56, cardW, 40, 8)
@@ -374,7 +346,6 @@ export class ArenaRecorder {
         topY - 36
       )
 
-      // Top Fighter (Hero) slides from left, Bottom Fighter (Rival) slides from right
       this.drawPreFightCorner(
         ctx,
         hud.hero,
@@ -394,7 +365,6 @@ export class ArenaRecorder {
         plateH
       )
 
-      // Center VS Diamond between stacked cards
       ctx.save()
       ctx.translate(cx, topY + plateH + gap / 2)
       ctx.scale(vsScale * 0.82, vsScale * 0.82)
@@ -480,20 +450,6 @@ export class ArenaRecorder {
     ctx.textBaseline = 'middle'
     ctx.fillText('VS', 0, 2)
     ctx.restore()
-
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.88)'
-    ctx.beginPath()
-    ctx.roundRect(cx - 460, y + cardH - 36, 920, 38, 8)
-    ctx.fill()
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.4)'
-    ctx.lineWidth = 1.5
-    ctx.stroke()
-
-    ctx.font = '800 15px Arial, sans-serif'
-    ctx.fillStyle = '#7dd3fc'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText(hud.upNextText.toUpperCase(), cx, y + cardH - 17)
 
     ctx.restore()
   }
@@ -597,8 +553,9 @@ export class ArenaRecorder {
     p: number
   ) {
     const isVertical = H > W
+    const isChampion = res.roundLabel.toUpperCase().includes('CHAMPION')
     const enterT = easeOutBack(Math.min(1, p / 0.22))
-    const exitT = p > 0.88 ? easeOutExpo((p - 0.88) / 0.12) : 0
+    const exitT = !isChampion && p > 0.88 ? easeOutExpo((p - 0.88) / 0.12) : 0
     const alpha = Math.max(0, Math.min(1, Math.min(1, p / 0.14) * (1 - exitT)))
 
     ctx.save()
@@ -616,7 +573,9 @@ export class ArenaRecorder {
     const cardH = isVertical ? (res.tierEvent ? 460 : 410) : res.tierEvent ? 390 : 340
     const x = -cardW / 2
     const y = -cardH / 2
-    const winnerBannerLabel = `${res.roundLabel.toUpperCase()} WINNER`
+    const winnerBannerLabel = isChampion
+      ? res.roundLabel.toUpperCase()
+      : `${res.roundLabel.toUpperCase()} WINNER`
 
     const bgGrad = ctx.createLinearGradient(x, y, x + cardW, y + cardH)
     bgGrad.addColorStop(0, 'rgba(15, 23, 42, 0.96)')
@@ -636,7 +595,9 @@ export class ArenaRecorder {
 
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.font = isVertical ? '900 19px Arial Black, Impact, sans-serif' : '900 22px Arial Black, Impact, sans-serif'
+    ctx.font = isVertical
+      ? '900 19px Arial Black, Impact, sans-serif'
+      : '900 22px Arial Black, Impact, sans-serif'
     ctx.fillStyle = '#020617'
     ctx.fillText(winnerBannerLabel, 0, y + 25)
 
@@ -713,7 +674,11 @@ export class ArenaRecorder {
     ctx.fillText(winnerBannerLabel, tx + 68, py + 6)
     ctx.font = '700 14px Arial, sans-serif'
     ctx.fillStyle = '#cbd5e1'
-    ctx.fillText(`${res.winner.countryName.toUpperCase()}  ·  ${res.winner.tier.toUpperCase()}`, tx + 68, py + 26)
+    ctx.fillText(
+      `${res.winner.countryName.toUpperCase()}  ·  ${res.winner.tier.toUpperCase()}`,
+      tx + 68,
+      py + 26
+    )
 
     ctx.font = '900 44px Arial Black, Impact, sans-serif'
     ctx.fillStyle = '#ffffff'
@@ -792,7 +757,9 @@ export class ArenaRecorder {
     const innerX = isLeft ? x + pad + flagW + 10 : x + pad
     const innerW = w - (pad * 2 + flagW + 10)
 
-    ctx.font = compact ? '900 15px Arial Black, Impact, sans-serif' : '900 18px Arial Black, Impact, sans-serif'
+    ctx.font = compact
+      ? '900 15px Arial Black, Impact, sans-serif'
+      : '900 18px Arial Black, Impact, sans-serif'
     ctx.fillStyle = '#f8fafc'
     ctx.textAlign = isLeft ? 'left' : 'right'
     ctx.textBaseline = 'top'

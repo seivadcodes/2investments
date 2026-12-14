@@ -72,6 +72,18 @@ export class FightEngine {
   private customRoundLabel: string | null = null
   private customExhibitionMode = false
 
+  // Best-of-N Series state
+  private seriesBestOf = 1
+  private seriesRound = 1
+  private seriesHeroWins = 0
+  private seriesRivalWins = 0
+  private seriesBaseLabel = 'ROUND'
+
+  // Championship / Series completion hold state
+  private championshipComplete = false
+  private championBannerLabel: string | null = null
+  private autoStopRecTimer = 0
+
   private preFightTimer = COMBAT_TUNING.preFightSec
   private roundTime = 0
   private simTime = 0
@@ -248,6 +260,10 @@ export class FightEngine {
     )
   }
 
+  public isChampionshipComplete(): boolean {
+    return this.championshipComplete
+  }
+
   public async reloadClips(): Promise<number> {
     const raw = await fetchAllArenaClips()
     this.catalog = buildCatalog(raw)
@@ -276,7 +292,12 @@ export class FightEngine {
       this.audio.playCardSlam('intro')
     }
     this.setupOpen = val
-    if (val) this.refreshTournamentCache()
+    if (val) {
+      this.championshipComplete = false
+      this.championBannerLabel = null
+      this.autoStopRecTimer = 0
+      this.refreshTournamentCache()
+    }
     this.updatePortraitThrottle()
     this.syncHudNow()
   }
@@ -303,6 +324,13 @@ export class FightEngine {
   public setTournamentFormat(format: TournamentFormat, allowedCountries: string[] = []) {
     this.customExhibitionMode = false
     this.customRoundLabel = null
+    this.championshipComplete = false
+    this.championBannerLabel = null
+    this.autoStopRecTimer = 0
+    this.seriesBestOf = 1
+    this.seriesRound = 1
+    this.seriesHeroWins = 0
+    this.seriesRivalWins = 0
     this.engine.reset(format, PARTICIPANTS, null, allowedCountries)
     this.refreshTournamentCache()
     const bout = this.engine.getCurrentBout()
@@ -320,7 +348,42 @@ export class FightEngine {
 
   public setCustomRoundLabel(label: string | null) {
     this.customRoundLabel = label && label.trim() ? label.trim() : null
+    if (this.customRoundLabel) {
+      this.seriesBaseLabel =
+        this.customRoundLabel.replace(/\s*·?\s*ROUND\s*\d+.*$/i, '').trim() || 'ROUND'
+    }
     this.syncHudNow()
+  }
+
+  public configureExhibitionSeries(
+    bestOf: 1 | 3 | 5 | 7,
+    baseLabel = 'ROUND',
+    startRound = 1,
+    heroWins = 0,
+    rivalWins = 0
+  ) {
+    this.seriesBestOf = bestOf
+    this.seriesRound = startRound
+    this.seriesHeroWins = heroWins
+    this.seriesRivalWins = rivalWins
+    this.seriesBaseLabel =
+      baseLabel.replace(/\s*·?\s*ROUND\s*\d+.*$/i, '').trim() || 'ROUND'
+
+    this.customRoundLabel =
+      bestOf > 1
+        ? `${this.seriesBaseLabel} · ROUND ${this.seriesRound} (${this.seriesHeroWins}-${this.seriesRivalWins})`
+        : baseLabel
+    this.statusText = `${this.customRoundLabel} — ${this.hero.profile.archetype.name} VS ${this.rival.profile.archetype.name}`
+    this.syncHudNow()
+  }
+
+  public getExhibitionSeriesState() {
+    return {
+      bestOf: this.seriesBestOf,
+      round: this.seriesRound,
+      heroWins: this.seriesHeroWins,
+      rivalWins: this.seriesRivalWins,
+    }
   }
 
   public setCustomMatchup(
@@ -332,12 +395,19 @@ export class FightEngine {
     allowedCountries: string[] = []
   ) {
     this.customExhibitionMode = isExhibition
+    this.championshipComplete = false
+    this.championBannerLabel = null
+    this.autoStopRecTimer = 0
     if (format) {
       this.engine.reset(format, PARTICIPANTS, [fighterA, fighterB], allowedCountries)
       this.refreshTournamentCache()
     }
     if (roundLabel !== undefined) {
       this.customRoundLabel = roundLabel && roundLabel.trim() ? roundLabel.trim() : null
+      if (this.customRoundLabel) {
+        this.seriesBaseLabel =
+          this.customRoundLabel.replace(/\s*·?\s*ROUND\s*\d+.*$/i, '').trim() || 'ROUND'
+      }
     }
     this.loadBoutIntoArena(fighterA, fighterB, this.hero, this.rival)
     this.syncHudNow()
@@ -355,6 +425,9 @@ export class FightEngine {
     const ok = this.engine.restoreState(state)
     if (!ok) return false
     this.customExhibitionMode = isExhibition
+    this.championshipComplete = false
+    this.championBannerLabel = null
+    this.autoStopRecTimer = 0
     this.customRoundLabel = roundLabel && roundLabel.trim() ? roundLabel.trim() : null
     this.refreshTournamentCache()
     const bout = this.engine.getCurrentBout()
@@ -481,6 +554,9 @@ export class FightEngine {
     this.preFightTimer = COMBAT_TUNING.preFightSec
     this.roundTime = 0
     this.boutEndTimer = 0
+    this.championshipComplete = false
+    this.championBannerLabel = null
+    this.autoStopRecTimer = 0
     this.postResultSoundPlayed = false
     this.resultCardSoundPlayed = false
     this.slowMoTimer = 0
@@ -520,17 +596,54 @@ export class FightEngine {
     this.syncHudNow()
   }
 
+  private enterChampionCelebration(bannerLabel: string, statusLine: string) {
+    this.championshipComplete = true
+    this.championBannerLabel = bannerLabel
+    this.statusText = statusLine
+    this.setupOpen = false
+    this.playing = false
+    this.autoStopRecTimer = this.recorder.isRecording ? 3.2 : 0
+    this.updatePortraitThrottle()
+    this.callbacks.onSetupOpenChange(false)
+    this.callbacks.onPlayingChange(false)
+    this.syncHudNow()
+  }
+
   private commitBoutOutcomeAndNext() {
     if (!this.pendingResult) return
     const { winner, loser } = this.pendingResult
 
     if (this.customExhibitionMode) {
-      this.setupOpen = true
-      this.playing = false
-      this.updatePortraitThrottle()
-      this.callbacks.onSetupOpenChange(true)
-      this.callbacks.onPlayingChange(false)
-      this.syncHudNow()
+      if (winner.side === 'hero') this.seriesHeroWins++
+      else this.seriesRivalWins++
+
+      const winsNeeded = Math.ceil(this.seriesBestOf / 2)
+      const seriesDecided =
+        this.seriesBestOf <= 1 ||
+        this.seriesHeroWins >= winsNeeded ||
+        this.seriesRivalWins >= winsNeeded
+
+      if (!seriesDecided) {
+        this.seriesRound++
+        this.customRoundLabel = `${this.seriesBaseLabel} · ROUND ${this.seriesRound} (${this.seriesHeroWins}-${this.seriesRivalWins})`
+        this.setupOpen = false
+        this.playing = true
+        this.loadBoutIntoArena(this.hero.profile, this.rival.profile, this.hero, this.rival)
+        this.updatePortraitThrottle()
+        this.callbacks.onSetupOpenChange(false)
+        this.callbacks.onPlayingChange(true)
+        this.syncHudNow()
+        return
+      }
+
+      const banner =
+        this.seriesBestOf > 1
+          ? `WRC SERIES CHAMPION (${this.seriesHeroWins}-${this.seriesRivalWins})`
+          : 'WRC MATCH CHAMPION'
+      this.enterChampionCelebration(
+        banner,
+        `CHAMPION CROWNED: ${winner.profile.archetype.name}!`
+      )
       return
     }
 
@@ -538,17 +651,10 @@ export class FightEngine {
     this.refreshTournamentCache()
 
     if (outcome.isChampionshipComplete && outcome.champion) {
-      this.statusText = `WRC CHAMPION CROWNED: ${outcome.champion.name}!`
-      this.engine.reset()
-      this.refreshTournamentCache()
-      const fresh = this.engine.getCurrentBout()
-      this.loadBoutIntoArena(fresh.fighterA, fresh.fighterB)
-      this.setupOpen = true
-      this.playing = false
-      this.updatePortraitThrottle()
-      this.callbacks.onSetupOpenChange(true)
-      this.callbacks.onPlayingChange(false)
-      this.syncHudNow()
+      this.enterChampionCelebration(
+        'WRC TOURNAMENT CHAMPION',
+        `WRC CHAMPION CROWNED: ${outcome.champion.name}!`
+      )
       return
     }
     this.loadBoutIntoArena(outcome.fighterA, outcome.fighterB, this.hero, this.rival)
@@ -753,9 +859,11 @@ export class FightEngine {
     const snap = this.cachedSnap
     const heroCard = this.buildFighterCard(this.hero, this.heroPortrait)
     const rivalCard = this.buildFighterCard(this.rival, this.rivalPortrait)
-    const effectiveRoundLabel = this.customRoundLabel ?? snap.roundLabel
+    const effectiveRoundLabel =
+      this.championBannerLabel ?? this.customRoundLabel ?? snap.roundLabel
+    const displayBoutNumber = this.customExhibitionMode ? this.seriesRound : snap.boutNumber
 
-    const preFightVisible = this.preFightTimer > 0 && !this.setupOpen
+    const preFightVisible = this.preFightTimer > 0 && !this.setupOpen && !this.championshipComplete
     const preFightProgress = preFightVisible
       ? THREE.MathUtils.clamp(1 - this.preFightTimer / COMBAT_TUNING.preFightSec, 0, 1)
       : 0
@@ -764,12 +872,14 @@ export class FightEngine {
     const postFightVisible =
       Boolean(this.pendingResult) &&
       !this.setupOpen &&
-      this.boutEndTimer > 0 &&
-      this.boutEndTimer <= postCardWindow
+      (this.championshipComplete ||
+        (this.boutEndTimer > 0 && this.boutEndTimer <= postCardWindow))
 
-    const postFightProgress = postFightVisible
-      ? THREE.MathUtils.clamp(1 - this.boutEndTimer / Math.max(0.1, postCardWindow), 0, 1)
-      : 0
+    const postFightProgress = this.championshipComplete
+      ? 0.5
+      : postFightVisible
+        ? THREE.MathUtils.clamp(1 - this.boutEndTimer / Math.max(0.1, postCardWindow), 0, 1)
+        : 0
 
     let postFightResult: PostFightResult | null = null
     if (this.pendingResult && postFightVisible) {
@@ -781,15 +891,15 @@ export class FightEngine {
         finishingMove: this.finishingMoveName,
         boutDurationSec: this.roundTime,
         roundLabel: effectiveRoundLabel,
-        boutNumber: snap.boutNumber,
+        boutNumber: displayBoutNumber,
         tierEvent: snap.lastTierEvent,
       }
     }
 
     return {
       format: snap.format,
-      formatLabel: this.customExhibitionMode ? 'EXHIBITION SANDBOX' : snap.formatLabel,
-      boutNumber: snap.boutNumber,
+      formatLabel: this.customExhibitionMode ? 'SERIES / EXHIBITION' : snap.formatLabel,
+      boutNumber: displayBoutNumber,
       roundLabel: effectiveRoundLabel,
       remainingCount: snap.remainingCount,
       upNextText: snap.upNextText,
@@ -828,10 +938,21 @@ export class FightEngine {
 
     if (this.clashCooldown > 0) this.clashCooldown -= rawDt
 
+    // Auto-stop recording after champion celebration finishes so it auto-downloads cleanly
+    if (this.championshipComplete && this.autoStopRecTimer > 0) {
+      this.autoStopRecTimer -= rawDt
+      if (this.autoStopRecTimer <= 0) {
+        this.autoStopRecTimer = 0
+        if (this.recorder.isRecording) {
+          this.recorder.stop()
+        }
+      }
+    }
+
     let simDt = 0
     if (this.hitStopTimer > 0) {
       this.hitStopTimer -= rawDt
-    } else if (this.playing && !this.setupOpen) {
+    } else if (this.playing && !this.setupOpen && !this.championshipComplete) {
       if (this.preFightTimer > 0) {
         this.preFightTimer = Math.max(0, this.preFightTimer - rawDt)
         if (this.preFightTimer === 0) {
@@ -953,9 +1074,9 @@ export class FightEngine {
       cameraMode: this.cameraMode,
       isDefenderDown: isAnyDown,
       cutIndex: this.cutIndex,
-      isPreFight: this.preFightTimer > 0 && !this.setupOpen,
+      isPreFight: this.preFightTimer > 0 && !this.setupOpen && !this.championshipComplete,
       isSlowMo: this.slowMoTimer > 0,
-      isBoutEnd: this.boutEndTimer > 0,
+      isBoutEnd: this.boutEndTimer > 0 || this.championshipComplete,
       attackerSide: activeAttacker,
       isHeavyAttack,
       downSide,
