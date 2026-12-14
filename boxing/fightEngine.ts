@@ -9,6 +9,7 @@ import { applyClipPose, fetchAllArenaClips } from './clipPlayer'
 import { ArenaRecorder, RecordingPreset } from './arenaRecorder'
 import { CameraMode, DirectorBot, EnvPresetKey } from './directorBot'
 import { TournamentEngine, TournamentFormat } from './tournamentEngine'
+import { SerializedTournamentState } from './sandboxStorage'
 
 import { ArenaAudio } from './fightEngineAudio'
 import {
@@ -299,10 +300,10 @@ export class FightEngine {
     this.director.setEnvironment(env)
   }
 
-  public setTournamentFormat(format: TournamentFormat) {
+  public setTournamentFormat(format: TournamentFormat, allowedCountries: string[] = []) {
     this.customExhibitionMode = false
     this.customRoundLabel = null
-    this.engine.reset(format, PARTICIPANTS)
+    this.engine.reset(format, PARTICIPANTS, null, allowedCountries)
     this.refreshTournamentCache()
     const bout = this.engine.getCurrentBout()
     this.loadBoutIntoArena(bout.fighterA, bout.fighterB)
@@ -327,11 +328,12 @@ export class FightEngine {
     fighterB: Participant,
     format?: TournamentFormat,
     roundLabel?: string | null,
-    isExhibition = false
+    isExhibition = false,
+    allowedCountries: string[] = []
   ) {
     this.customExhibitionMode = isExhibition
     if (format) {
-      this.engine.reset(format, PARTICIPANTS, [fighterA, fighterB])
+      this.engine.reset(format, PARTICIPANTS, [fighterA, fighterB], allowedCountries)
       this.refreshTournamentCache()
     }
     if (roundLabel !== undefined) {
@@ -339,6 +341,26 @@ export class FightEngine {
     }
     this.loadBoutIntoArena(fighterA, fighterB, this.hero, this.rival)
     this.syncHudNow()
+  }
+
+  public exportTournamentState(): SerializedTournamentState {
+    return this.engine.exportState()
+  }
+
+  public restoreTournamentState(
+    state: SerializedTournamentState,
+    roundLabel?: string | null,
+    isExhibition = false
+  ): boolean {
+    const ok = this.engine.restoreState(state)
+    if (!ok) return false
+    this.customExhibitionMode = isExhibition
+    this.customRoundLabel = roundLabel && roundLabel.trim() ? roundLabel.trim() : null
+    this.refreshTournamentCache()
+    const bout = this.engine.getCurrentBout()
+    this.loadBoutIntoArena(bout.fighterA, bout.fighterB)
+    this.syncHudNow()
+    return true
   }
 
   public triggerScriptedKnockout(winnerSide?: 'hero' | 'rival') {

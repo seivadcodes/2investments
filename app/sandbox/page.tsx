@@ -13,15 +13,23 @@ import {
 import { BracketSlot, TournamentFormat } from '../../boxing/tournamentEngine'
 import { FightEngine, HudSnapshot, ScriptedFinishIntensity } from '../../boxing/fightEngine'
 import { RecordingPreset } from '../../boxing/arenaRecorder'
-
-type SandboxMode = 'exhibition' | 'tournament'
-type WinnerScript = 'fair' | 'left' | 'right'
+import {
+  clearSandboxSession,
+  deleteTeamPreset,
+  loadSandboxSession,
+  loadTeamPresets,
+  SandboxMode,
+  SavedTeamPreset,
+  saveSandboxSession,
+  ScriptedWinnerChoice,
+  upsertTeamPreset,
+} from '../../boxing/sandboxStorage'
 
 const CASUAL_ROUND_PRESETS = [
   'ROUND 1',
   'ROUND 2',
   'ROUND 3',
-  'EXHIBITION MATCH',
+  'NATIONAL #1 TRIAL',
   'GRUDGE MATCH',
   'CHAMPIONSHIP SPAR',
 ]
@@ -54,7 +62,7 @@ const FORMAT_CHOICES: {
     id: 'world_premier_64',
     shortLabel: 'Premier World Stage',
     fightersCount: '64 Premier',
-    description: 'Top-tier global championship across 193 nations.',
+    description: 'Top-tier global championship across selected or all 193 nations.',
   },
   {
     id: 'continental_qualifiers_32',
@@ -78,7 +86,7 @@ const FORMAT_CHOICES: {
     id: 'gauntlet_100',
     shortLabel: '100-Nation Gauntlet',
     fightersCount: '100 Bots',
-    description: 'Winner stays in the cage as challengers from 100 nations step up one by one.',
+    description: 'Winner stays in the cage as challengers step up one by one.',
   },
 ]
 
@@ -226,28 +234,37 @@ export default function WrcSandboxPage() {
   const [setupOpen, setSetupOpen] = useState(true)
   const [sandboxMode, setSandboxMode] = useState<SandboxMode>('exhibition')
 
-  // Custom Country & Player Selection State
+  // Country & Player Selection State
   const [leftCountry, setLeftCountry] = useState<string>('ALL')
   const [rightCountry, setRightCountry] = useState<string>('ALL')
   const [leftSearch, setLeftSearch] = useState('')
   const [rightSearch, setRightSearch] = useState('')
   const [tierFilter, setTierFilter] = useState<'ALL' | LeagueTier>('ALL')
 
+  // Tournament Team Pool Filter (empty = all 193 nations)
+  const [allowedCountries, setAllowedCountries] = useState<string[]>([])
+  const [teamPickerCountry, setTeamPickerCountry] = useState<string>('US')
+
   const [selectedLeft, setSelectedLeft] = useState<Participant>(() => PARTICIPANTS[0])
   const [selectedRight, setSelectedRight] = useState<Participant>(
     () => PARTICIPANTS[5] ?? PARTICIPANTS[1] ?? PARTICIPANTS[0]
   )
 
-  // Casual / Series Controls
+  // Multi-Round Series / National #1 Controls
   const [casualRoundLabel, setCasualRoundLabel] = useState('ROUND 1')
-  const [seriesBestOf, setSeriesBestOf] = useState<1 | 3 | 5>(1)
+  const [seriesBestOf, setSeriesBestOf] = useState<1 | 3 | 5 | 7>(1)
   const [seriesRoundNum, setSeriesRoundNum] = useState(1)
   const [seriesScore, setSeriesScore] = useState({ left: 0, right: 0 })
   const lastCountedBoutRef = useRef<number>(-1)
 
   // Outcome / Rigging Director Controls
-  const [winnerScript, setWinnerScript] = useState<WinnerScript>('fair')
+  const [winnerScript, setWinnerScript] = useState<ScriptedWinnerChoice>('fair')
   const [finishIntensity, setFinishIntensity] = useState<ScriptedFinishIntensity>('natural')
+
+  // Saved Sessions & Presets
+  const [presets, setPresets] = useState<SavedTeamPreset[]>([])
+  const [presetNameInput, setPresetNameInput] = useState('')
+  const [saveToast, setSaveToast] = useState<string | null>(null)
 
   // Engine & HUD State
   const [playing, setPlaying] = useState(false)
@@ -275,9 +292,70 @@ export default function WrcSandboxPage() {
   sandboxModeRef.current = sandboxMode
   const casualRoundLabelRef = useRef(casualRoundLabel)
   casualRoundLabelRef.current = casualRoundLabel
+  const allowedCountriesRef = useRef(allowedCountries)
+  allowedCountriesRef.current = allowedCountries
+  const seriesBestOfRef = useRef(seriesBestOf)
+  seriesBestOfRef.current = seriesBestOf
+  const seriesRoundNumRef = useRef(seriesRoundNum)
+  seriesRoundNumRef.current = seriesRoundNum
+  const seriesScoreRef = useRef(seriesScore)
+  seriesScoreRef.current = seriesScore
+  const selectedLeftRef = useRef(selectedLeft)
+  selectedLeftRef.current = selectedLeft
+  const selectedRightRef = useRef(selectedRight)
+  selectedRightRef.current = selectedRight
+
+  const flashToast = (msg: string) => {
+    setSaveToast(msg)
+    window.setTimeout(() => setSaveToast(null), 2000)
+  }
+
+  const persistCurrentSession = (overrides?: {
+    mode?: SandboxMode
+    format?: TournamentFormat
+    allowed?: string[]
+    left?: Participant
+    right?: Participant
+    label?: string
+    bestOf?: 1 | 3 | 5 | 7
+    roundNum?: number
+    score?: { left: number; right: number }
+    script?: ScriptedWinnerChoice
+    intensity?: ScriptedFinishIntensity
+  }) => {
+    const mode = overrides?.mode ?? sandboxModeRef.current
+    const format = overrides?.format ?? formatKeyRef.current
+    const allowed = overrides?.allowed ?? allowedCountriesRef.current
+    const left = overrides?.left ?? selectedLeftRef.current
+    const right = overrides?.right ?? selectedRightRef.current
+    const label = overrides?.label ?? casualRoundLabelRef.current
+    const bestOf = overrides?.bestOf ?? seriesBestOfRef.current
+    const roundNum = overrides?.roundNum ?? seriesRoundNumRef.current
+    const score = overrides?.score ?? seriesScoreRef.current
+    const script = overrides?.script ?? winnerScriptRef.current
+    const intensity = overrides?.intensity ?? finishIntensityRef.current
+
+    saveSandboxSession({
+      version: 1,
+      savedAt: Date.now(),
+      mode,
+      format,
+      allowedCountries: allowed,
+      leftFighterId: left.id,
+      rightFighterId: right.id,
+      casualRoundLabel: label,
+      seriesBestOf: bestOf,
+      seriesRoundNum: roundNum,
+      seriesScore: score,
+      winnerScript: script,
+      finishIntensity: intensity,
+      tournament: engineRef.current?.exportTournamentState() ?? null,
+    })
+  }
 
   useEffect(() => {
     setMounted(true)
+    setPresets(loadTeamPresets())
   }, [])
 
   const countries = useMemo(() => {
@@ -334,15 +412,17 @@ export default function WrcSandboxPage() {
     rival: Participant,
     mode: SandboxMode,
     format: TournamentFormat,
-    roundLabelOverride?: string
+    roundLabelOverride?: string,
+    allowedOverride?: string[]
   ) => {
     if (!engine) return
 
     const isExhibition = mode === 'exhibition'
     const targetFormat: TournamentFormat = isExhibition ? 'bracket_4' : format
     const label = isExhibition ? (roundLabelOverride ?? casualRoundLabelRef.current) : null
+    const teams = isExhibition ? [] : (allowedOverride ?? allowedCountriesRef.current)
 
-    engine.setCustomMatchup(hero, rival, targetFormat, label, isExhibition)
+    engine.setCustomMatchup(hero, rival, targetFormat, label, isExhibition, teams)
 
     const scriptSide =
       winnerScriptRef.current === 'left'
@@ -357,22 +437,59 @@ export default function WrcSandboxPage() {
     const mount = mountRef.current
     if (!mount) return
 
-    const engine = new FightEngine(mount, formatKeyRef.current, envKey, {
+    const saved = loadSandboxSession()
+    let initialLeft = selectedLeft
+    let initialRight = selectedRight
+    let initialMode: SandboxMode = 'exhibition'
+    let initialFormat: TournamentFormat = 'bracket_8'
+    let initialAllowed: string[] = []
+    let initialLabel = 'ROUND 1'
+
+    if (saved) {
+      const foundL = PARTICIPANTS.find((p) => p.id === saved.leftFighterId)
+      const foundR = PARTICIPANTS.find((p) => p.id === saved.rightFighterId)
+      if (foundL) initialLeft = foundL
+      if (foundR) initialRight = foundR
+      initialMode = saved.mode
+      initialFormat = saved.format
+      initialAllowed = saved.allowedCountries ?? []
+      initialLabel = saved.casualRoundLabel || 'ROUND 1'
+
+      setSelectedLeft(initialLeft)
+      setSelectedRight(initialRight)
+      setSandboxMode(initialMode)
+      setFormatKey(initialFormat)
+      setAllowedCountries(initialAllowed)
+      setCasualRoundLabel(initialLabel)
+      setSeriesBestOf(saved.seriesBestOf ?? 1)
+      setSeriesRoundNum(saved.seriesRoundNum ?? 1)
+      setSeriesScore(saved.seriesScore ?? { left: 0, right: 0 })
+      setWinnerScript(saved.winnerScript ?? 'fair')
+      setFinishIntensity(saved.finishIntensity ?? 'natural')
+    }
+
+    const engine = new FightEngine(mount, initialFormat, envKey, {
       onHudSync: (snap) => {
         setHud(snap)
 
         if (
-          sandboxModeRef.current === 'exhibition' &&
           snap.postFightVisible &&
           snap.postFightResult &&
           lastCountedBoutRef.current !== snap.boutNumber
         ) {
           lastCountedBoutRef.current = snap.boutNumber
-          const winId = snap.postFightResult.winner.id
-          setSeriesScore((prev) => ({
-            left: prev.left + (winId === snap.hero.id ? 1 : 0),
-            right: prev.right + (winId === snap.rival.id ? 1 : 0),
-          }))
+
+          if (sandboxModeRef.current === 'exhibition') {
+            const winId = snap.postFightResult.winner.id
+            const nextScore = {
+              left: seriesScoreRef.current.left + (winId === snap.hero.id ? 1 : 0),
+              right: seriesScoreRef.current.right + (winId === snap.rival.id ? 1 : 0),
+            }
+            setSeriesScore(nextScore)
+            persistCurrentSession({ score: nextScore })
+          } else {
+            persistCurrentSession()
+          }
         }
       },
       onAudioUnlock: () => setAudioUnlocked(true),
@@ -385,18 +502,49 @@ export default function WrcSandboxPage() {
       },
       onCameraModeChange: (mode) => setCameraMode(mode),
       onPlayingChange: (val) => setPlaying(val),
-      onSetupOpenChange: (open) => setSetupOpen(open),
+      onSetupOpenChange: (open) => {
+        setSetupOpen(open)
+        if (!open) {
+          // Keep selected corners aligned with active tournament fighters when advancing brackets
+          setSelectedLeft((prev) => prev)
+        }
+      },
     })
 
     engine.setCameraMode('auto')
     engineRef.current = engine
-    syncMatchupToEngine(
-      engine,
-      selectedLeft,
-      selectedRight,
-      sandboxModeRef.current,
-      formatKeyRef.current
-    )
+
+    if (saved?.tournament && initialMode === 'tournament') {
+      const restored = engine.restoreTournamentState(saved.tournament, null, false)
+      if (!restored) {
+        syncMatchupToEngine(
+          engine,
+          initialLeft,
+          initialRight,
+          initialMode,
+          initialFormat,
+          initialLabel,
+          initialAllowed
+        )
+      }
+      const scriptSide =
+        saved.winnerScript === 'left'
+          ? 'hero'
+          : saved.winnerScript === 'right'
+            ? 'rival'
+            : null
+      engine.setForcedWinner(scriptSide, saved.finishIntensity ?? 'natural')
+    } else {
+      syncMatchupToEngine(
+        engine,
+        initialLeft,
+        initialRight,
+        initialMode,
+        initialFormat,
+        initialLabel,
+        initialAllowed
+      )
+    }
 
     return () => {
       engine.dispose()
@@ -405,7 +553,6 @@ export default function WrcSandboxPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Keep FightEngine's forced winner updated immediately whenever outcome controls change
   useEffect(() => {
     const scriptSide =
       winnerScript === 'left' ? 'hero' : winnerScript === 'right' ? 'rival' : null
@@ -439,11 +586,13 @@ export default function WrcSandboxPage() {
   const handleSelectLeft = (p: Participant) => {
     setSelectedLeft(p)
     syncMatchupToEngine(engineRef.current, p, selectedRight, sandboxMode, formatKey)
+    persistCurrentSession({ left: p })
   }
 
   const handleSelectRight = (p: Participant) => {
     setSelectedRight(p)
     syncMatchupToEngine(engineRef.current, selectedLeft, p, sandboxMode, formatKey)
+    persistCurrentSession({ right: p })
   }
 
   const swapCorners = () => {
@@ -452,6 +601,7 @@ export default function WrcSandboxPage() {
     setSelectedLeft(nextLeft)
     setSelectedRight(nextRight)
     syncMatchupToEngine(engineRef.current, nextLeft, nextRight, sandboxMode, formatKey)
+    persistCurrentSession({ left: nextLeft, right: nextRight })
   }
 
   const randomizeSide = (side: 'left' | 'right' | 'both') => {
@@ -475,13 +625,69 @@ export default function WrcSandboxPage() {
     setSelectedLeft(nextLeft)
     setSelectedRight(nextRight)
     syncMatchupToEngine(engineRef.current, nextLeft, nextRight, sandboxMode, formatKey)
+    persistCurrentSession({ left: nextLeft, right: nextRight })
+  }
+
+  // 1-Click National #1 Trial setup for any chosen country
+  const setupNationalNumberOneTrial = (countryCode: string) => {
+    const squad = PARTICIPANTS.filter((p) => p.countryCode === countryCode)
+    if (squad.length < 2) return
+
+    const cName = squad[0].countryName.toUpperCase()
+    const label = `${cName} #1 TRIAL · ROUND 1`
+    setSandboxMode('exhibition')
+    setLeftCountry(countryCode)
+    setRightCountry(countryCode)
+    setSelectedLeft(squad[0])
+    setSelectedRight(squad[1])
+    setCasualRoundLabel(label)
+    setSeriesBestOf(3)
+    setSeriesRoundNum(1)
+    setSeriesScore({ left: 0, right: 0 })
+    lastCountedBoutRef.current = -1
+
+    syncMatchupToEngine(engineRef.current, squad[0], squad[1], 'exhibition', formatKey, label, [])
+    persistCurrentSession({
+      mode: 'exhibition',
+      left: squad[0],
+      right: squad[1],
+      label,
+      bestOf: 3,
+      roundNum: 1,
+      score: { left: 0, right: 0 },
+    })
+    flashToast(`${squad[0].countryName} #1 Trial Ready (Best of 3)`)
+  }
+
+  const toggleTournamentCountry = (code: string) => {
+    const upper = code.toUpperCase()
+    const next = allowedCountries.includes(upper)
+      ? allowedCountries.filter((c) => c !== upper)
+      : [...allowedCountries, upper]
+    setAllowedCountries(next)
+    syncMatchupToEngine(
+      engineRef.current,
+      selectedLeft,
+      selectedRight,
+      'tournament',
+      formatKey,
+      undefined,
+      next
+    )
+    persistCurrentSession({ allowed: next })
   }
 
   const switchSandboxMode = (nextMode: SandboxMode) => {
     setSandboxMode(nextMode)
     setSeriesRoundNum(1)
     setSeriesScore({ left: 0, right: 0 })
+    lastCountedBoutRef.current = -1
     syncMatchupToEngine(engineRef.current, selectedLeft, selectedRight, nextMode, formatKey)
+    persistCurrentSession({
+      mode: nextMode,
+      roundNum: 1,
+      score: { left: 0, right: 0 },
+    })
   }
 
   const selectTournamentFormat = (next: TournamentFormat) => {
@@ -491,6 +697,7 @@ export default function WrcSandboxPage() {
     setSetupOpen(true)
     setPlaying(false)
     syncMatchupToEngine(engineRef.current, selectedLeft, selectedRight, 'tournament', next)
+    persistCurrentSession({ mode: 'tournament', format: next })
   }
 
   const cycleTournamentFormat = () => {
@@ -501,19 +708,108 @@ export default function WrcSandboxPage() {
 
   const startBoutFromSetup = () => {
     syncMatchupToEngine(engineRef.current, selectedLeft, selectedRight, sandboxMode, formatKey)
+    persistCurrentSession()
     setSetupOpen(false)
     setPlaying(true)
   }
 
   const queueNextCasualRound = () => {
     const nextRound = seriesRoundNum + 1
-    const nextLabel = `ROUND ${nextRound}`
+    const baseTag = casualRoundLabel.replace(/\s*·?\s*ROUND\s*\d+$/i, '').trim()
+    const nextLabel = baseTag && baseTag !== 'ROUND' ? `${baseTag} · ROUND ${nextRound}` : `ROUND ${nextRound}`
+
     setSeriesRoundNum(nextRound)
     setCasualRoundLabel(nextLabel)
     lastCountedBoutRef.current = -1
-    syncMatchupToEngine(engineRef.current, selectedLeft, selectedRight, 'exhibition', formatKey, nextLabel)
+    syncMatchupToEngine(
+      engineRef.current,
+      selectedLeft,
+      selectedRight,
+      'exhibition',
+      formatKey,
+      nextLabel
+    )
+    persistCurrentSession({ roundNum: nextRound, label: nextLabel })
     setSetupOpen(false)
     setPlaying(true)
+  }
+
+  const handleSavePreset = () => {
+    const fallbackName = `${selectedLeft.countryCode} vs ${selectedRight.countryCode} (${
+      sandboxMode === 'exhibition' ? `Bo${seriesBestOf}` : formatKey
+    })`
+    const name = presetNameInput.trim() || fallbackName
+    const nextPresets = upsertTeamPreset({
+      id: `preset_${Date.now()}`,
+      name,
+      updatedAt: Date.now(),
+      mode: sandboxMode,
+      format: formatKey,
+      allowedCountries,
+      leftFighterId: selectedLeft.id,
+      rightFighterId: selectedRight.id,
+      roundLabel: casualRoundLabel,
+      seriesBestOf,
+      winnerScript,
+      finishIntensity,
+    })
+    setPresets(nextPresets)
+    setPresetNameInput('')
+    persistCurrentSession()
+    flashToast(`Saved "${name}"`)
+  }
+
+  const handleApplyPreset = (preset: SavedTeamPreset) => {
+    const left = PARTICIPANTS.find((p) => p.id === preset.leftFighterId) ?? selectedLeft
+    const right = PARTICIPANTS.find((p) => p.id === preset.rightFighterId) ?? selectedRight
+
+    setSandboxMode(preset.mode)
+    setFormatKey(preset.format)
+    setAllowedCountries(preset.allowedCountries ?? [])
+    setSelectedLeft(left)
+    setSelectedRight(right)
+    setCasualRoundLabel(preset.roundLabel || 'ROUND 1')
+    setSeriesBestOf(preset.seriesBestOf ?? 1)
+    setSeriesRoundNum(1)
+    setSeriesScore({ left: 0, right: 0 })
+    setWinnerScript(preset.winnerScript ?? 'fair')
+    setFinishIntensity(preset.finishIntensity ?? 'natural')
+    lastCountedBoutRef.current = -1
+
+    syncMatchupToEngine(
+      engineRef.current,
+      left,
+      right,
+      preset.mode,
+      preset.format,
+      preset.roundLabel,
+      preset.allowedCountries ?? []
+    )
+    persistCurrentSession({
+      mode: preset.mode,
+      format: preset.format,
+      allowed: preset.allowedCountries ?? [],
+      left,
+      right,
+      label: preset.roundLabel,
+      bestOf: preset.seriesBestOf ?? 1,
+      roundNum: 1,
+      score: { left: 0, right: 0 },
+      script: preset.winnerScript ?? 'fair',
+      intensity: preset.finishIntensity ?? 'natural',
+    })
+    flashToast(`Loaded "${preset.name}"`)
+  }
+
+  const handleResetSavedSession = () => {
+    clearSandboxSession()
+    setAllowedCountries([])
+    setSeriesBestOf(1)
+    setSeriesRoundNum(1)
+    setSeriesScore({ left: 0, right: 0 })
+    setWinnerScript('fair')
+    syncMatchupToEngine(engineRef.current, selectedLeft, selectedRight, sandboxMode, formatKey, 'ROUND 1', [])
+    flashToast('Saved session cleared')
   }
 
   const triggerInstantScriptedKO = () => {
@@ -579,6 +875,16 @@ export default function WrcSandboxPage() {
   const formatClock = (sec: number) =>
     `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
 
+  const winsNeeded = Math.ceil(seriesBestOf / 2)
+  const seriesWinnerName =
+    seriesBestOf > 1
+      ? seriesScore.left >= winsNeeded
+        ? selectedLeft.archetype.name
+        : seriesScore.right >= winsNeeded
+          ? selectedRight.archetype.name
+          : null
+      : null
+
   const activeRoundBanner =
     sandboxMode === 'exhibition'
       ? seriesBestOf > 1
@@ -637,12 +943,19 @@ export default function WrcSandboxPage() {
           <div className="space-y-3 pb-3 border-b border-white/15">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="text-[11px] font-black tracking-[0.22em] text-amber-400 uppercase">
-                  WRC DIRECTOR SANDBOX · {countries.length} NATIONS · {PARTICIPANTS.length} FIGHTERS
-                  {hud ? ` · ${hud.clipCount} MOVES` : ''}
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-black tracking-[0.22em] text-amber-400 uppercase">
+                    WRC DIRECTOR SANDBOX · {countries.length} NATIONS · {PARTICIPANTS.length} FIGHTERS
+                    {hud ? ` · ${hud.clipCount} MOVES` : ''}
+                  </span>
+                  {saveToast && (
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-bold text-emerald-300">
+                      {saveToast}
+                    </span>
+                  )}
                 </div>
                 <div className="text-xs text-slate-300 mt-0.5">
-                  Pick any nations, fighters, casual rounds, or tournament brackets—and script the outcome.
+                  Run Best-of-N Series (National #1 Trials / Rivalries) or filter Tournament Brackets to specific teams—auto-saved locally.
                 </div>
               </div>
 
@@ -656,7 +969,7 @@ export default function WrcSandboxPage() {
                         : 'text-slate-300 hover:text-white'
                     }`}
                   >
-                    Casual / Exhibition
+                    Multi-Round Series (1v1)
                   </button>
                   <button
                     onClick={() => switchSandboxMode('tournament')}
@@ -703,6 +1016,7 @@ export default function WrcSandboxPage() {
                       onClick={() => {
                         setCasualRoundLabel(preset)
                         engineRef.current?.setCustomRoundLabel(preset)
+                        persistCurrentSession({ label: preset })
                       }}
                       className={`px-2.5 py-1 rounded text-[11px] font-bold border ${
                         casualRoundLabel === preset
@@ -722,21 +1036,22 @@ export default function WrcSandboxPage() {
                       engineRef.current?.setCustomRoundLabel(val)
                     }}
                     placeholder="Custom label..."
-                    className="ml-1 px-2.5 py-1 rounded bg-black/60 border border-white/20 text-xs font-bold text-white w-40 focus:outline-none focus:border-sky-400"
+                    className="ml-1 px-2.5 py-1 rounded bg-black/60 border border-white/20 text-xs font-bold text-white w-44 focus:outline-none focus:border-sky-400"
                   />
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                    Series:
+                    Series Format:
                   </span>
-                  {([1, 3, 5] as const).map((bo) => (
+                  {([1, 3, 5, 7] as const).map((bo) => (
                     <button
                       key={bo}
                       onClick={() => {
                         setSeriesBestOf(bo)
                         setSeriesRoundNum(1)
                         setSeriesScore({ left: 0, right: 0 })
+                        persistCurrentSession({ bestOf: bo, roundNum: 1, score: { left: 0, right: 0 } })
                       }}
                       className={`px-2.5 py-1 rounded text-[11px] font-black border ${
                         seriesBestOf === bo
@@ -744,54 +1059,151 @@ export default function WrcSandboxPage() {
                           : 'bg-black/40 text-slate-300 border-white/10'
                       }`}
                     >
-                      {bo === 1 ? 'Single Bout' : `Best of ${bo}`}
+                      {bo === 1 ? '1 Round' : `Best of ${bo}`}
                     </button>
                   ))}
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                {FORMAT_CHOICES.map((choice) => {
-                  const active = formatKey === choice.id
-                  return (
-                    <button
-                      key={choice.id}
-                      onClick={() => selectTournamentFormat(choice.id)}
-                      className={`text-left rounded-xl p-2.5 border transition ${
-                        active
-                          ? 'bg-amber-500/20 border-amber-400 text-white shadow-md'
-                          : 'bg-slate-900/75 border-white/10 text-slate-300 hover:border-white/25'
-                      }`}
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                  {FORMAT_CHOICES.map((choice) => {
+                    const active = formatKey === choice.id
+                    return (
+                      <button
+                        key={choice.id}
+                        onClick={() => selectTournamentFormat(choice.id)}
+                        className={`text-left rounded-xl p-2.5 border transition ${
+                          active
+                            ? 'bg-amber-500/20 border-amber-400 text-white shadow-md'
+                            : 'bg-slate-900/75 border-white/10 text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-black truncate">{choice.shortLabel}</span>
+                          <span className="text-[10px] font-bold text-amber-300 shrink-0">
+                            {choice.fightersCount}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-1 line-clamp-2">
+                          {choice.description}
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                {/* TOURNAMENT TEAM / COUNTRY POOL FILTER */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 border border-amber-400/25 rounded-xl p-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-amber-400">
+                      Teams in Tournament:
+                    </span>
+                    <select
+                      value={teamPickerCountry}
+                      onChange={(e) => setTeamPickerCountry(e.target.value)}
+                      className="bg-black/60 border border-white/20 rounded px-2 py-1 text-xs text-white focus:outline-none focus:border-amber-400"
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-xs font-black truncate">{choice.shortLabel}</span>
-                        <span className="text-[10px] font-bold text-amber-300 shrink-0">
-                          {choice.fightersCount}
-                        </span>
-                      </div>
-                      <div className="text-[10px] text-slate-400 mt-1 line-clamp-2">
-                        {choice.description}
-                      </div>
+                      {countries.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.name} ({c.code})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      onClick={() => toggleTournamentCountry(teamPickerCountry)}
+                      className="px-2.5 py-1 rounded text-xs font-black bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/50"
+                    >
+                      {allowedCountries.includes(teamPickerCountry) ? 'Remove Team' : '+ Add Team'}
                     </button>
-                  )
-                })}
+                    <button
+                      onClick={() => {
+                        const pair = Array.from(
+                          new Set([selectedLeft.countryCode, selectedRight.countryCode])
+                        )
+                        setAllowedCountries(pair)
+                        syncMatchupToEngine(
+                          engineRef.current,
+                          selectedLeft,
+                          selectedRight,
+                          'tournament',
+                          formatKey,
+                          undefined,
+                          pair
+                        )
+                        persistCurrentSession({ allowed: pair })
+                      }}
+                      className="px-2.5 py-1 rounded text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/40"
+                    >
+                      Use Active 2 Nations ({selectedLeft.countryCode} & {selectedRight.countryCode})
+                    </button>
+                    {allowedCountries.length > 0 && (
+                      <button
+                        onClick={() => {
+                          setAllowedCountries([])
+                          syncMatchupToEngine(
+                            engineRef.current,
+                            selectedLeft,
+                            selectedRight,
+                            'tournament',
+                            formatKey,
+                            undefined,
+                            []
+                          )
+                          persistCurrentSession({ allowed: [] })
+                        }}
+                        className="px-2 py-1 rounded text-[11px] font-bold bg-white/10 hover:bg-white/20 text-slate-300"
+                      >
+                        Reset to All 193 Nations
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1">
+                    {allowedCountries.length === 0 ? (
+                      <span className="text-[11px] text-slate-400">All 193 Nations Eligible</span>
+                    ) : (
+                      allowedCountries.map((code) => (
+                        <button
+                          key={code}
+                          onClick={() => toggleTournamentCountry(code)}
+                          className="px-2 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-[10px] font-black text-amber-200 hover:bg-red-500/30"
+                          title="Click to remove team"
+                        >
+                          {code} ×
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
               </div>
             )}
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-[1.05fr_1.1fr_1.05fr] gap-4 my-3 flex-1 min-h-0">
+          <div className="grid grid-cols-1 lg:grid-cols-[1.05fr_1.15fr_1.05fr] gap-4 my-3 flex-1 min-h-0">
             {/* LEFT ROSTER */}
-            <div className="bg-sky-950/20 border border-sky-400/30 rounded-xl p-3 flex flex-col min-h-[340px]">
+            <div className="bg-sky-950/20 border border-sky-400/30 rounded-xl p-3 flex flex-col min-h-[320px]">
               <div className="flex items-center justify-between gap-2 mb-2">
                 <span className="text-[11px] font-black uppercase tracking-widest text-sky-400">
-                  BLUE CORNER ROSTER ({filteredLeftPool.length})
+                  BLUE CORNER ({filteredLeftPool.length})
                 </span>
-                <button
-                  onClick={() => randomizeSide('left')}
-                  className="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[10px] font-bold text-sky-200"
-                >
-                  Random Blue
-                </button>
+                <div className="flex items-center gap-1">
+                  {leftCountry !== 'ALL' && (
+                    <button
+                      onClick={() => setupNationalNumberOneTrial(leftCountry)}
+                      className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-[10px] font-black text-emerald-300"
+                      title="Run a Best-of-3 series between top fighters of this country"
+                    >
+                      {leftCountry} #1 Trial
+                    </button>
+                  )}
+                  <button
+                    onClick={() => randomizeSide('left')}
+                    className="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[10px] font-bold text-sky-200"
+                  >
+                    Random Blue
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-1.5 mb-2">
@@ -848,8 +1260,8 @@ export default function WrcSandboxPage() {
               </div>
             </div>
 
-            {/* CENTER FACEOFF & OUTCOME SCRIPT */}
-            <div className="bg-gradient-to-b from-slate-900/95 via-slate-900/85 to-slate-950 border border-amber-400/40 rounded-xl p-4 flex flex-col justify-between">
+            {/* CENTER FACEOFF, OUTCOME SCRIPT & SAVE PRESETS */}
+            <div className="bg-gradient-to-b from-slate-900/95 via-slate-900/85 to-slate-950 border border-amber-400/40 rounded-xl p-4 flex flex-col justify-between gap-2.5">
               <div>
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="text-[10px] font-black uppercase tracking-[0.22em] text-amber-400">
@@ -872,104 +1284,116 @@ export default function WrcSandboxPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5 my-2">
-                  <div className="flex flex-col items-center bg-sky-950/45 border border-sky-400/40 rounded-xl p-3 text-center">
-                    <BotAvatar p={selectedLeft} mounted={mounted} sizeClass="w-16 h-16 mb-2" />
+                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
+                  <div className="flex flex-col items-center bg-sky-950/45 border border-sky-400/40 rounded-xl p-2.5 text-center">
+                    <BotAvatar p={selectedLeft} mounted={mounted} sizeClass="w-14 h-14 mb-1.5" />
                     <div className="flex items-center gap-1.5 mb-1">
                       <FlagIcon url={selectedLeft.flagUrl} code={selectedLeft.countryCode} />
                       <TierBadge tier={selectedLeft.tier} compact />
                     </div>
-                    <div className="text-sm font-black text-white truncate max-w-full">
+                    <div className="text-xs font-black text-white truncate max-w-full">
                       {selectedLeft.archetype.name}
                     </div>
                     <div className="text-[10px] text-slate-300 truncate max-w-full">
                       {selectedLeft.countryName}
                     </div>
-                    <div className="text-[10px] text-sky-300 uppercase truncate max-w-full">
-                      {getFighterStyle(selectedLeft)}
-                    </div>
                   </div>
 
-                  <div className="flex flex-col items-center gap-2">
-                    <div className="text-2xl font-black italic text-amber-400">VS</div>
+                  <div className="flex flex-col items-center gap-1.5">
+                    <div className="text-xl font-black italic text-amber-400">VS</div>
+                    {sandboxMode === 'exhibition' && seriesBestOf > 1 && (
+                      <div className="px-2 py-0.5 rounded bg-black/70 border border-amber-400/40 text-xs font-mono font-black text-amber-300">
+                        {seriesScore.left} - {seriesScore.right}
+                      </div>
+                    )}
                     <button
                       onClick={swapCorners}
                       title="Swap Corners"
-                      className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200 border border-white/15"
+                      className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200 border border-white/15"
                     >
                       ⇄ Swap
                     </button>
                   </div>
 
-                  <div className="flex flex-col items-center bg-orange-950/45 border border-orange-500/40 rounded-xl p-3 text-center">
-                    <BotAvatar p={selectedRight} mounted={mounted} sizeClass="w-16 h-16 mb-2" />
+                  <div className="flex flex-col items-center bg-orange-950/45 border border-orange-500/40 rounded-xl p-2.5 text-center">
+                    <BotAvatar p={selectedRight} mounted={mounted} sizeClass="w-14 h-14 mb-1.5" />
                     <div className="flex items-center gap-1.5 mb-1">
                       <FlagIcon url={selectedRight.flagUrl} code={selectedRight.countryCode} />
                       <TierBadge tier={selectedRight.tier} compact />
                     </div>
-                    <div className="text-sm font-black text-white truncate max-w-full">
+                    <div className="text-xs font-black text-white truncate max-w-full">
                       {selectedRight.archetype.name}
                     </div>
                     <div className="text-[10px] text-slate-300 truncate max-w-full">
                       {selectedRight.countryName}
                     </div>
-                    <div className="text-[10px] text-orange-400 uppercase truncate max-w-full">
-                      {getFighterStyle(selectedRight)}
-                    </div>
                   </div>
                 </div>
               </div>
 
-              <div className="bg-black/55 border border-amber-500/35 rounded-xl p-3 space-y-2.5 my-2">
+              {/* OUTCOME DIRECTOR */}
+              <div className="bg-black/55 border border-amber-500/35 rounded-xl p-2.5 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
                     OUTCOME DIRECTOR (SCRIPT WINNER)
                   </span>
                   <span className="text-[10px] text-slate-400">
-                    {winnerScript === 'fair' ? '100% Organic AI' : 'Protected Finish Active'}
+                    {winnerScript === 'fair' ? '100% Organic AI' : 'Protected Finish'}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-3 gap-1.5">
                   <button
-                    onClick={() => setWinnerScript('left')}
-                    className={`py-2 px-2 rounded-lg text-xs font-black border transition truncate ${
+                    onClick={() => {
+                      setWinnerScript('left')
+                      persistCurrentSession({ script: 'left' })
+                    }}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-black border transition truncate ${
                       winnerScript === 'left'
-                        ? 'bg-sky-500 text-black border-sky-300 shadow-md'
-                        : 'bg-slate-900 text-sky-300 border-sky-500/30 hover:border-sky-400'
+                        ? 'bg-sky-500 text-black border-sky-300'
+                        : 'bg-slate-900 text-sky-300 border-sky-500/30'
                     }`}
                   >
-                    Blue Wins ({selectedLeft.archetype.name})
+                    Blue ({selectedLeft.archetype.name})
                   </button>
                   <button
-                    onClick={() => setWinnerScript('fair')}
-                    className={`py-2 px-2 rounded-lg text-xs font-black border transition ${
+                    onClick={() => {
+                      setWinnerScript('fair')
+                      persistCurrentSession({ script: 'fair' })
+                    }}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-black border transition ${
                       winnerScript === 'fair'
-                        ? 'bg-emerald-500 text-black border-emerald-300 shadow-md'
-                        : 'bg-slate-900 text-slate-300 border-white/15 hover:border-white/35'
+                        ? 'bg-emerald-500 text-black border-emerald-300'
+                        : 'bg-slate-900 text-slate-300 border-white/15'
                     }`}
                   >
-                    Fair AI Fight
+                    Fair AI
                   </button>
                   <button
-                    onClick={() => setWinnerScript('right')}
-                    className={`py-2 px-2 rounded-lg text-xs font-black border transition truncate ${
+                    onClick={() => {
+                      setWinnerScript('right')
+                      persistCurrentSession({ script: 'right' })
+                    }}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-black border transition truncate ${
                       winnerScript === 'right'
-                        ? 'bg-orange-500 text-black border-orange-300 shadow-md'
-                        : 'bg-slate-900 text-orange-300 border-orange-500/30 hover:border-orange-400'
+                        ? 'bg-orange-500 text-black border-orange-300'
+                        : 'bg-slate-900 text-orange-300 border-orange-500/30'
                     }`}
                   >
-                    Red Wins ({selectedRight.archetype.name})
+                    Red ({selectedRight.archetype.name})
                   </button>
                 </div>
 
                 {winnerScript !== 'fair' && (
-                  <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
-                    <span className="text-slate-300">Finish Pacing:</span>
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="text-slate-300">Finish Style:</span>
                     <div className="flex gap-1.5">
                       <button
-                        onClick={() => setFinishIntensity('natural')}
-                        className={`px-2.5 py-0.5 rounded font-bold border ${
+                        onClick={() => {
+                          setFinishIntensity('natural')
+                          persistCurrentSession({ intensity: 'natural' })
+                        }}
+                        className={`px-2 py-0.5 rounded font-bold border ${
                           finishIntensity === 'natural'
                             ? 'bg-amber-500/30 border-amber-400 text-amber-200'
                             : 'bg-slate-900 border-white/10 text-slate-400'
@@ -978,8 +1402,11 @@ export default function WrcSandboxPage() {
                         Competitive Comeback
                       </button>
                       <button
-                        onClick={() => setFinishIntensity('dominant')}
-                        className={`px-2.5 py-0.5 rounded font-bold border ${
+                        onClick={() => {
+                          setFinishIntensity('dominant')
+                          persistCurrentSession({ intensity: 'dominant' })
+                        }}
+                        className={`px-2 py-0.5 rounded font-bold border ${
                           finishIntensity === 'dominant'
                             ? 'bg-amber-500/30 border-amber-400 text-amber-200'
                             : 'bg-slate-900 border-white/10 text-slate-400'
@@ -992,8 +1419,64 @@ export default function WrcSandboxPage() {
                 )}
               </div>
 
+              {/* SAVED PRESETS & SESSION PERSISTENCE */}
+              <div className="bg-black/55 border border-white/15 rounded-xl p-2.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
+                    SAVED MATCHUPS & TOURNAMENTS ({presets.length})
+                  </span>
+                  <button
+                    onClick={handleResetSavedSession}
+                    className="text-[10px] text-slate-400 hover:text-red-300 underline"
+                  >
+                    Clear Session
+                  </button>
+                </div>
+
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={presetNameInput}
+                    onChange={(e) => setPresetNameInput(e.target.value)}
+                    placeholder="Preset name (e.g. Kenya #1 Trial, USA vs RUS)..."
+                    className="flex-1 bg-slate-900 border border-white/15 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-emerald-400"
+                  />
+                  <button
+                    onClick={handleSavePreset}
+                    className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black shrink-0"
+                  >
+                    Save Setup
+                  </button>
+                </div>
+
+                {presets.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto pt-0.5">
+                    {presets.map((pr) => (
+                      <div
+                        key={pr.id}
+                        className="flex items-center bg-slate-900 border border-white/15 rounded-md overflow-hidden text-[10px]"
+                      >
+                        <button
+                          onClick={() => handleApplyPreset(pr)}
+                          className="px-2 py-1 font-bold text-slate-200 hover:bg-white/10 truncate max-w-[175px]"
+                        >
+                          {pr.name}
+                        </button>
+                        <button
+                          onClick={() => setPresets(deleteTeamPreset(pr.id))}
+                          className="px-1.5 py-1 text-slate-400 hover:text-red-400 hover:bg-white/5"
+                          title="Delete preset"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {sandboxMode === 'tournament' && hud && (
-                <div className="grid grid-cols-2 gap-2 max-h-32 overflow-y-auto pt-1 border-t border-white/10">
+                <div className="grid grid-cols-2 gap-2 max-h-28 overflow-y-auto pt-1 border-t border-white/10">
                   <div className="space-y-1">
                     <div className="text-[9px] font-black text-sky-400 uppercase">
                       Left Conference
@@ -1027,17 +1510,28 @@ export default function WrcSandboxPage() {
             </div>
 
             {/* RIGHT ROSTER */}
-            <div className="bg-orange-950/20 border border-orange-500/30 rounded-xl p-3 flex flex-col min-h-[340px]">
+            <div className="bg-orange-950/20 border border-orange-500/30 rounded-xl p-3 flex flex-col min-h-[320px]">
               <div className="flex items-center justify-between gap-2 mb-2">
                 <span className="text-[11px] font-black uppercase tracking-widest text-orange-400">
-                  RED CORNER ROSTER ({filteredRightPool.length})
+                  RED CORNER ({filteredRightPool.length})
                 </span>
-                <button
-                  onClick={() => randomizeSide('right')}
-                  className="px-2 py-0.5 rounded bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-[10px] font-bold text-orange-200"
-                >
-                  Random Red
-                </button>
+                <div className="flex items-center gap-1">
+                  {rightCountry !== 'ALL' && (
+                    <button
+                      onClick={() => setupNationalNumberOneTrial(rightCountry)}
+                      className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-[10px] font-black text-emerald-300"
+                      title="Run a Best-of-3 series between top fighters of this country"
+                    >
+                      {rightCountry} #1 Trial
+                    </button>
+                  )}
+                  <button
+                    onClick={() => randomizeSide('right')}
+                    className="px-2 py-0.5 rounded bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-[10px] font-bold text-orange-200"
+                  >
+                    Random Red
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-1.5 mb-2">
@@ -1189,7 +1683,9 @@ export default function WrcSandboxPage() {
         >
           <div className="wrc-anim-result w-full max-w-3xl rounded-2xl overflow-hidden border-[3px] border-amber-500 bg-gradient-to-br from-slate-950 to-amber-950/95 shadow-2xl">
             <div className="bg-amber-500 py-2 px-4 text-center text-sm md:text-base font-black tracking-[0.2em] text-slate-950 uppercase">
-              {activeRoundBanner} WINNER
+              {seriesWinnerName
+                ? `SERIES CHAMPION: ${seriesWinnerName} (${seriesScore.left}-${seriesScore.right})`
+                : `${activeRoundBanner} WINNER`}
             </div>
 
             <div className="p-6 flex items-center gap-6">
@@ -1214,6 +1710,9 @@ export default function WrcSandboxPage() {
                 </div>
                 <div className="text-sm font-bold text-emerald-400 mt-1.5 uppercase">
                   TIME: {formatClock(hud.postFightResult.boutDurationSec)}
+                  {sandboxMode === 'exhibition' && seriesBestOf > 1
+                    ? ` · SERIES SCORE: ${seriesScore.left}-${seriesScore.right}`
+                    : ''}
                 </div>
                 <div className="text-xs text-slate-300 mt-1 uppercase">
                   DEFEATED: {hud.postFightResult.loser.codeName} (
@@ -1222,12 +1721,14 @@ export default function WrcSandboxPage() {
 
                 {sandboxMode === 'exhibition' && (
                   <div className="mt-4 flex flex-wrap gap-2">
-                    <button
-                      onClick={queueNextCasualRound}
-                      className="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black uppercase"
-                    >
-                      Start Round {seriesRoundNum + 1} (Rematch)
-                    </button>
+                    {!seriesWinnerName && (
+                      <button
+                        onClick={queueNextCasualRound}
+                        className="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black uppercase"
+                      >
+                        Start Round {seriesRoundNum + 1}
+                      </button>
+                    )}
                     <button
                       onClick={() => {
                         setPlaying(false)
@@ -1235,7 +1736,7 @@ export default function WrcSandboxPage() {
                       }}
                       className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold border border-white/20"
                     >
-                      Change Fighters / Outcome
+                      {seriesWinnerName ? 'Series Complete — Back to Setup' : 'Change Fighters / Outcome'}
                     </button>
                   </div>
                 )}
@@ -1267,7 +1768,7 @@ export default function WrcSandboxPage() {
                     </div>
                     {sandboxMode === 'exhibition' && seriesBestOf > 1 && (
                       <span className="text-sky-300 shrink-0 text-[10px] font-black">
-                        {seriesScore.left}W
+                        {seriesScore.left}/{winsNeeded}W
                       </span>
                     )}
                   </div>
@@ -1306,7 +1807,7 @@ export default function WrcSandboxPage() {
                   <div className="flex items-center justify-between gap-1.5 text-[11px] uppercase tracking-wider leading-tight mb-1">
                     {sandboxMode === 'exhibition' && seriesBestOf > 1 ? (
                       <span className="text-orange-300 shrink-0 text-[10px] font-black">
-                        {seriesScore.right}W
+                        {seriesScore.right}/{winsNeeded}W
                       </span>
                     ) : (
                       <span />
@@ -1375,9 +1876,11 @@ export default function WrcSandboxPage() {
 
             <button
               onClick={() =>
-                setWinnerScript((prev) =>
-                  prev === 'fair' ? 'left' : prev === 'left' ? 'right' : 'fair'
-                )
+                setWinnerScript((prev) => {
+                  const next = prev === 'fair' ? 'left' : prev === 'left' ? 'right' : 'fair'
+                  persistCurrentSession({ script: next })
+                  return next
+                })
               }
               className={`px-2.5 py-1 rounded-md text-xs font-bold border ${
                 winnerScript === 'left'

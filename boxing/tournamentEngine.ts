@@ -1,4 +1,5 @@
 import { LeagueTier, Participant } from './characters'
+import { SerializedTournamentState } from './sandboxStorage'
 
 export type TournamentFormat =
   | 'world_premier_64'
@@ -116,6 +117,12 @@ function relegateTier(tier: LeagueTier): LeagueTier {
   return 'junior'
 }
 
+function nearestPowerOfTwoFloor(n: number): number {
+  let p = 2
+  while (p * 2 <= n) p *= 2
+  return p
+}
+
 function pickDiverseEntrants(
   pool: Participant[],
   count: number,
@@ -123,7 +130,7 @@ function pickDiverseEntrants(
   pinned?: [Participant, Participant] | null
 ): Participant[] {
   const filtered = tierFilter ? pool.filter((p) => p.tier === tierFilter) : pool
-  const source = filtered.length >= count ? filtered : pool
+  const source = filtered.length >= 2 ? filtered : pool
 
   const pinnedIds = new Set<string>()
   const picked: Participant[] = []
@@ -180,6 +187,7 @@ function pairAvoidingSameCountry(entrants: Participant[]): [Participant, Partici
 export class TournamentEngine {
   private format: TournamentFormat
   private fullRoster: Participant[]
+  private allowedCountries: string[] = []
   private activeRoster: Participant[] = []
   private records = new Map<string, FighterRecord>()
   private history: TournamentStateSnapshot['history'] = []
@@ -215,11 +223,13 @@ export class TournamentEngine {
   public reset(
     format: TournamentFormat = this.format,
     roster: Participant[] = this.fullRoster,
-    pinnedPair?: [Participant, Participant] | null
+    pinnedPair?: [Participant, Participant] | null,
+    allowedCountries: string[] = []
   ) {
     this.format = format
     this.fullRoster = roster
     this.pinnedMatchup = pinnedPair ?? null
+    this.allowedCountries = allowedCountries.map((c) => c.toUpperCase())
     this.records.clear()
     this.history = []
     this.queue = []
@@ -234,23 +244,54 @@ export class TournamentEngine {
     this.gauntletChallengerIndex = 0
     this.gauntletFinished = false
 
+    // Filter pool by selected teams/countries when specified
+    const allowedSet = new Set(this.allowedCountries)
+    const countryFilteredPool =
+      allowedSet.size > 0
+        ? this.fullRoster.filter((p) => allowedSet.has(p.countryCode.toUpperCase()))
+        : this.fullRoster
+    const effectivePool =
+      countryFilteredPool.length >= 2 ? countryFilteredPool : this.fullRoster
+
+    let targetCount = 4
+    let tierFilter: LeagueTier | undefined = undefined
+
     if (this.format === 'world_premier_64') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 64, 'premier', this.pinnedMatchup)
+      targetCount = 64
+      tierFilter = allowedSet.size === 0 ? 'premier' : undefined
     } else if (this.format === 'continental_qualifiers_32') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 32, 'qualifier', this.pinnedMatchup)
+      targetCount = 32
+      tierFilter = allowedSet.size === 0 ? 'qualifier' : undefined
     } else if (this.format === 'junior_stage_32') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 32, 'junior', this.pinnedMatchup)
+      targetCount = 32
+      tierFilter = allowedSet.size === 0 ? 'junior' : undefined
     } else if (this.format === 'gauntlet_100' || this.format === 'survival_100') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 100, undefined, this.pinnedMatchup)
+      targetCount = 100
     } else if (this.format === 'bracket_64') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 64, undefined, this.pinnedMatchup)
+      targetCount = 64
     } else if (this.format === 'bracket_16') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 16, undefined, this.pinnedMatchup)
+      targetCount = 16
     } else if (this.format === 'bracket_8') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 8, undefined, this.pinnedMatchup)
+      targetCount = 8
     } else {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 4, undefined, this.pinnedMatchup)
+      targetCount = 4
     }
+
+    // Clamp to available pool size (and clean power-of-2 for knockout brackets)
+    if (allowedSet.size > 0 && effectivePool.length < targetCount) {
+      if (this.format === 'gauntlet_100') {
+        targetCount = effectivePool.length
+      } else {
+        targetCount = Math.max(2, nearestPowerOfTwoFloor(effectivePool.length))
+      }
+    }
+
+    this.activeRoster = pickDiverseEntrants(
+      effectivePool,
+      targetCount,
+      tierFilter,
+      this.pinnedMatchup
+    )
 
     for (const p of this.activeRoster) {
       this.records.set(p.id, {
@@ -280,7 +321,7 @@ export class TournamentEngine {
       this.gauntletChampionOnMat = this.activeRoster[0] ?? null
       this.gauntletChallengerIndex = 1
       this.buildGauntletPreviewSlots()
-    } else if (this.format === 'survival_100') {
+    } else if (this.format === 'survival_100' && this.activeRoster.length > 72) {
       const playInCount = Math.min(72, this.activeRoster.length)
       const playInEntrants = this.activeRoster.slice(0, playInCount)
       const byeEntrants = this.activeRoster.slice(playInCount)
@@ -291,6 +332,167 @@ export class TournamentEngine {
     }
 
     this.advanceToNextBout()
+  }
+
+  public exportState(): SerializedTournamentState {
+    return {
+      format: this.format,
+      allowedCountries: [...this.allowedCountries],
+      pinnedIds: this.pinnedMatchup
+        ? [this.pinnedMatchup[0].id, this.pinnedMatchup[1].id]
+        : null,
+      activeRosterIds: this.activeRoster.map((p) => p.id),
+      records: Array.from(this.records.values()).map((r) => ({
+        id: r.id,
+        tier: r.tier,
+        wins: r.wins,
+        losses: r.losses,
+        lossStreak: r.lossStreak,
+        kos: r.kos,
+        streak: r.streak,
+        eliminated: r.eliminated,
+      })),
+      queue: this.queue.map((q) => ({
+        id: q.id,
+        side: q.side,
+        roundLabel: q.roundLabel,
+        aId: q.a.id,
+        bId: q.b.id,
+        isFinal: q.isFinal,
+      })),
+      roundSlots: this.roundSlots.map((s) => ({
+        id: s.id,
+        side: s.side,
+        roundLabel: s.roundLabel,
+        fighterAId: s.fighterA.id,
+        fighterBId: s.fighterB.id,
+        winnerId: s.winnerId,
+        loserId: s.loserId,
+        isActive: s.isActive,
+      })),
+      nextRoundWinnerIds: this.nextRoundWinners.map((p) => p.id),
+      activeSlotId: this.activeSlotId,
+      gauntletChampionId: this.gauntletChampionOnMat?.id ?? null,
+      gauntletChallengerIndex: this.gauntletChallengerIndex,
+      gauntletFinished: this.gauntletFinished,
+      boutNumber: this.boutNumber,
+      activeBout: this.activeBout
+        ? {
+            boutNumber: this.activeBout.boutNumber,
+            roundLabel: this.activeBout.roundLabel,
+            fighterAId: this.activeBout.fighterA.id,
+            fighterBId: this.activeBout.fighterB.id,
+            isFinal: this.activeBout.isFinal,
+          }
+        : null,
+      championId: this.champion?.id ?? null,
+      lastTierEvent: this.lastTierEvent,
+      history: [...this.history],
+    }
+  }
+
+  public restoreState(state: SerializedTournamentState): boolean {
+    const byId = new Map<string, Participant>()
+    for (const p of this.fullRoster) byId.set(p.id, p)
+
+    const resolvedRoster = state.activeRosterIds
+      .map((id) => byId.get(id))
+      .filter((p): p is Participant => Boolean(p))
+
+    if (resolvedRoster.length < 2) return false
+
+    this.format = state.format
+    this.allowedCountries = [...(state.allowedCountries ?? [])]
+    this.activeRoster = resolvedRoster
+    this.pinnedMatchup =
+      state.pinnedIds && byId.get(state.pinnedIds[0]) && byId.get(state.pinnedIds[1])
+        ? [byId.get(state.pinnedIds[0])!, byId.get(state.pinnedIds[1])!]
+        : null
+
+    this.records.clear()
+    const savedRecMap = new Map(state.records.map((r) => [r.id, r]))
+    for (const p of this.activeRoster) {
+      const sr = savedRecMap.get(p.id)
+      if (sr) p.tier = sr.tier
+      this.records.set(p.id, {
+        id: p.id,
+        name: p.name,
+        codeName: p.archetype.name,
+        countryCode: p.countryCode,
+        countryName: p.countryName,
+        flagUrl: p.flagUrl,
+        tier: sr?.tier ?? p.tier,
+        specialty: p.specialty.replace(/_/g, ' '),
+        wins: sr?.wins ?? 0,
+        losses: sr?.losses ?? 0,
+        lossStreak: sr?.lossStreak ?? 0,
+        kos: sr?.kos ?? 0,
+        streak: sr?.streak ?? 0,
+        eliminated: sr?.eliminated ?? false,
+      })
+    }
+
+    this.queue = state.queue
+      .map((q) => {
+        const a = byId.get(q.aId)
+        const b = byId.get(q.bId)
+        if (!a || !b) return null
+        return { id: q.id, side: q.side, roundLabel: q.roundLabel, a, b, isFinal: q.isFinal }
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x))
+
+    this.roundSlots = state.roundSlots
+      .map((s) => {
+        const fighterA = byId.get(s.fighterAId)
+        const fighterB = byId.get(s.fighterBId)
+        if (!fighterA || !fighterB) return null
+        return {
+          id: s.id,
+          side: s.side,
+          roundLabel: s.roundLabel,
+          fighterA,
+          fighterB,
+          winnerId: s.winnerId,
+          loserId: s.loserId,
+          isActive: s.isActive,
+        }
+      })
+      .filter((x): x is BracketSlot => Boolean(x))
+
+    this.nextRoundWinners = state.nextRoundWinnerIds
+      .map((id) => byId.get(id))
+      .filter((p): p is Participant => Boolean(p))
+
+    this.activeSlotId = state.activeSlotId
+    this.gauntletChampionOnMat = state.gauntletChampionId
+      ? byId.get(state.gauntletChampionId) ?? null
+      : null
+    this.gauntletChallengerIndex = state.gauntletChallengerIndex
+    this.gauntletFinished = state.gauntletFinished
+    this.boutNumber = state.boutNumber
+    this.champion = state.championId ? byId.get(state.championId) ?? null : null
+    this.lastTierEvent = state.lastTierEvent
+    this.history = [...(state.history ?? [])]
+
+    if (
+      state.activeBout &&
+      byId.get(state.activeBout.fighterAId) &&
+      byId.get(state.activeBout.fighterBId)
+    ) {
+      this.activeBout = {
+        boutNumber: state.activeBout.boutNumber,
+        roundLabel: state.activeBout.roundLabel,
+        fighterA: byId.get(state.activeBout.fighterAId)!,
+        fighterB: byId.get(state.activeBout.fighterBId)!,
+        isFinal: state.activeBout.isFinal,
+        isChampionshipComplete: Boolean(this.champion),
+        champion: this.champion,
+      }
+    } else {
+      this.activeBout = null
+    }
+
+    return true
   }
 
   private buildGauntletPreviewSlots() {
@@ -410,7 +612,7 @@ export class TournamentEngine {
 
   public getCurrentBout(): ScheduledBout {
     if (!this.activeBout) {
-      this.reset(this.format, this.fullRoster, this.pinnedMatchup)
+      this.reset(this.format, this.fullRoster, this.pinnedMatchup, this.allowedCountries)
     }
     return this.activeBout!
   }
@@ -579,9 +781,14 @@ export class TournamentEngine {
       return a.countryName.localeCompare(b.countryName)
     })
 
+    const teamTag =
+      this.allowedCountries.length > 0
+        ? ` · ${this.allowedCountries.length} ${this.allowedCountries.length === 1 ? 'NATION' : 'NATIONS'}`
+        : ''
+
     return {
       format: this.format,
-      formatLabel: FORMAT_LABELS[this.format],
+      formatLabel: `${FORMAT_LABELS[this.format]}${teamTag}`,
       boutNumber: this.boutNumber,
       roundLabel: this.activeBout?.roundLabel ?? 'WRC CHAMPIONSHIP',
       remainingCount,
