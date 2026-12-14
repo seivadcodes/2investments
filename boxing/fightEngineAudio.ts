@@ -28,7 +28,7 @@ export class ArenaAudio {
       const Ctx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-      this.ctx = new Ctx()
+      this.ctx = new Ctx({ latencyHint: 'interactive' })
       this.dest = this.ctx.createMediaStreamDestination()
 
       const keepAliveOsc = this.ctx.createOscillator()
@@ -71,7 +71,14 @@ export class ArenaAudio {
     return buf
   }
 
-  public playSwingWhoosh(kind: SwingKind) {
+  /** Triggered directly by 3D limb outward velocity (m/s). */
+  public playLimbWhoosh(isFoot: boolean, speedMps: number) {
+    const norm = Math.max(0, Math.min(1, (speedMps - 3.5) / 6.5))
+    const kind: SwingKind = isFoot ? 'kick' : norm > 0.55 ? 'heavy' : 'jab'
+    this.playSwingWhoosh(kind, 0.72 + norm * 0.45)
+  }
+
+  public playSwingWhoosh(kind: SwingKind, intensity = 1.0) {
     if (!this.enabled) return
     this.ensureAudio()
     if (!this.ctx || this.ctx.state !== 'running') return
@@ -79,27 +86,29 @@ export class ArenaAudio {
     const ctx = this.ctx
     const now = ctx.currentTime
     const p = this.getPitchScale()
-    const jitter = 0.94 + Math.random() * 0.12
+    const jitter = 0.95 + Math.random() * 0.1
 
-    const dur = (kind === 'kick' ? 0.3 : kind === 'heavy' ? 0.23 : 0.15) / p
-    const startFreq = (kind === 'jab' ? 1800 : kind === 'heavy' ? 1300 : 1550) * p * jitter
-    const peakFreq = (kind === 'jab' ? 760 : kind === 'heavy' ? 460 : 580) * p * jitter
+    const dur = (kind === 'kick' ? 0.24 : kind === 'heavy' ? 0.18 : 0.12) / p
+    const attackSec = kind === 'kick' ? 0.026 : 0.018
+    const startFreq = (kind === 'jab' ? 1950 : kind === 'heavy' ? 1400 : 1600) * p * jitter
+    const peakFreq = (kind === 'jab' ? 780 : kind === 'heavy' ? 460 : 540) * p * jitter
     const endFreq = (kind === 'jab' ? 210 : 120) * p
-    const peakGain = kind === 'kick' ? 0.85 : kind === 'heavy' ? 0.72 : 0.55
+    const peakGain = (kind === 'kick' ? 0.88 : kind === 'heavy' ? 0.74 : 0.56) * intensity
 
+    // Layer A: Fast-attack air whip
     const noise = ctx.createBufferSource()
-    noise.buffer = this.createNoiseBuffer(dur + 0.03)
+    noise.buffer = this.createNoiseBuffer(dur + 0.02)
 
     const bp = ctx.createBiquadFilter()
     bp.type = 'bandpass'
-    bp.Q.value = 1.25
+    bp.Q.value = 1.2
     bp.frequency.setValueAtTime(startFreq, now)
-    bp.frequency.exponentialRampToValueAtTime(peakFreq, now + dur * 0.42)
+    bp.frequency.exponentialRampToValueAtTime(peakFreq, now + attackSec + 0.03)
     bp.frequency.exponentialRampToValueAtTime(endFreq, now + dur)
 
     const env = ctx.createGain()
     env.gain.setValueAtTime(0.001, now)
-    env.gain.linearRampToValueAtTime(peakGain, now + dur * 0.36)
+    env.gain.linearRampToValueAtTime(peakGain, now + attackSec)
     env.gain.exponentialRampToValueAtTime(0.001, now + dur)
 
     noise.connect(bp)
@@ -108,16 +117,17 @@ export class ArenaAudio {
     noise.start(now)
     noise.stop(now + dur + 0.02)
 
+    // Layer B: Low-end air displacement punch
     const subWhoosh = ctx.createOscillator()
     const subGain = ctx.createGain()
     subWhoosh.type = 'sine'
-    subWhoosh.frequency.setValueAtTime((kind === 'jab' ? 185 : 155) * p, now)
-    subWhoosh.frequency.exponentialRampToValueAtTime((kind === 'jab' ? 68 : 48) * p, now + dur)
+    subWhoosh.frequency.setValueAtTime((kind === 'jab' ? 190 : 155) * p, now)
+    subWhoosh.frequency.exponentialRampToValueAtTime((kind === 'jab' ? 65 : 46) * p, now + dur)
 
     subGain.gain.setValueAtTime(0.001, now)
     subGain.gain.linearRampToValueAtTime(
-      kind === 'kick' ? 0.34 : kind === 'heavy' ? 0.28 : 0.18,
-      now + dur * 0.35
+      (kind === 'kick' ? 0.34 : kind === 'heavy' ? 0.28 : 0.18) * intensity,
+      now + attackSec
     )
     subGain.gain.exponentialRampToValueAtTime(0.001, now + dur)
 
@@ -126,18 +136,19 @@ export class ArenaAudio {
     subWhoosh.start(now)
     subWhoosh.stop(now + dur + 0.02)
 
+    // Layer C: Hydraulic servo on heavy punches & kicks
     if (kind !== 'jab') {
       const servo = ctx.createOscillator()
       const sGain = ctx.createGain()
       servo.type = 'triangle'
-      servo.frequency.setValueAtTime((kind === 'kick' ? 310 : 230) * p, now)
+      servo.frequency.setValueAtTime((kind === 'kick' ? 320 : 240) * p, now)
       servo.frequency.exponentialRampToValueAtTime(
-        (kind === 'kick' ? 720 : 510) * p,
-        now + dur * 0.72
+        (kind === 'kick' ? 740 : 520) * p,
+        now + dur * 0.75
       )
 
       sGain.gain.setValueAtTime(0.001, now)
-      sGain.gain.linearRampToValueAtTime(0.075, now + dur * 0.28)
+      sGain.gain.linearRampToValueAtTime(0.075 * intensity, now + attackSec)
       sGain.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.9)
 
       servo.connect(sGain)
@@ -155,7 +166,7 @@ export class ArenaAudio {
     const ctx = this.ctx
     const now = ctx.currentTime
     const p = this.getPitchScale()
-    const dur = 0.17 / p
+    const dur = 0.16 / p
 
     const noise = ctx.createBufferSource()
     noise.buffer = this.createNoiseBuffer(dur + 0.02)
@@ -168,7 +179,7 @@ export class ArenaAudio {
 
     const gain = ctx.createGain()
     gain.gain.setValueAtTime(0.001, now)
-    gain.gain.linearRampToValueAtTime(0.38, now + dur * 0.3)
+    gain.gain.linearRampToValueAtTime(0.38, now + 0.02)
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur)
 
     noise.connect(hp)
@@ -186,7 +197,7 @@ export class ArenaAudio {
     const ctx = this.ctx
     const now = ctx.currentTime
     const p = this.getPitchScale()
-    const dur = 0.15 / p
+    const dur = 0.14 / p
 
     const osc = ctx.createOscillator()
     const gain = ctx.createGain()
@@ -197,7 +208,7 @@ export class ArenaAudio {
     osc.frequency.exponentialRampToValueAtTime(f1, now + dur)
 
     gain.gain.setValueAtTime(0.001, now)
-    gain.gain.linearRampToValueAtTime(0.07, now + dur * 0.2)
+    gain.gain.linearRampToValueAtTime(0.07, now + 0.02)
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur)
 
     osc.connect(gain)

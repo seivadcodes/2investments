@@ -4,6 +4,7 @@ import { enforceFloorContact, solveArmPoleIK } from './ik'
 import { applyKnockdownFallPose, applyTechnicalStandUpPose } from './animations'
 import { applyClipPose } from './clipPlayer'
 import { DirectorBot, ImpactSeverity } from './directorBot'
+import { ArenaAudio } from './fightEngineAudio'
 import {
   assignAction,
   ClipCatalog,
@@ -46,6 +47,11 @@ const _sepB = new THREE.Vector3()
 const _hipsA = new THREE.Vector3()
 const _hipsB = new THREE.Vector3()
 const _jointWorld = new THREE.Vector3()
+const _chestOrigin = new THREE.Vector3()
+const _hipsOrigin = new THREE.Vector3()
+const _curRel = new THREE.Vector3()
+const _limbVel = new THREE.Vector3()
+const _outwardDir = new THREE.Vector3()
 
 export function preventArmOverlap(rig: BoxerRig) {
   rig.root.updateMatrixWorld(true)
@@ -58,6 +64,67 @@ export function preventArmOverlap(rig: BoxerRig) {
     rig.rightShoulder.rotation.z -= pushOut
     rig.root.updateMatrixWorld(true)
   }
+}
+
+/**
+ * Tracks actual 3D world velocity of both fists and feet relative to chest/hips.
+ * Fires a whoosh the exact frame a limb accelerates outward during an attack,
+ * and stays silent during retraction back to guard.
+ */
+export function updateLimbSwingAudio(f: FighterAgent, simDt: number, audio: ArenaAudio) {
+  if (simDt <= 0.0001) return
+
+  f.rig.root.updateMatrixWorld(true)
+  f.rig.chest.getWorldPosition(_chestOrigin)
+  f.rig.hips.getWorldPosition(_hipsOrigin)
+
+  const nodes = [f.rig.leftFist, f.rig.rightFist, f.rig.leftBall, f.rig.rightBall]
+  const tr = f.limbTrackers
+
+  for (let i = 0; i < 4; i++) {
+    if (tr.cooldown[i] > 0) {
+      tr.cooldown[i] = Math.max(0, tr.cooldown[i] - simDt)
+    }
+
+    const isFoot = i >= 2
+    const origin = isFoot ? _hipsOrigin : _chestOrigin
+    nodes[i].getWorldPosition(_curRel).sub(origin)
+
+    if (!tr.initialized) {
+      tr.prevRelPos[i].copy(_curRel)
+      continue
+    }
+
+    _limbVel.subVectors(_curRel, tr.prevRelPos[i]).divideScalar(simDt)
+    tr.prevRelPos[i].copy(_curRel)
+
+    const len = _curRel.length()
+    if (len < 0.05) continue
+    _outwardDir.copy(_curRel).divideScalar(len)
+
+    // Positive = extending outward toward opponent; negative = pulling back to guard
+    const outwardSpeed = _limbVel.dot(_outwardDir)
+    const triggerThresh = isFoot ? 4.2 : 3.6
+    const rearmThresh = isFoot ? 1.5 : 1.3
+
+    if (outwardSpeed < rearmThresh) {
+      tr.armed[i] = true
+    }
+
+    if (
+      f.intent === 'attack' &&
+      f.knockdownState === 'none' &&
+      tr.armed[i] &&
+      tr.cooldown[i] <= 0 &&
+      outwardSpeed >= triggerThresh
+    ) {
+      tr.armed[i] = false
+      tr.cooldown[i] = 0.14
+      audio.playLimbWhoosh(isFoot, outwardSpeed)
+    }
+  }
+
+  tr.initialized = true
 }
 
 export function resolveBodySeparation(a: FighterAgent, b: FighterAgent) {

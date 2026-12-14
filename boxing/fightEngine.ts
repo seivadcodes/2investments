@@ -33,6 +33,7 @@ import {
   preventArmOverlap,
   resolveBodySeparation,
   updateKnockdownPose,
+  updateLimbSwingAudio,
 } from './fightEnginePhysics'
 
 export type { FighterHudCard, PostFightResult, HudSnapshot, EngineCallbacks }
@@ -238,24 +239,37 @@ export class FightEngine {
     this.syncHudNow()
   }
 
-  public setAudioEnabled(val: boolean) { this.audio.setEnabled(val) }
-  public setPlaybackSpeed(speed: number) { this.playbackSpeed = speed; this.audio.setPlaybackSpeed(speed) }
-  public setCameraMode(mode: CameraMode) { this.cameraMode = mode }
+  public setAudioEnabled(val: boolean) {
+    this.audio.setEnabled(val)
+  }
+
+  public setPlaybackSpeed(speed: number) {
+    this.playbackSpeed = speed
+    this.audio.setPlaybackSpeed(speed)
+  }
+
+  public setCameraMode(mode: CameraMode) {
+    this.cameraMode = mode
+  }
+
   public setEnvironment(env: EnvPresetKey) {
     if (this.envKey === env) return
     this.envKey = env
     this.director.setEnvironment(env)
   }
+
   public setTournamentFormat(format: TournamentFormat) {
     this.engine.reset(format, PARTICIPANTS)
     const bout = this.engine.getCurrentBout()
     this.loadBoutIntoArena(bout.fighterA, bout.fighterB)
     this.syncHudNow()
   }
+
   public toggleRecording() {
     if (this.recorder.isRecording) this.recorder.stop()
     else this.recorder.start()
   }
+
   public dispose() {
     this.disposed = true
     cancelAnimationFrame(this.raf)
@@ -316,7 +330,17 @@ export class FightEngine {
       followUpTimer: 0,
       exchangeCount: 0,
       hitWindowsUsed: new Set(),
-      swingWindowsPlayed: new Set(),
+      limbTrackers: {
+        prevRelPos: [
+          new THREE.Vector3(),
+          new THREE.Vector3(),
+          new THREE.Vector3(),
+          new THREE.Vector3(),
+        ],
+        armed: [true, true, true, true],
+        cooldown: [0, 0, 0, 0],
+        initialized: false,
+      },
       knockdownState: 'none',
       knockdownTimer: 0,
       knockdownClip: null,
@@ -477,18 +501,6 @@ export class FightEngine {
         : THREE.MathUtils.clamp(f.actionTime / clipSpan, 0, 1)
       stanceFoot = applyClipPose(f.rig, u, f.activeClip, blendRate, f.stanceSign)
 
-      if (f.intent === 'attack' && f.activeStrikeSpec) {
-        const spec = f.activeStrikeSpec
-        const kind = spec.isKick ? 'kick' : spec.severity === 'light' ? 'jab' : 'heavy'
-        spec.windows.forEach(([wStart], idx) => {
-          const triggerU = Math.max(0.02, wStart - 0.08)
-          if (!f.swingWindowsPlayed.has(idx) && u >= triggerU) {
-            f.swingWindowsPlayed.add(idx)
-            this.audio.playSwingWhoosh(kind)
-          }
-        })
-      }
-
       const maxHipXZ = f.activeStrikeSpec?.isKick ? 1.25 : 0.88
       const hDist = Math.hypot(f.rig.hips.position.x, f.rig.hips.position.z)
       if (hDist > maxHipXZ) {
@@ -500,6 +512,7 @@ export class FightEngine {
 
     applyPunchAimHoming(f, opp, geom.dist)
     preventArmOverlap(f.rig)
+    updateLimbSwingAudio(f, simDt, this.audio)
 
     const stiffness = 145
     const damping = 14

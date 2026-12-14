@@ -171,7 +171,12 @@ export interface FighterAgent {
   followUpTimer: number
   exchangeCount: number
   hitWindowsUsed: Set<number>
-  swingWindowsPlayed: Set<number>
+  limbTrackers: {
+    prevRelPos: [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3]
+    armed: [boolean, boolean, boolean, boolean]
+    cooldown: [number, number, number, number]
+    initialized: boolean
+  }
   knockdownState: 'none' | 'falling' | 'down' | 'standing'
   knockdownTimer: number
   knockdownClip: ArenaClip | null
@@ -540,7 +545,7 @@ export function assignAction(
   f.actionTime = 0
   f.loopClip = Boolean(opts.loopClip)
   f.hitWindowsUsed.clear()
-  f.swingWindowsPlayed.clear()
+  f.limbTrackers.armed = [true, true, true, true]
   f.actionCounter++
 
   if (intent === 'attack' && clip?.strikeSpec) {
