@@ -69,6 +69,7 @@ export class FightEngine {
   private slowMoTimer = 0
   private boutEndTimer = 0
   private postResultSoundPlayed = false
+  private resultCardSoundPlayed = false
   private clashCooldown = 0
   private cutIndex = 0
   private statusText = ''
@@ -212,7 +213,7 @@ export class FightEngine {
         this.slowMoTimer = 1.65
         this.boutEndTimer = COMBAT_TUNING.boutEndTotalSec
         this.postResultSoundPlayed = false
-        this.audio.playBell('ko')
+        this.resultCardSoundPlayed = false
         this.statusText = `WRC KO! ${winner.profile.archetype.name} ADVANCES!`
         this.syncHudNow()
       },
@@ -405,6 +406,7 @@ export class FightEngine {
     this.roundTime = 0
     this.boutEndTimer = 0
     this.postResultSoundPlayed = false
+    this.resultCardSoundPlayed = false
     this.slowMoTimer = 0
     this.pendingResult = null
     this.finishingMoveName = 'KNOCKOUT STRIKE'
@@ -733,8 +735,8 @@ export class FightEngine {
         if (this.boutEndTimer > 0) {
           this.boutEndTimer -= rawDt
           const postCardWindow = COMBAT_TUNING.boutEndTotalSec - COMBAT_TUNING.postFightCardDelaySec
-          if (!this.postResultSoundPlayed && this.boutEndTimer <= postCardWindow && this.boutEndTimer > 0) {
-            this.postResultSoundPlayed = true
+          if (!this.resultCardSoundPlayed && this.boutEndTimer <= postCardWindow && this.boutEndTimer > 0) {
+            this.resultCardSoundPlayed = true
             this.audio.playCardSlam('result')
             this.syncHudNow()
           }
@@ -748,6 +750,18 @@ export class FightEngine {
       this.rival.rig.root.updateMatrixWorld(true)
       this.updateFighter(this.hero, this.rival, simDt)
       this.updateFighter(this.rival, this.hero, simDt)
+
+      // Ring KO bell as soon as the knocked-out fighter starts going down
+      if (
+        this.pendingResult &&
+        !this.postResultSoundPlayed &&
+        this.pendingResult.loser.hp <= 0 &&
+        this.pendingResult.loser.knockdownState === 'falling'
+      ) {
+        this.postResultSoundPlayed = true
+        this.audio.playBell('ko')
+      }
+
       resolveBodySeparation(this.hero, this.rival)
 
       if (this.boutEndTimer <= 0) {
