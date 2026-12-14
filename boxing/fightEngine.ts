@@ -6,9 +6,10 @@ import { getBotPortrait, setPortraitQueuePaused } from './botPortraits'
 import { createFootPinState, pinStanceFootAndGround } from './ik'
 import { applyBoxerPose } from './animations'
 import { applyClipPose, fetchAllArenaClips } from './clipPlayer'
-import { ArenaRecorder } from './arenaRecorder'
+import { ArenaRecorder, RecordingPreset } from './arenaRecorder'
 import { CameraMode, DirectorBot, EnvPresetKey } from './directorBot'
 import { TournamentEngine, TournamentFormat } from './tournamentEngine'
+
 import { ArenaAudio } from './fightEngineAudio'
 import {
   assignAction,
@@ -299,10 +300,13 @@ export class FightEngine {
     this.syncHudNow()
   }
 
-  public toggleRecording() {
-    if (this.recorder.isRecording) this.recorder.stop()
-    else this.recorder.start()
+public toggleRecording(preset?: RecordingPreset) {
+  if (this.recorder.isRecording) {
+    this.recorder.stop()
+  } else {
+    this.recorder.start(preset)
   }
+}
 
   public dispose() {
     this.disposed = true
