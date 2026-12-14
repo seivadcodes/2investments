@@ -735,7 +735,14 @@ export class FightEngine {
         if (this.boutEndTimer > 0) {
           this.boutEndTimer -= rawDt
           const postCardWindow = COMBAT_TUNING.boutEndTotalSec - COMBAT_TUNING.postFightCardDelaySec
-          if (!this.resultCardSoundPlayed && this.boutEndTimer <= postCardWindow && this.boutEndTimer > 0) {
+          const loserDownOrDone =
+            !this.pendingResult || this.pendingResult.loser.knockdownState === 'down'
+          if (
+            !this.resultCardSoundPlayed &&
+            loserDownOrDone &&
+            this.boutEndTimer <= postCardWindow &&
+            this.boutEndTimer > 0
+          ) {
             this.resultCardSoundPlayed = true
             this.audio.playCardSlam('result')
             this.syncHudNow()
@@ -751,17 +758,17 @@ export class FightEngine {
       this.updateFighter(this.hero, this.rival, simDt)
       this.updateFighter(this.rival, this.hero, simDt)
 
-      // Ring KO bell as soon as the knocked-out fighter starts going down
+    // Ring KO bell once the loser is visibly pitching/falling downward
       if (
         this.pendingResult &&
         !this.postResultSoundPlayed &&
         this.pendingResult.loser.hp <= 0 &&
-        this.pendingResult.loser.knockdownState === 'falling'
+        this.pendingResult.loser.knockdownState === 'falling' &&
+        this.pendingResult.loser.knockdownTimer >= 0.08
       ) {
         this.postResultSoundPlayed = true
         this.audio.playBell('ko')
       }
-
       resolveBodySeparation(this.hero, this.rival)
 
       if (this.boutEndTimer <= 0) {

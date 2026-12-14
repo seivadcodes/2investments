@@ -303,7 +303,7 @@ export class ArenaAudio {
 
   public playBell(type: 'start' | 'ko') {
     if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return
-    const strikes = type === 'ko' ? [0, 0.22, 0.44] : [0]
+    const strikes = type === 'ko' ? [0.08, 0.30, 0.52] : [0]
     strikes.forEach((delay) => this.triggerSingleBellStrike(delay, type === 'ko' ? 0.85 : 1.15))
   }
 
