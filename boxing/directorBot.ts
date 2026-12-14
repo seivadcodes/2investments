@@ -157,6 +157,10 @@ const MAX_HOT_SPARKS = 140
 const MAX_ARC_SPARKS = 70
 const MAX_SHARDS = 36
 
+// Camera clearance constants to prevent clipping inside bots or hitting cage posts/banners
+const MIN_FIGHTER_CLEARANCE = 1.25
+const CAGE_WALL_MARGIN = 0.85
+
 function createWrcMatTexture(): THREE.CanvasTexture {
   const size = 1024
   const canvas = document.createElement('canvas')
@@ -302,7 +306,6 @@ export class DirectorBot {
   public readonly audio: ArenaAudio
   private onImpactFlash?: (alpha: number) => void
 
-  // Pre-allocated InstancedMesh FX Pools (zero runtime Mesh/scene churn)
   private hotSparkMesh: THREE.InstancedMesh
   private arcSparkMesh: THREE.InstancedMesh
   private hotSparks: SparkSlot[] = []
@@ -322,7 +325,6 @@ export class DirectorBot {
   private scorchRegistry = new Map<BoxerRig, ScorchEntry>()
   private scorchColor = new THREE.Color(0x18181b)
 
-  // Broadcast Switcher Camera State
   private camShake = 0
   private camPunchZoom = 0
   private camRoll = 0
@@ -354,6 +356,7 @@ export class DirectorBot {
   private _midPoint = new THREE.Vector3()
   private _hipsA = new THREE.Vector3()
   private _hipsB = new THREE.Vector3()
+  private _pushVec = new THREE.Vector3()
 
   constructor(opts: {
     scene: THREE.Scene
@@ -407,7 +410,6 @@ export class DirectorBot {
     this.rimLightB.position.set(6.5, 4.5, -6.5)
     this.scene.add(this.rimLightB)
 
-    // Initialize InstancedMesh FX pools
     const sparkGeo = new THREE.BoxGeometry(0.014, 0.014, 0.065)
     const hotSparkMat = new THREE.MeshStandardMaterial({
       color: 0xfef08a,
@@ -704,27 +706,27 @@ export class DirectorBot {
 
     this.lastImpactPos.copy(pos)
     this.impactFocusTimer = severity === 'crushing' ? 0.85 : severity === 'heavy' ? 0.45 : 0
-    if (severity === 'crushing') this.camRoll = (Math.random() > 0.5 ? 1 : -1) * 0.065
+    if (severity === 'crushing') this.camRoll = (Math.random() > 0.5 ? 1 : -1) * 0.055
 
     if (severity === 'crushing') {
-      this.camShake = 0.14
-      this.camPunchZoom = 4.2
-      this.impactFlashAlpha = 0.28
+      this.camShake = 0.11
+      this.camPunchZoom = 3.2
+      this.impactFlashAlpha = 0.25
       if (Math.random() < 0.72) this.spawnArmorShard(pos, dir)
     } else if (severity === 'heavy') {
-      this.camShake = 0.08
-      this.camPunchZoom = 2.0
+      this.camShake = 0.065
+      this.camPunchZoom = 1.6
     } else if (severity === 'clash') {
-      this.camShake = 0.06
-      this.camPunchZoom = 1.5
+      this.camShake = 0.05
+      this.camPunchZoom = 1.2
     } else {
-      this.camShake = 0.03
+      this.camShake = 0.025
     }
   }
 
   public onMatSlam(pos: THREE.Vector3) {
     this.audio.playImpact('mat_slam')
-    this.camShake = 0.12
+    this.camShake = 0.1
     this.leaveOilSplatter(pos.x, pos.z, 1.4)
   }
 
@@ -827,6 +829,58 @@ export class DirectorBot {
     if (dirty) this.shardMesh.instanceMatrix.needsUpdate = true
   }
 
+  /**
+   * Prevents the camera from entering either fighter's mesh or clipping through
+   * the cage walls/poles/banners.
+   */
+  private constrainCameraPosition(pos: THREE.Vector3, lookAt: THREE.Vector3): void {
+    // 1. Keep above the mat surface
+    const minY = this.floorSurfaceY + 0.55
+    if (pos.y < minY) pos.y = minY
+
+    // 2. Push outside both fighters' horizontal + vertical body bounds
+    const fighters = [this._hipsA, this._hipsB]
+    for (const fPos of fighters) {
+      const dx = pos.x - fPos.x
+      const dz = pos.z - fPos.z
+      const horizDist = Math.hypot(dx, dz)
+      const inVerticalBodyBand = pos.y < this.floorSurfaceY + 2.05
+
+      if (inVerticalBodyBand && horizDist < MIN_FIGHTER_CLEARANCE) {
+        if (horizDist > 0.0001) {
+          const pushScale = MIN_FIGHTER_CLEARANCE / horizDist
+          pos.x = fPos.x + dx * pushScale
+          pos.z = fPos.z + dz * pushScale
+        } else {
+          // Fallback push toward ring center if directly overlapping
+          this._pushVec.set(-fPos.x, 0, -fPos.z)
+          if (this._pushVec.lengthSq() < 0.0001) this._pushVec.set(0, 0, 1)
+          this._pushVec.normalize().multiplyScalar(MIN_FIGHTER_CLEARANCE)
+          pos.x = fPos.x + this._pushVec.x
+          pos.z = fPos.z + this._pushVec.z
+        }
+      }
+    }
+
+    // 3. Keep inside the octagon cage so posts & banners don't block the view
+    const maxR = Math.max(2.2, this.arenaRadius - CAGE_WALL_MARGIN)
+    const radialDist = Math.hypot(pos.x, pos.z)
+    if (radialDist > maxR) {
+      const scale = maxR / radialDist
+      pos.x *= scale
+      pos.z *= scale
+    }
+
+    // Keep lookAt target gently inside the ring too
+    const lookR = Math.hypot(lookAt.x, lookAt.z)
+    const maxLookR = this.arenaRadius - 1.2
+    if (lookR > maxLookR) {
+      const lScale = maxLookR / lookR
+      lookAt.x *= lScale
+      lookAt.z *= lScale
+    }
+  }
+
   private updateCamera(rawDt: number, t: number, state: DirectorUpdateState) {
     const {
       fighterA: hero,
@@ -856,8 +910,8 @@ export class DirectorBot {
       this.prevCamMode = cameraMode
       if (cameraMode === 'free') {
         this.controls.enabled = true
-        this.controls.target.set(this._midPoint.x, this.floorSurfaceY + 1.12, this._midPoint.z)
-        this.camera.fov = 44
+        this.controls.target.set(this._midPoint.x, this.floorSurfaceY + 1.15, this._midPoint.z)
+        this.camera.fov = 45
         this.camera.updateProjectionMatrix()
       } else {
         this.controls.enabled = false
@@ -872,6 +926,7 @@ export class DirectorBot {
       this.controls.target.z += dz
       this.camera.position.x += dx
       this.camera.position.z += dz
+      this.constrainCameraPosition(this.camera.position, this.controls.target)
       this.controls.update()
       this.prevMidPoint.copy(this._midPoint)
       return
@@ -915,21 +970,20 @@ export class DirectorBot {
           this.activeAutoShot === 'staredown' ||
           this.activeAutoShot === 'ko_orbit' ||
           this.activeAutoShot === 'victory' ||
-          (isHeavyAttack && this.autoShotHoldTimer >= 1.8) ||
-          (newHit && this.autoShotHoldTimer >= 2.4) ||
-          this.autoShotHoldTimer >= 5.2
+          (isHeavyAttack && this.autoShotHoldTimer >= 2.0) ||
+          (newHit && this.autoShotHoldTimer >= 2.6) ||
+          this.autoShotHoldTimer >= 5.5
 
         if (shouldCut) {
-          if (fighterSep < 1.15 && this.activeAutoShot !== 'tight_pocket') {
+          // Prefer full-body and ring-aware shots; only use tight_pocket when bots are very close
+          if (fighterSep < 0.92 && this.activeAutoShot !== 'tight_pocket') {
             setShot('tight_pocket')
-          } else if (isHeavyAttack && this.activeAutoShot !== 'low_power') {
-            setShot('low_power')
           } else {
-            const cycle: ('master' | 'tight_pocket' | 'low_power' | 'high_corner')[] = [
+            const cycle: ('master' | 'high_corner' | 'low_power' | 'tight_pocket')[] = [
               'master',
+              'high_corner',
               'low_power',
               'tight_pocket',
-              'high_corner',
             ]
             const next = cycle[(cycle.indexOf(this.activeAutoShot as never) + 1) % cycle.length]
             setShot(next)
@@ -938,123 +992,138 @@ export class DirectorBot {
       }
     }
 
-    const distPad = Math.max(0, fighterSep - 1.05) * 0.65
-    const breatheX = Math.sin(t * 1.1) * 0.04
-    const breatheY = Math.cos(t * 0.85) * 0.03
-    let targetFov = 38
+    const isPortrait = this.camera.aspect < 1
+    const portraitRadiusScale = isPortrait ? 1.18 : 1.0
+    const distPad = Math.max(0, fighterSep - 1.0) * 0.65
+    const breatheX = Math.sin(t * 1.1) * 0.03
+    const breatheY = Math.cos(t * 0.85) * 0.025
+    let targetFov = isPortrait ? 46 : 41
 
     if (cameraMode === 'wide') {
-      targetFov = 46 - this.camPunchZoom * 0.35
-      this.desiredCamPos.set(this._midPoint.x * 0.35, this.floorSurfaceY + 2.45, 5.35 + distPad)
-      this.desiredLookAt.set(this._midPoint.x * 0.6, this.floorSurfaceY + 1.05, this._midPoint.z * 0.6)
+      targetFov = (isPortrait ? 52 : 46) - this.camPunchZoom * 0.3
+      const wideR = Math.min(this.arenaRadius - CAGE_WALL_MARGIN, (3.85 + distPad) * portraitRadiusScale)
+      this.desiredCamPos.set(
+        this._midPoint.x * 0.25,
+        this.floorSurfaceY + 2.35,
+        Math.max(2.6, wideR)
+      )
+      this.desiredLookAt.set(this._midPoint.x * 0.45, this.floorSurfaceY + 1.12, this._midPoint.z * 0.45)
     } else if (cameraMode === 'hero_ots') {
       const a = this.smoothedRingAngle + 1.15
-      const r = 3.25 + distPad
-      targetFov = 38 - this.camPunchZoom * 0.6
+      const r = Math.min(this.arenaRadius - CAGE_WALL_MARGIN, (3.45 + distPad) * portraitRadiusScale)
+      targetFov = (isPortrait ? 45 : 40) - this.camPunchZoom * 0.5
       this.desiredCamPos.set(
         this._midPoint.x + Math.cos(a) * r,
-        this.floorSurfaceY + 1.48,
+        this.floorSurfaceY + 1.56,
         this._midPoint.z + Math.sin(a) * r
       )
-      this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.12, this._midPoint.z)
+      this.desiredLookAt.set(this._midPoint.x * 0.6, this.floorSurfaceY + 1.15, this._midPoint.z * 0.6)
     } else if (cameraMode === 'rival_low') {
-      const a = this.smoothedRingAngle + 1.95
-      const r = 3.05 + distPad
-      targetFov = 38 - this.camPunchZoom * 0.7
+      const a = this.smoothedRingAngle + 1.85
+      const r = Math.min(this.arenaRadius - CAGE_WALL_MARGIN, (3.35 + distPad) * portraitRadiusScale)
+      targetFov = (isPortrait ? 46 : 41) - this.camPunchZoom * 0.6
       this.desiredCamPos.set(
         this._midPoint.x + Math.cos(a) * r,
-        this.floorSurfaceY + 0.88,
+        this.floorSurfaceY + 1.02,
         this._midPoint.z + Math.sin(a) * r
       )
-      this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.08, this._midPoint.z)
+      this.desiredLookAt.set(this._midPoint.x * 0.6, this.floorSurfaceY + 1.18, this._midPoint.z * 0.6)
     } else if (cameraMode === 'top') {
-      targetFov = 46
+      targetFov = isPortrait ? 52 : 46
       this.desiredCamPos.set(
-        this._midPoint.x,
-        this.floorSurfaceY + 5.8 + distPad * 0.5,
-        this._midPoint.z + 0.4
+        this._midPoint.x * 0.35,
+        this.floorSurfaceY + 5.6 + distPad * 0.45,
+        this._midPoint.z * 0.35 + 0.45
       )
-      this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 0.85, this._midPoint.z)
+      this.desiredLookAt.set(this._midPoint.x * 0.5, this.floorSurfaceY + 0.95, this._midPoint.z * 0.5)
     } else {
       if (this.activeAutoShot === 'staredown') {
         const a = this.smoothedRingAngle + Math.PI * 0.5
-        const r = Math.max(2.6, 3.8 - this.autoShotHoldTimer * 0.45)
-        targetFov = 34
+        const r = Math.min(
+          this.arenaRadius - CAGE_WALL_MARGIN,
+          Math.max(2.95, (3.65 - this.autoShotHoldTimer * 0.25) * portraitRadiusScale)
+        )
+        targetFov = isPortrait ? 43 : 38
         this.desiredCamPos.set(
           this._midPoint.x + Math.cos(a) * r,
-          this.floorSurfaceY + 1.28,
+          this.floorSurfaceY + 1.38,
           this._midPoint.z + Math.sin(a) * r
         )
-        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.22, this._midPoint.z)
+        this.desiredLookAt.set(this._midPoint.x * 0.5, this.floorSurfaceY + 1.2, this._midPoint.z * 0.5)
       } else if (this.activeAutoShot === 'ko_orbit') {
-        this.koOrbitAngle += rawDt * 0.55
+        this.koOrbitAngle += rawDt * 0.45
         const focus =
           downSide === 'hero' ? this._hipsA : downSide === 'rival' ? this._hipsB : this._midPoint
-        const r = 2.65
-        targetFov = 34 - this.camPunchZoom * 0.5
+        const r = Math.min(this.arenaRadius - CAGE_WALL_MARGIN, 2.95 * portraitRadiusScale)
+        targetFov = (isPortrait ? 44 : 39) - this.camPunchZoom * 0.45
         this.desiredCamPos.set(
           focus.x + Math.cos(this.koOrbitAngle) * r,
-          this.floorSurfaceY + 0.92,
+          this.floorSurfaceY + 1.25,
           focus.z + Math.sin(this.koOrbitAngle) * r
         )
-        this.desiredLookAt.set(focus.x, this.floorSurfaceY + 0.68, focus.z)
+        this.desiredLookAt.set(focus.x * 0.75, this.floorSurfaceY + 0.85, focus.z * 0.75)
       } else if (this.activeAutoShot === 'victory') {
         const winnerPos = winnerSide === 'hero' ? this._hipsA : this._hipsB
         const a = this.smoothedRingAngle + 1.35
-        const r = Math.max(2.1, 2.9 - this.autoShotHoldTimer * 0.25)
-        targetFov = 34
+        const r = Math.min(
+          this.arenaRadius - CAGE_WALL_MARGIN,
+          Math.max(2.55, (3.15 - this.autoShotHoldTimer * 0.15) * portraitRadiusScale)
+        )
+        targetFov = isPortrait ? 44 : 39
         this.desiredCamPos.set(
           winnerPos.x + Math.cos(a) * r,
-          this.floorSurfaceY + 1.12,
+          this.floorSurfaceY + 1.32,
           winnerPos.z + Math.sin(a) * r
         )
-        this.desiredLookAt.set(winnerPos.x, this.floorSurfaceY + 1.28, winnerPos.z)
+        this.desiredLookAt.set(winnerPos.x * 0.75, this.floorSurfaceY + 1.22, winnerPos.z * 0.75)
       } else if (this.activeAutoShot === 'master') {
         const a = this.smoothedRingAngle + Math.PI * 0.5
-        const r = 3.55 + distPad
-        targetFov = 38 - this.camPunchZoom * 0.55
+        const r = Math.min(this.arenaRadius - CAGE_WALL_MARGIN, (3.65 + distPad) * portraitRadiusScale)
+        targetFov = (isPortrait ? 46 : 41) - this.camPunchZoom * 0.45
         this.desiredCamPos.set(
           this._midPoint.x + Math.cos(a) * r + breatheX,
-          this.floorSurfaceY + 1.48 + breatheY,
+          this.floorSurfaceY + 1.62 + breatheY,
           this._midPoint.z + Math.sin(a) * r
         )
-        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.12, this._midPoint.z)
+        this.desiredLookAt.set(this._midPoint.x * 0.55, this.floorSurfaceY + 1.16, this._midPoint.z * 0.55)
       } else if (this.activeAutoShot === 'tight_pocket') {
         const a = this.smoothedRingAngle + 1.18
-        const r = 2.85 + distPad * 0.75
-        targetFov = 33 - this.camPunchZoom * 0.75
+        const r = Math.min(this.arenaRadius - CAGE_WALL_MARGIN, (3.15 + distPad * 0.7) * portraitRadiusScale)
+        targetFov = (isPortrait ? 43 : 38) - this.camPunchZoom * 0.6
         this.desiredCamPos.set(
           this._midPoint.x + Math.cos(a) * r + breatheX,
-          this.floorSurfaceY + 1.32 + breatheY,
+          this.floorSurfaceY + 1.44 + breatheY,
           this._midPoint.z + Math.sin(a) * r
         )
-        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.16, this._midPoint.z)
+        this.desiredLookAt.set(this._midPoint.x * 0.65, this.floorSurfaceY + 1.18, this._midPoint.z * 0.65)
       } else if (this.activeAutoShot === 'low_power') {
-        const a = this.smoothedRingAngle + 1.92
-        const r = 2.95 + distPad * 0.8
-        targetFov = 36 - this.camPunchZoom * 0.8
+        const a = this.smoothedRingAngle + 1.85
+        const r = Math.min(this.arenaRadius - CAGE_WALL_MARGIN, (3.25 + distPad * 0.75) * portraitRadiusScale)
+        targetFov = (isPortrait ? 45 : 40) - this.camPunchZoom * 0.65
         this.desiredCamPos.set(
           this._midPoint.x + Math.cos(a) * r + breatheX,
-          this.floorSurfaceY + 0.78 + breatheY,
+          this.floorSurfaceY + 1.04 + breatheY,
           this._midPoint.z + Math.sin(a) * r
         )
-        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.18, this._midPoint.z)
+        this.desiredLookAt.set(this._midPoint.x * 0.6, this.floorSurfaceY + 1.2, this._midPoint.z * 0.6)
       } else {
         const a = this.smoothedRingAngle + 1.28
-        const r = 4.05 + distPad
-        targetFov = 40 - this.camPunchZoom * 0.45
+        const r = Math.min(this.arenaRadius - CAGE_WALL_MARGIN, (3.75 + distPad) * portraitRadiusScale)
+        targetFov = (isPortrait ? 48 : 43) - this.camPunchZoom * 0.4
         this.desiredCamPos.set(
           this._midPoint.x + Math.cos(a) * r,
-          this.floorSurfaceY + 2.15,
+          this.floorSurfaceY + 2.28,
           this._midPoint.z + Math.sin(a) * r
         )
-        this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.05, this._midPoint.z)
+        this.desiredLookAt.set(this._midPoint.x * 0.5, this.floorSurfaceY + 1.1, this._midPoint.z * 0.5)
       }
     }
 
     if (this.impactFocusTimer > 0 && cameraMode === 'auto') {
-      this.desiredLookAt.lerp(this.lastImpactPos, 0.25)
+      this.desiredLookAt.lerp(this.lastImpactPos, 0.2)
     }
+
+    this.constrainCameraPosition(this.desiredCamPos, this.desiredLookAt)
 
     if (triggerHardCut) {
       this.currentCamPos.copy(this.desiredCamPos)
@@ -1068,18 +1137,21 @@ export class DirectorBot {
       this.currentFov = THREE.MathUtils.lerp(this.currentFov, targetFov, 1 - Math.exp(-10.0 * rawDt))
     }
 
+    this.constrainCameraPosition(this.currentCamPos, this.currentLookAt)
+
     this.camera.position.copy(this.currentCamPos)
     this.camera.fov = this.currentFov
 
     if (this.camShake > 0.001) {
-      this.camera.position.x += (Math.random() - 0.5) * this.camShake * 1.4
-      this.camera.position.y += (Math.random() - 0.5) * this.camShake * 1.4
+      this.camera.position.x += (Math.random() - 0.5) * this.camShake * 1.2
+      this.camera.position.y += (Math.random() - 0.5) * this.camShake * 1.2
       this.camShake *= Math.pow(0.0005, rawDt)
     }
     if (this.camPunchZoom > 0.01) {
       this.camPunchZoom *= Math.pow(0.0015, rawDt)
     }
 
+    this.constrainCameraPosition(this.camera.position, this.currentLookAt)
     this.camera.lookAt(this.currentLookAt)
 
     if (Math.abs(this.camRoll) > 0.0005) {

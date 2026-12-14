@@ -39,6 +39,8 @@ import {
 
 export type { FighterHudCard, PostFightResult, HudSnapshot, EngineCallbacks }
 
+export type ScriptedFinishIntensity = 'natural' | 'dominant'
+
 export class FightEngine {
   private mount: HTMLElement
   private callbacks: EngineCallbacks
@@ -63,6 +65,12 @@ export class FightEngine {
   private cameraMode: CameraMode = 'free'
   private envKey: EnvPresetKey = 'underground'
 
+  // Sandbox / Director overrides
+  private forcedWinnerSide: 'hero' | 'rival' | null = null
+  private finishIntensity: ScriptedFinishIntensity = 'natural'
+  private customRoundLabel: string | null = null
+  private customExhibitionMode = false
+
   private preFightTimer = COMBAT_TUNING.preFightSec
   private roundTime = 0
   private simTime = 0
@@ -82,7 +90,6 @@ export class FightEngine {
   private lastFrame = 0
   private lastHudSync = 0
 
-  // Lightweight live frame-time profiler (updates DOM text directly, zero React cost)
   private perfEl: HTMLDivElement
   private lastPerfSync = 0
   private avgFrameMs = 16.6
@@ -293,6 +300,8 @@ export class FightEngine {
   }
 
   public setTournamentFormat(format: TournamentFormat) {
+    this.customExhibitionMode = false
+    this.customRoundLabel = null
     this.engine.reset(format, PARTICIPANTS)
     this.refreshTournamentCache()
     const bout = this.engine.getCurrentBout()
@@ -300,13 +309,54 @@ export class FightEngine {
     this.syncHudNow()
   }
 
-public toggleRecording(preset?: RecordingPreset) {
-  if (this.recorder.isRecording) {
-    this.recorder.stop()
-  } else {
-    this.recorder.start(preset)
+  public setForcedWinner(
+    side: 'hero' | 'rival' | null,
+    intensity: ScriptedFinishIntensity = 'natural'
+  ) {
+    this.forcedWinnerSide = side
+    this.finishIntensity = intensity
   }
-}
+
+  public setCustomRoundLabel(label: string | null) {
+    this.customRoundLabel = label && label.trim() ? label.trim() : null
+    this.syncHudNow()
+  }
+
+  public setCustomMatchup(
+    fighterA: Participant,
+    fighterB: Participant,
+    format?: TournamentFormat,
+    roundLabel?: string | null,
+    isExhibition = false
+  ) {
+    this.customExhibitionMode = isExhibition
+    if (format) {
+      this.engine.reset(format, PARTICIPANTS, [fighterA, fighterB])
+      this.refreshTournamentCache()
+    }
+    if (roundLabel !== undefined) {
+      this.customRoundLabel = roundLabel && roundLabel.trim() ? roundLabel.trim() : null
+    }
+    this.loadBoutIntoArena(fighterA, fighterB, this.hero, this.rival)
+    this.syncHudNow()
+  }
+
+  public triggerScriptedKnockout(winnerSide?: 'hero' | 'rival') {
+    if (this.pendingResult) return
+    const side = winnerSide ?? this.forcedWinnerSide ?? 'hero'
+    const winner = side === 'hero' ? this.hero : this.rival
+    const loser = side === 'hero' ? this.rival : this.hero
+    loser.hp = 0
+    this.getPhysicsHooks().onKnockout(winner, loser, 'DIRECTOR FINISH')
+  }
+
+  public toggleRecording(preset?: RecordingPreset) {
+    if (this.recorder.isRecording) {
+      this.recorder.stop()
+    } else {
+      this.recorder.start(preset)
+    }
+  }
 
   public dispose() {
     this.disposed = true
@@ -443,13 +493,25 @@ public toggleRecording(preset?: RecordingPreset) {
     this.refreshPortraits()
     this.refreshTournamentCache()
 
-    this.statusText = `${this.cachedSnap.roundLabel} — ${this.hero.profile.archetype.name} VS ${this.rival.profile.archetype.name}`
+    const label = this.customRoundLabel ?? this.cachedSnap.roundLabel
+    this.statusText = `${label} — ${this.hero.profile.archetype.name} VS ${this.rival.profile.archetype.name}`
     this.syncHudNow()
   }
 
   private commitBoutOutcomeAndNext() {
     if (!this.pendingResult) return
     const { winner, loser } = this.pendingResult
+
+    if (this.customExhibitionMode) {
+      this.setupOpen = true
+      this.playing = false
+      this.updatePortraitThrottle()
+      this.callbacks.onSetupOpenChange(true)
+      this.callbacks.onPlayingChange(false)
+      this.syncHudNow()
+      return
+    }
+
     const outcome = this.engine.recordBoutResult(winner.profile.id, loser.profile.id, this.roundTime)
     this.refreshTournamentCache()
 
@@ -468,6 +530,30 @@ public toggleRecording(preset?: RecordingPreset) {
       return
     }
     this.loadBoutIntoArena(outcome.fighterA, outcome.fighterB, this.hero, this.rival)
+  }
+
+  private applyScriptedOutcomeBias(simDt: number) {
+    if (!this.forcedWinnerSide || this.pendingResult) return
+
+    const favored = this.forcedWinnerSide === 'hero' ? this.hero : this.rival
+    const underdog = this.forcedWinnerSide === 'hero' ? this.rival : this.hero
+
+    const floorHp = Math.max(20, favored.maxHp * 0.24)
+    if (favored.hp > 0 && favored.hp < floorHp) {
+      favored.hp = floorHp
+      favored.stamina = Math.max(favored.stamina, 68)
+    }
+
+    if (this.finishIntensity === 'dominant') {
+      favored.stamina = Math.max(favored.stamina, 85)
+      if (underdog.hp > 1) {
+        underdog.hp = Math.max(0, underdog.hp - underdog.maxHp * simDt * 0.055)
+      }
+    } else {
+      if (underdog.hp > 1 && underdog.hp < underdog.maxHp * 0.45 && favored.hp > underdog.hp) {
+        underdog.hp = Math.max(0, underdog.hp - underdog.maxHp * simDt * 0.035)
+      }
+    }
   }
 
   private updateFighter(f: FighterAgent, opp: FighterAgent, simDt: number) {
@@ -645,6 +731,7 @@ public toggleRecording(preset?: RecordingPreset) {
     const snap = this.cachedSnap
     const heroCard = this.buildFighterCard(this.hero, this.heroPortrait)
     const rivalCard = this.buildFighterCard(this.rival, this.rivalPortrait)
+    const effectiveRoundLabel = this.customRoundLabel ?? snap.roundLabel
 
     const preFightVisible = this.preFightTimer > 0 && !this.setupOpen
     const preFightProgress = preFightVisible
@@ -671,7 +758,7 @@ public toggleRecording(preset?: RecordingPreset) {
         loser: loserCard,
         finishingMove: this.finishingMoveName,
         boutDurationSec: this.roundTime,
-        roundLabel: snap.roundLabel,
+        roundLabel: effectiveRoundLabel,
         boutNumber: snap.boutNumber,
         tierEvent: snap.lastTierEvent,
       }
@@ -679,9 +766,9 @@ public toggleRecording(preset?: RecordingPreset) {
 
     return {
       format: snap.format,
-      formatLabel: snap.formatLabel,
+      formatLabel: this.customExhibitionMode ? 'EXHIBITION SANDBOX' : snap.formatLabel,
       boutNumber: snap.boutNumber,
-      roundLabel: snap.roundLabel,
+      roundLabel: effectiveRoundLabel,
       remainingCount: snap.remainingCount,
       upNextText: snap.upNextText,
       roundTime: this.roundTime,
@@ -761,8 +848,8 @@ public toggleRecording(preset?: RecordingPreset) {
       this.rival.rig.root.updateMatrixWorld(true)
       this.updateFighter(this.hero, this.rival, simDt)
       this.updateFighter(this.rival, this.hero, simDt)
+      this.applyScriptedOutcomeBias(simDt)
 
-    // Ring KO bell once the loser is visibly pitching/falling downward
       if (
         this.pendingResult &&
         !this.postResultSoundPlayed &&
@@ -784,6 +871,7 @@ public toggleRecording(preset?: RecordingPreset) {
         }
         checkStrikeHit(this.hero, this.rival, hooks)
         checkStrikeHit(this.rival, this.hero, hooks)
+        this.applyScriptedOutcomeBias(0)
       }
     } else if (this.setupOpen || this.preFightTimer > 0) {
       if (this.hero.activeClip && this.hero.knockdownState === 'none') {

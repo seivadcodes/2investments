@@ -116,26 +116,35 @@ function relegateTier(tier: LeagueTier): LeagueTier {
   return 'junior'
 }
 
-/**
- * Picks `count` fighters while maximizing country diversity (1 per country first,
- * then 2nd squad members if needed) so early rounds are true international clashes.
- */
 function pickDiverseEntrants(
   pool: Participant[],
   count: number,
-  tierFilter?: LeagueTier
+  tierFilter?: LeagueTier,
+  pinned?: [Participant, Participant] | null
 ): Participant[] {
   const filtered = tierFilter ? pool.filter((p) => p.tier === tierFilter) : pool
   const source = filtered.length >= count ? filtered : pool
 
+  const pinnedIds = new Set<string>()
+  const picked: Participant[] = []
+
+  if (pinned) {
+    for (const p of pinned) {
+      if (!pinnedIds.has(p.id)) {
+        pinnedIds.add(p.id)
+        picked.push(p)
+      }
+    }
+  }
+
   const byCountry = new Map<string, Participant[]>()
   for (const p of source) {
+    if (pinnedIds.has(p.id)) continue
     const list = byCountry.get(p.countryCode) ?? []
     list.push(p)
     byCountry.set(p.countryCode, list)
   }
 
-  const picked: Participant[] = []
   let depth = 0
   while (picked.length < count) {
     let addedInPass = false
@@ -153,9 +162,6 @@ function pickDiverseEntrants(
   return picked
 }
 
-/**
- * Arranges entrants into pairs avoiding same-country matchups whenever possible.
- */
 function pairAvoidingSameCountry(entrants: Participant[]): [Participant, Participant][] {
   const pool = [...entrants]
   const pairs: [Participant, Participant][] = []
@@ -177,6 +183,7 @@ export class TournamentEngine {
   private activeRoster: Participant[] = []
   private records = new Map<string, FighterRecord>()
   private history: TournamentStateSnapshot['history'] = []
+  private pinnedMatchup: [Participant, Participant] | null = null
 
   private queue: {
     id: string
@@ -205,9 +212,14 @@ export class TournamentEngine {
     this.reset(format, roster)
   }
 
-  public reset(format: TournamentFormat = this.format, roster: Participant[] = this.fullRoster) {
+  public reset(
+    format: TournamentFormat = this.format,
+    roster: Participant[] = this.fullRoster,
+    pinnedPair?: [Participant, Participant] | null
+  ) {
     this.format = format
     this.fullRoster = roster
+    this.pinnedMatchup = pinnedPair ?? null
     this.records.clear()
     this.history = []
     this.queue = []
@@ -222,23 +234,22 @@ export class TournamentEngine {
     this.gauntletChallengerIndex = 0
     this.gauntletFinished = false
 
-    // Select entrants based on format & tier
     if (this.format === 'world_premier_64') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 64, 'premier')
+      this.activeRoster = pickDiverseEntrants(this.fullRoster, 64, 'premier', this.pinnedMatchup)
     } else if (this.format === 'continental_qualifiers_32') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 32, 'qualifier')
+      this.activeRoster = pickDiverseEntrants(this.fullRoster, 32, 'qualifier', this.pinnedMatchup)
     } else if (this.format === 'junior_stage_32') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 32, 'junior')
+      this.activeRoster = pickDiverseEntrants(this.fullRoster, 32, 'junior', this.pinnedMatchup)
     } else if (this.format === 'gauntlet_100' || this.format === 'survival_100') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 100)
+      this.activeRoster = pickDiverseEntrants(this.fullRoster, 100, undefined, this.pinnedMatchup)
     } else if (this.format === 'bracket_64') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 64)
+      this.activeRoster = pickDiverseEntrants(this.fullRoster, 64, undefined, this.pinnedMatchup)
     } else if (this.format === 'bracket_16') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 16)
+      this.activeRoster = pickDiverseEntrants(this.fullRoster, 16, undefined, this.pinnedMatchup)
     } else if (this.format === 'bracket_8') {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 8)
+      this.activeRoster = pickDiverseEntrants(this.fullRoster, 8, undefined, this.pinnedMatchup)
     } else {
-      this.activeRoster = pickDiverseEntrants(this.fullRoster, 4)
+      this.activeRoster = pickDiverseEntrants(this.fullRoster, 4, undefined, this.pinnedMatchup)
     }
 
     for (const p of this.activeRoster) {
@@ -261,6 +272,11 @@ export class TournamentEngine {
     }
 
     if (this.format === 'gauntlet_100') {
+      if (this.pinnedMatchup) {
+        const [pinA, pinB] = this.pinnedMatchup
+        const rest = this.activeRoster.filter((p) => p.id !== pinA.id && p.id !== pinB.id)
+        this.activeRoster = [pinA, pinB, ...rest]
+      }
       this.gauntletChampionOnMat = this.activeRoster[0] ?? null
       this.gauntletChallengerIndex = 1
       this.buildGauntletPreviewSlots()
@@ -309,7 +325,15 @@ export class TournamentEngine {
     const label = forcedLabel ?? getKnockoutRoundLabel(entrants.length)
     const isFinal = forcedFinal ?? entrants.length <= 2
 
-    const pairs = pairAvoidingSameCountry(entrants)
+    let pairs: [Participant, Participant][]
+    if (this.pinnedMatchup && this.boutNumber === 0) {
+      const [pinA, pinB] = this.pinnedMatchup
+      const remaining = entrants.filter((p) => p.id !== pinA.id && p.id !== pinB.id)
+      pairs = [[pinA, pinB], ...pairAvoidingSameCountry(remaining)]
+    } else {
+      pairs = pairAvoidingSameCountry(entrants)
+    }
+
     const half = Math.ceil(pairs.length / 2)
 
     this.roundSlots = []
@@ -386,7 +410,7 @@ export class TournamentEngine {
 
   public getCurrentBout(): ScheduledBout {
     if (!this.activeBout) {
-      this.reset(this.format, this.fullRoster)
+      this.reset(this.format, this.fullRoster, this.pinnedMatchup)
     }
     return this.activeBout!
   }
@@ -405,7 +429,6 @@ export class TournamentEngine {
       winRec.streak++
       winRec.lossStreak = 0
 
-      // Promote on 2-win streak
       if (winRec.streak >= 2 && winnerParticipant.tier !== 'premier') {
         const nextTier = promoteTier(winnerParticipant.tier)
         winnerParticipant.tier = nextTier
@@ -422,7 +445,6 @@ export class TournamentEngine {
         loseRec.eliminated = true
       }
 
-      // Relegate on 2 consecutive losses
       if (loseRec.lossStreak >= 2 && loserParticipant.tier !== 'junior') {
         const nextTier = relegateTier(loserParticipant.tier)
         loserParticipant.tier = nextTier
