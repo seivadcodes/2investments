@@ -12,7 +12,7 @@ import {
 } from './tournamentEngine'
 
 // ============================================================================
-// 1. LIVE COMBAT TUNING KNOBS (Tweak pacing, ranges, stamina & AI here)
+// 1. LIVE COMBAT TUNING KNOBS
 // ============================================================================
 export const COMBAT_TUNING = {
   canvasY: 0.25,
@@ -23,13 +23,11 @@ export const COMBAT_TUNING = {
   postFightCardDelaySec: 1.35,
   minBodySeparationM: 0.72,
 
-  // Range Bands (torso-to-torso meters)
   clinchMaxM: 0.94,
   punchMaxM: 1.16,
   kickMinM: 1.06,
   kickMaxM: 1.62,
 
-  // Facing, Reach & Anti-Deadlock Gates
   maxAttackAngleRad: 0.48,
   maxNeutralStateSec: 1.35,
   forceAttackAfterSec: 1.6,
@@ -38,7 +36,6 @@ export const COMBAT_TUNING = {
   basePunchExtendM: 0.16,
   shortPunchExtraExtendM: 0.14,
 
-  // AI Reaction & Defense
   baseReactionDelaySec: 0.15,
   blockChipDamageMult: 0.22,
   counterWindowSec: 0.32,
@@ -46,7 +43,6 @@ export const COMBAT_TUNING = {
   whiffPunishChance: 0.75,
   mirrorAttackChance: 0.15,
 
-  // Foot-Pinned Locomotion Cadence
   walkCadence: 1.26,
   retreatCadence: 0.95,
   strafeCadence: 1.12,
@@ -175,6 +171,7 @@ export interface FighterAgent {
   followUpTimer: number
   exchangeCount: number
   hitWindowsUsed: Set<number>
+  swingWindowsPlayed: Set<number>
   knockdownState: 'none' | 'falling' | 'down' | 'standing'
   knockdownTimer: number
   knockdownClip: ArenaClip | null
@@ -543,6 +540,7 @@ export function assignAction(
   f.actionTime = 0
   f.loopClip = Boolean(opts.loopClip)
   f.hitWindowsUsed.clear()
+  f.swingWindowsPlayed.clear()
   f.actionCounter++
 
   if (intent === 'attack' && clip?.strikeSpec) {

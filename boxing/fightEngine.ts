@@ -9,6 +9,7 @@ import { applyClipPose, fetchAllArenaClips } from './clipPlayer'
 import { ArenaRecorder } from './arenaRecorder'
 import { CameraMode, DirectorBot, EnvPresetKey } from './directorBot'
 import { TournamentEngine, TournamentFormat } from './tournamentEngine'
+import { ArenaAudio } from './fightEngineAudio'
 import {
   assignAction,
   buildCatalog,
@@ -42,6 +43,7 @@ export class FightEngine {
   private renderer: THREE.WebGLRenderer
   private scene: THREE.Scene
   private camera: THREE.PerspectiveCamera
+  public readonly audio: ArenaAudio
   private director: DirectorBot
   private recorder: ArenaRecorder
   private engine: TournamentEngine
@@ -64,6 +66,7 @@ export class FightEngine {
   private hitStopTimer = 0
   private slowMoTimer = 0
   private boutEndTimer = 0
+  private postResultSoundPlayed = false
   private clashCooldown = 0
   private cutIndex = 0
   private statusText = ''
@@ -112,6 +115,8 @@ export class FightEngine {
     this.camera.position.set(0, 2.2, 3.8)
     this.scene.add(this.camera)
 
+    this.audio = new ArenaAudio(callbacks.onAudioUnlock)
+
     this.director = new DirectorBot({
       scene: this.scene,
       camera: this.camera,
@@ -119,6 +124,7 @@ export class FightEngine {
       canvasY: COMBAT_TUNING.canvasY,
       arenaRadius: COMBAT_TUNING.arenaRadius,
       initialEnv,
+      audio: this.audio,
       onAudioUnlock: callbacks.onAudioUnlock,
       onImpactFlash: callbacks.onImpactFlash,
     })
@@ -126,8 +132,8 @@ export class FightEngine {
     this.recorder = new ArenaRecorder({
       renderer: this.renderer,
       camera: this.camera,
-      getAudioStream: this.director.getAudioStream,
-      ensureAudio: this.director.ensureAudio,
+      getAudioStream: this.audio.getStream,
+      ensureAudio: this.audio.ensureAudio,
       isPlaying: () => this.playing,
       setPlaying: (val) => {
         this.playing = val
@@ -170,6 +176,9 @@ export class FightEngine {
       onSlowMo: (sec) => {
         this.slowMoTimer = sec
       },
+      onEvade: () => {
+        this.audio.playEvade()
+      },
       onKnockout: (winner, loser, finishingMove) => {
         if (this.pendingResult) return
         winner.streak++
@@ -177,6 +186,8 @@ export class FightEngine {
         this.pendingResult = { winner, loser }
         this.slowMoTimer = 1.65
         this.boutEndTimer = COMBAT_TUNING.boutEndTotalSec
+        this.postResultSoundPlayed = false
+        this.audio.playBell('ko')
         this.statusText = `WRC KO! ${winner.profile.archetype.name} ADVANCES!`
       },
     }
@@ -208,10 +219,23 @@ export class FightEngine {
     return this.catalog.all.length
   }
 
-  public setPlaying(val: boolean) { this.playing = val }
-  public setSetupOpen(val: boolean) { this.setupOpen = val; this.syncHudNow() }
-  public setAudioEnabled(val: boolean) { this.director.setAudioEnabled(val) }
-  public setPlaybackSpeed(speed: number) { this.playbackSpeed = speed; this.director.setPlaybackSpeed(speed) }
+  public setPlaying(val: boolean) {
+    if (val && !this.playing && this.preFightTimer > 0 && !this.setupOpen) {
+      this.audio.playCardSlam('intro')
+    }
+    this.playing = val
+  }
+
+  public setSetupOpen(val: boolean) {
+    if (!val && this.setupOpen && this.preFightTimer > 0) {
+      this.audio.playCardSlam('intro')
+    }
+    this.setupOpen = val
+    this.syncHudNow()
+  }
+
+  public setAudioEnabled(val: boolean) { this.audio.setEnabled(val) }
+  public setPlaybackSpeed(speed: number) { this.playbackSpeed = speed; this.audio.setPlaybackSpeed(speed) }
   public setCameraMode(mode: CameraMode) { this.cameraMode = mode }
   public setEnvironment(env: EnvPresetKey) {
     if (this.envKey === env) return
@@ -240,7 +264,7 @@ export class FightEngine {
     this.mount.innerHTML = ''
   }
 
-  private unlockAudio = () => this.director.ensureAudio()
+  private unlockAudio = () => this.audio.ensureAudio()
   private onResize = () => {
     if (!this.recorder.isRecording) this.recorder.restoreViewportResolution()
   }
@@ -288,6 +312,7 @@ export class FightEngine {
       followUpTimer: 0,
       exchangeCount: 0,
       hitWindowsUsed: new Set(),
+      swingWindowsPlayed: new Set(),
       knockdownState: 'none',
       knockdownTimer: 0,
       knockdownClip: null,
@@ -312,10 +337,15 @@ export class FightEngine {
     this.preFightTimer = COMBAT_TUNING.preFightSec
     this.roundTime = 0
     this.boutEndTimer = 0
+    this.postResultSoundPlayed = false
     this.slowMoTimer = 0
     this.pendingResult = null
     this.finishingMoveName = 'KNOCKOUT STRIKE'
     this.director.reset()
+
+    if (!this.setupOpen) {
+      this.audio.playCardSlam('intro')
+    }
 
     const heroStreak =
       prevHero?.profile.id === nextA.id
@@ -381,6 +411,7 @@ export class FightEngine {
     f.noAttackTimer = f.intent === 'attack' ? 0 : f.noAttackTimer + simDt
 
     if (this.boutEndTimer <= 0) {
+      const prevIntent = f.intent
       const interrupted = tryReactiveInterrupt(
         f,
         opp,
@@ -396,6 +427,9 @@ export class FightEngine {
           f.actionTime >= f.actionDuration)
       ) {
         decideNextTacticalAction(f, opp, geom.dist, geom.desiredYaw, geom.angleErr, this.catalog)
+      }
+      if (prevIntent !== 'block' && f.intent === 'block') {
+        this.audio.playServo('up')
       }
     } else if (f.intent !== 'idle') {
       assignAction(f, 'idle', this.catalog.idles[0] ?? null, { duration: 1.5, loopClip: true })
@@ -437,6 +471,19 @@ export class FightEngine {
         ? (f.actionTime % clipSpan) / clipSpan
         : THREE.MathUtils.clamp(f.actionTime / clipSpan, 0, 1)
       stanceFoot = applyClipPose(f.rig, u, f.activeClip, blendRate, f.stanceSign)
+
+      // Fire air-cut whoosh sound on every strike window (hits AND misses)
+      if (f.intent === 'attack' && f.activeStrikeSpec) {
+        const spec = f.activeStrikeSpec
+        const kind = spec.isKick ? 'kick' : spec.severity === 'light' ? 'jab' : 'heavy'
+        spec.windows.forEach(([wStart], idx) => {
+          const triggerU = Math.max(0.02, wStart - 0.08)
+          if (!f.swingWindowsPlayed.has(idx) && u >= triggerU) {
+            f.swingWindowsPlayed.add(idx)
+            this.audio.playSwingWhoosh(kind)
+          }
+        })
+      }
 
       const maxHipXZ = f.activeStrikeSpec?.isKick ? 1.25 : 0.88
       const hDist = Math.hypot(f.rig.hips.position.x, f.rig.hips.position.z)
@@ -606,6 +653,9 @@ export class FightEngine {
     } else if (this.playing && !this.setupOpen) {
       if (this.preFightTimer > 0) {
         this.preFightTimer = Math.max(0, this.preFightTimer - rawDt)
+        if (this.preFightTimer === 0) {
+          this.audio.playBell('start')
+        }
       } else {
         const timeScale = this.slowMoTimer > 0 ? 0.28 : 1.0
         if (this.slowMoTimer > 0) this.slowMoTimer = Math.max(0, this.slowMoTimer - rawDt)
@@ -615,6 +665,11 @@ export class FightEngine {
 
         if (this.boutEndTimer > 0) {
           this.boutEndTimer -= rawDt
+          const postCardWindow = COMBAT_TUNING.boutEndTotalSec - COMBAT_TUNING.postFightCardDelaySec
+          if (!this.postResultSoundPlayed && this.boutEndTimer <= postCardWindow && this.boutEndTimer > 0) {
+            this.postResultSoundPlayed = true
+            this.audio.playCardSlam('result')
+          }
           if (this.boutEndTimer <= 0) this.commitBoutOutcomeAndNext()
         }
       }

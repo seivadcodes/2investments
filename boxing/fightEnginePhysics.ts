@@ -22,6 +22,7 @@ export interface CombatPhysicsHooks {
   onCut: () => void
   onStatus: (text: string) => void
   onSlowMo: (sec: number) => void
+  onEvade?: () => void
   onKnockout: (winner: FighterAgent, loser: FighterAgent, finishingMove: string) => void
 }
 
@@ -63,7 +64,6 @@ export function resolveBodySeparation(a: FighterAgent, b: FighterAgent) {
   a.rig.root.updateMatrixWorld(true)
   b.rig.root.updateMatrixWorld(true)
 
-  // If one fighter is knocked down, push the standing fighter clear of hips, chest & head
   if (a.knockdownState !== 'none' && b.knockdownState === 'none') {
     pushStandingClearOfDowned(b, a)
     return
@@ -292,6 +292,7 @@ export function checkStrikeHit(
       }
 
       if (defender.knockdownState === 'none' && defender.intent === 'dodge') {
+        hooks.onEvade?.()
         hooks.onStatus(`${defender.profile.archetype.name} EVADES!`)
         return
       }
@@ -380,7 +381,6 @@ export function triggerKnockdown(defender: FighterAgent, catalog: ClipCatalog) {
   defender.activeStrikeSpec = undefined
 }
 
-/** Keeps downed fighter's head, torso & limbs strictly inside the 8 octagon walls. */
 function keepDownedBodyInsideCage(f: FighterAgent) {
   f.rig.root.updateMatrixWorld(true)
   const limit = WALL_APOTHEM - 0.18
