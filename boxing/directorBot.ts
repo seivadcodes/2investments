@@ -129,15 +129,19 @@ export interface DirectorUpdateState {
   winnerSide?: 'hero' | 'rival' | null
 }
 
-interface SparkParticle {
-  mesh: THREE.Mesh
+interface SparkSlot {
+  active: boolean
+  isHot: boolean
+  pos: THREE.Vector3
   vel: THREE.Vector3
   life: number
 }
 
-interface ArmorShard {
-  mesh: THREE.Mesh
+interface ShardSlot {
+  active: boolean
+  pos: THREE.Vector3
   vel: THREE.Vector3
+  rot: THREE.Euler
   rotVel: THREE.Vector3
   life: number
 }
@@ -148,6 +152,10 @@ interface ScorchEntry {
   baseHeadColors: THREE.Color[]
   baseBodyColors: THREE.Color[]
 }
+
+const MAX_HOT_SPARKS = 140
+const MAX_ARC_SPARKS = 70
+const MAX_SHARDS = 36
 
 function createWrcMatTexture(): THREE.CanvasTexture {
   const size = 1024
@@ -291,33 +299,23 @@ export class DirectorBot {
   private floorSurfaceY: number
   private arenaRadius: number
 
-  // Shared Audio Engine
   public readonly audio: ArenaAudio
   private onImpactFlash?: (alpha: number) => void
 
-  // FX Pools
-  private sparks: SparkParticle[] = []
-  private sparkGeo = new THREE.BoxGeometry(0.014, 0.014, 0.065)
-  private hotSparkMat = new THREE.MeshStandardMaterial({
-    color: 0xfef08a,
-    emissive: 0xf97316,
-    emissiveIntensity: 3.8,
-    roughness: 0.1,
-  })
-  private arcSparkMat = new THREE.MeshStandardMaterial({
-    color: 0xe0f2fe,
-    emissive: 0x38bdf8,
-    emissiveIntensity: 3.4,
-    roughness: 0.1,
-  })
+  // Pre-allocated InstancedMesh FX Pools (zero runtime Mesh/scene churn)
+  private hotSparkMesh: THREE.InstancedMesh
+  private arcSparkMesh: THREE.InstancedMesh
+  private hotSparks: SparkSlot[] = []
+  private arcSparks: SparkSlot[] = []
+  private hotCursor = 0
+  private arcCursor = 0
 
-  private armorShards: ArmorShard[] = []
-  private shardGeo = new THREE.BoxGeometry(0.065, 0.018, 0.045)
-  private shardMat = new THREE.MeshStandardMaterial({
-    color: 0xcbd5e1,
-    roughness: 0.2,
-    metalness: 0.92,
-  })
+  private shardMesh: THREE.InstancedMesh
+  private shards: ShardSlot[] = []
+  private shardCursor = 0
+
+  private _dummy = new THREE.Object3D()
+  private _zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0)
 
   private oilSplatters: THREE.Mesh[] = []
   private oilIdx = 0
@@ -397,8 +395,8 @@ export class DirectorBot {
     this.mainOverhead = new THREE.SpotLight(0xf8fafc, 58, 34, Math.PI / 3.4, 0.45, 1.1)
     this.mainOverhead.position.set(0, 8.8, 0)
     this.mainOverhead.castShadow = true
-    this.mainOverhead.shadow.mapSize.set(2048, 2048)
-    this.mainOverhead.shadow.bias = -0.0004
+    this.mainOverhead.shadow.mapSize.set(1024, 1024)
+    this.mainOverhead.shadow.bias = -0.0005
     this.scene.add(this.mainOverhead)
 
     this.rimLightA = new THREE.SpotLight(0xdc2626, 32, 26, Math.PI / 3, 0.55, 1.2)
@@ -408,6 +406,73 @@ export class DirectorBot {
     this.rimLightB = new THREE.SpotLight(0x38bdf8, 28, 26, Math.PI / 3, 0.55, 1.2)
     this.rimLightB.position.set(6.5, 4.5, -6.5)
     this.scene.add(this.rimLightB)
+
+    // Initialize InstancedMesh FX pools
+    const sparkGeo = new THREE.BoxGeometry(0.014, 0.014, 0.065)
+    const hotSparkMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf97316,
+      emissiveIntensity: 3.8,
+      roughness: 0.1,
+    })
+    const arcSparkMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 3.4,
+      roughness: 0.1,
+    })
+
+    this.hotSparkMesh = new THREE.InstancedMesh(sparkGeo, hotSparkMat, MAX_HOT_SPARKS)
+    this.hotSparkMesh.frustumCulled = false
+    this.hotSparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    for (let i = 0; i < MAX_HOT_SPARKS; i++) {
+      this.hotSparkMesh.setMatrixAt(i, this._zeroMatrix)
+      this.hotSparks.push({
+        active: false,
+        isHot: true,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        life: 0,
+      })
+    }
+    this.scene.add(this.hotSparkMesh)
+
+    this.arcSparkMesh = new THREE.InstancedMesh(sparkGeo, arcSparkMat, MAX_ARC_SPARKS)
+    this.arcSparkMesh.frustumCulled = false
+    this.arcSparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    for (let i = 0; i < MAX_ARC_SPARKS; i++) {
+      this.arcSparkMesh.setMatrixAt(i, this._zeroMatrix)
+      this.arcSparks.push({
+        active: false,
+        isHot: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        life: 0,
+      })
+    }
+    this.scene.add(this.arcSparkMesh)
+
+    const shardGeo = new THREE.BoxGeometry(0.065, 0.018, 0.045)
+    const shardMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      roughness: 0.2,
+      metalness: 0.92,
+    })
+    this.shardMesh = new THREE.InstancedMesh(shardGeo, shardMat, MAX_SHARDS)
+    this.shardMesh.frustumCulled = false
+    this.shardMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    for (let i = 0; i < MAX_SHARDS; i++) {
+      this.shardMesh.setMatrixAt(i, this._zeroMatrix)
+      this.shards.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        rot: new THREE.Euler(),
+        rotVel: new THREE.Vector3(),
+        life: 0,
+      })
+    }
+    this.scene.add(this.shardMesh)
 
     this.buildArenaCage()
     this.initOilPool()
@@ -613,6 +678,10 @@ export class DirectorBot {
     })
   }
 
+  public unregisterFighter(rig: BoxerRig) {
+    this.scorchRegistry.delete(rig)
+  }
+
   public applyDamage(rig: BoxerRig, headDamage: number, bodyDamage: number) {
     const entry = this.scorchRegistry.get(rig)
     if (!entry) return
@@ -637,7 +706,6 @@ export class DirectorBot {
     this.impactFocusTimer = severity === 'crushing' ? 0.85 : severity === 'heavy' ? 0.45 : 0
     if (severity === 'crushing') this.camRoll = (Math.random() > 0.5 ? 1 : -1) * 0.065
 
-    // Controlled shake & punch-zoom so hits feel brutal without blurring the fight
     if (severity === 'crushing') {
       this.camShake = 0.14
       this.camPunchZoom = 4.2
@@ -661,8 +729,12 @@ export class DirectorBot {
   }
 
   public reset() {
-    for (const sh of this.armorShards) this.scene.remove(sh.mesh)
-    this.armorShards.length = 0
+    for (let i = 0; i < MAX_SHARDS; i++) {
+      this.shards[i].active = false
+      this.shardMesh.setMatrixAt(i, this._zeroMatrix)
+    }
+    this.shardMesh.instanceMatrix.needsUpdate = true
+
     for (const oil of this.oilSplatters) oil.visible = false
     this.oilIdx = 0
     this.autoShotHoldTimer = 0
@@ -682,50 +754,77 @@ export class DirectorBot {
       this.onImpactFlash?.(0)
     }
 
-    for (let i = this.sparks.length - 1; i >= 0; i--) {
-      const sp = this.sparks[i]
+    this.stepSparkPool(this.hotSparks, this.hotSparkMesh, rawDt)
+    this.stepSparkPool(this.arcSparks, this.arcSparkMesh, rawDt)
+    this.stepShardPool(rawDt)
+
+    this.updateCamera(rawDt, t, state)
+  }
+
+  private stepSparkPool(slots: SparkSlot[], mesh: THREE.InstancedMesh, rawDt: number) {
+    let dirty = false
+    for (let i = 0; i < slots.length; i++) {
+      const sp = slots[i]
+      if (!sp.active) continue
+      dirty = true
       sp.life -= rawDt
+      if (sp.life <= 0) {
+        sp.active = false
+        mesh.setMatrixAt(i, this._zeroMatrix)
+        continue
+      }
       sp.vel.y -= 14.0 * rawDt
-      sp.mesh.position.addScaledVector(sp.vel, rawDt)
-      sp.mesh.lookAt(
-        sp.mesh.position.x + sp.vel.x,
-        sp.mesh.position.y + sp.vel.y,
-        sp.mesh.position.z + sp.vel.z
-      )
-      if (sp.mesh.position.y <= this.floorSurfaceY + 0.008) {
-        sp.mesh.position.y = this.floorSurfaceY + 0.008
+      sp.pos.addScaledVector(sp.vel, rawDt)
+      if (sp.pos.y <= this.floorSurfaceY + 0.008) {
+        sp.pos.y = this.floorSurfaceY + 0.008
         sp.vel.y = Math.abs(sp.vel.y) * 0.45
         sp.vel.x *= 0.72
         sp.vel.z *= 0.72
       }
-      if (sp.life <= 0) {
-        this.scene.remove(sp.mesh)
-        this.sparks.splice(i, 1)
-      }
+      this._dummy.position.copy(sp.pos)
+      this._dummy.lookAt(
+        sp.pos.x + sp.vel.x,
+        sp.pos.y + sp.vel.y,
+        sp.pos.z + sp.vel.z
+      )
+      this._dummy.scale.set(1, 1, 1)
+      this._dummy.updateMatrix()
+      mesh.setMatrixAt(i, this._dummy.matrix)
     }
+    if (dirty) mesh.instanceMatrix.needsUpdate = true
+  }
 
-    for (let i = this.armorShards.length - 1; i >= 0; i--) {
-      const sh = this.armorShards[i]
+  private stepShardPool(rawDt: number) {
+    let dirty = false
+    for (let i = 0; i < this.shards.length; i++) {
+      const sh = this.shards[i]
+      if (!sh.active) continue
+      dirty = true
       sh.life -= rawDt
+      if (sh.life <= 0) {
+        sh.active = false
+        this.shardMesh.setMatrixAt(i, this._zeroMatrix)
+        continue
+      }
       sh.vel.y -= 15.2 * rawDt
-      sh.mesh.position.addScaledVector(sh.vel, rawDt)
-      sh.mesh.rotation.x += sh.rotVel.x * rawDt
-      sh.mesh.rotation.y += sh.rotVel.y * rawDt
-      sh.mesh.rotation.z += sh.rotVel.z * rawDt
-      if (sh.mesh.position.y <= this.floorSurfaceY + 0.02) {
-        sh.mesh.position.y = this.floorSurfaceY + 0.02
+      sh.pos.addScaledVector(sh.vel, rawDt)
+      sh.rot.x += sh.rotVel.x * rawDt
+      sh.rot.y += sh.rotVel.y * rawDt
+      sh.rot.z += sh.rotVel.z * rawDt
+      if (sh.pos.y <= this.floorSurfaceY + 0.02) {
+        sh.pos.y = this.floorSurfaceY + 0.02
         sh.vel.y = Math.abs(sh.vel.y) * 0.38
         sh.vel.x *= 0.65
         sh.vel.z *= 0.65
         sh.rotVel.multiplyScalar(0.6)
       }
-      if (sh.life <= 0) {
-        this.scene.remove(sh.mesh)
-        this.armorShards.splice(i, 1)
-      }
+      this._dummy.position.copy(sh.pos)
+      this._dummy.rotation.copy(sh.rot)
+      this._dummy.scale.set(1, 1, 1)
+      this._dummy.updateMatrix()
+      this.shardMesh.setMatrixAt(i, this._dummy.matrix)
     }
-
-    this.updateCamera(rawDt, t, state)
+    if (dirty) this.shardMesh.instanceMatrix.needsUpdate = true
   }
 
   private updateCamera(rawDt: number, t: number, state: DirectorUpdateState) {
@@ -778,7 +877,6 @@ export class DirectorBot {
       return
     }
 
-    // Smoothly track the line of action so circling never whips the camera
     const rawRingAngle = Math.atan2(
       this._hipsA.z - this._hipsB.z,
       this._hipsA.x - this._hipsB.x
@@ -788,9 +886,6 @@ export class DirectorBot {
       this.smoothedRingAngle + angleDiff * (1 - Math.exp(-2.8 * rawDt))
     )
 
-    // ------------------------------------------------------------------
-    // BROADCAST SWITCHER LOGIC (Hard cuts on real events, 180° rule locked)
-    // ------------------------------------------------------------------
     let triggerHardCut = false
     const setShot = (next: typeof this.activeAutoShot) => {
       if (this.activeAutoShot !== next) {
@@ -813,7 +908,6 @@ export class DirectorBot {
           setShot('ko_orbit')
         }
       } else {
-        // Active combat: cut cleanly on heavy exchanges or every 3.5-5.5s
         const newHit = cutIndex !== this.lastCutIndex
         if (newHit) this.lastCutIndex = cutIndex
 
@@ -826,7 +920,6 @@ export class DirectorBot {
           this.autoShotHoldTimer >= 5.2
 
         if (shouldCut) {
-          // Stay strictly on the +side of the 180° line (Hero stays Left, Rival stays Right)
           if (fighterSep < 1.15 && this.activeAutoShot !== 'tight_pocket') {
             setShot('tight_pocket')
           } else if (isHeavyAttack && this.activeAutoShot !== 'low_power') {
@@ -845,9 +938,7 @@ export class DirectorBot {
       }
     }
 
-    // Dynamic pullback so both fighters stay framed with breathing room
     const distPad = Math.max(0, fighterSep - 1.05) * 0.65
-    // Subtle handheld operator breathing (feels like a real camera operator)
     const breatheX = Math.sin(t * 1.1) * 0.04
     const breatheY = Math.cos(t * 0.85) * 0.03
     let targetFov = 38
@@ -885,9 +976,7 @@ export class DirectorBot {
       )
       this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 0.85, this._midPoint.z)
     } else {
-      // AUTO BROADCAST RIGS (All on the same side of the 180° line)
       if (this.activeAutoShot === 'staredown') {
-        // Cinematic pre-fight dolly-in
         const a = this.smoothedRingAngle + Math.PI * 0.5
         const r = Math.max(2.6, 3.8 - this.autoShotHoldTimer * 0.45)
         targetFov = 34
@@ -898,7 +987,6 @@ export class DirectorBot {
         )
         this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.22, this._midPoint.z)
       } else if (this.activeAutoShot === 'ko_orbit') {
-        // Bullet-time low orbit around the falling fighter / impact
         this.koOrbitAngle += rawDt * 0.55
         const focus =
           downSide === 'hero' ? this._hipsA : downSide === 'rival' ? this._hipsB : this._midPoint
@@ -911,7 +999,6 @@ export class DirectorBot {
         )
         this.desiredLookAt.set(focus.x, this.floorSurfaceY + 0.68, focus.z)
       } else if (this.activeAutoShot === 'victory') {
-        // Hero push-in on the standing winner
         const winnerPos = winnerSide === 'hero' ? this._hipsA : this._hipsB
         const a = this.smoothedRingAngle + 1.35
         const r = Math.max(2.1, 2.9 - this.autoShotHoldTimer * 0.25)
@@ -923,7 +1010,6 @@ export class DirectorBot {
         )
         this.desiredLookAt.set(winnerPos.x, this.floorSurfaceY + 1.28, winnerPos.z)
       } else if (this.activeAutoShot === 'master') {
-        // Classic HBO/UFC Broadcast Master (clean side profile, readable footwork)
         const a = this.smoothedRingAngle + Math.PI * 0.5
         const r = 3.55 + distPad
         targetFov = 38 - this.camPunchZoom * 0.55
@@ -934,7 +1020,6 @@ export class DirectorBot {
         )
         this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.12, this._midPoint.z)
       } else if (this.activeAutoShot === 'tight_pocket') {
-        // Tight 3/4 Exchange Cam (long lens compression, makes punches feel brutal)
         const a = this.smoothedRingAngle + 1.18
         const r = 2.85 + distPad * 0.75
         targetFov = 33 - this.camPunchZoom * 0.75
@@ -945,7 +1030,6 @@ export class DirectorBot {
         )
         this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.16, this._midPoint.z)
       } else if (this.activeAutoShot === 'low_power') {
-        // Canvas-level heroic angle (makes the bots look massive)
         const a = this.smoothedRingAngle + 1.92
         const r = 2.95 + distPad * 0.8
         targetFov = 36 - this.camPunchZoom * 0.8
@@ -956,7 +1040,6 @@ export class DirectorBot {
         )
         this.desiredLookAt.set(this._midPoint.x, this.floorSurfaceY + 1.18, this._midPoint.z)
       } else {
-        // High-corner tactical crane
         const a = this.smoothedRingAngle + 1.28
         const r = 4.05 + distPad
         targetFov = 40 - this.camPunchZoom * 0.45
@@ -969,12 +1052,10 @@ export class DirectorBot {
       }
     }
 
-    // Subtle look-at pull toward the actual impact point right after a heavy hit
     if (this.impactFocusTimer > 0 && cameraMode === 'auto') {
       this.desiredLookAt.lerp(this.lastImpactPos, 0.25)
     }
 
-    // HARD CUT on camera switch; smooth operator tracking within the same shot
     if (triggerHardCut) {
       this.currentCamPos.copy(this.desiredCamPos)
       this.currentLookAt.copy(this.desiredLookAt)
@@ -1001,7 +1082,6 @@ export class DirectorBot {
 
     this.camera.lookAt(this.currentLookAt)
 
-    // Brief Dutch-tilt snap on crushing impacts
     if (Math.abs(this.camRoll) > 0.0005) {
       this.camera.rotateZ(this.camRoll)
       this.camRoll *= Math.pow(0.004, rawDt)
@@ -1014,31 +1094,32 @@ export class DirectorBot {
   private spawnSparks(pos: THREE.Vector3, dir: THREE.Vector3, severity: ImpactSeverity) {
     const count =
       severity === 'crushing'
-        ? 50
+        ? 44
         : severity === 'heavy'
-          ? 28
+          ? 24
           : severity === 'clash'
-            ? 24
+            ? 20
             : severity === 'blocked'
-              ? 18
-              : 12
+              ? 14
+              : 10
+    const baseSpeed = severity === 'crushing' ? 7.0 : 4.5
+    const spread = severity === 'crushing' ? 6.4 : 4.2
+
     for (let i = 0; i < count; i++) {
       const isHot = severity === 'clash' ? i % 2 === 0 : i % 4 !== 0
-      const mesh = new THREE.Mesh(this.sparkGeo, isHot ? this.hotSparkMat : this.arcSparkMat)
-      mesh.position.copy(pos)
-      const spread = severity === 'crushing' ? 6.4 : 4.2
-      const vel = dir
-        .clone()
-        .multiplyScalar((severity === 'crushing' ? 7.0 : 4.5) + Math.random() * 2.8)
-        .add(
-          new THREE.Vector3(
-            (Math.random() - 0.5) * spread,
-            1.1 + Math.random() * 3.2,
-            (Math.random() - 0.5) * spread
-          )
-        )
-      this.scene.add(mesh)
-      this.sparks.push({ mesh, vel, life: 0.26 + Math.random() * 0.24 })
+      const slot = isHot
+        ? this.hotSparks[this.hotCursor++ % MAX_HOT_SPARKS]
+        : this.arcSparks[this.arcCursor++ % MAX_ARC_SPARKS]
+
+      slot.active = true
+      slot.pos.copy(pos)
+      const spd = baseSpeed + Math.random() * 2.8
+      slot.vel.set(
+        dir.x * spd + (Math.random() - 0.5) * spread,
+        dir.y * spd + 1.1 + Math.random() * 3.2,
+        dir.z * spd + (Math.random() - 0.5) * spread
+      )
+      slot.life = 0.24 + Math.random() * 0.22
     }
 
     if (severity === 'heavy' || severity === 'crushing') {
@@ -1047,26 +1128,22 @@ export class DirectorBot {
   }
 
   private spawnArmorShard(origin: THREE.Vector3, dir: THREE.Vector3) {
-    const mesh = new THREE.Mesh(this.shardGeo, this.shardMat)
-    mesh.position.copy(origin)
-    mesh.castShadow = true
-    const vel = dir
-      .clone()
-      .multiplyScalar(4.0 + Math.random() * 1.8)
-      .add(
-        new THREE.Vector3(
-          (Math.random() - 0.5) * 2.2,
-          2.6 + Math.random() * 1.4,
-          (Math.random() - 0.5) * 2.2
-        )
-      )
-    const rotVel = new THREE.Vector3(
+    const slot = this.shards[this.shardCursor++ % MAX_SHARDS]
+    slot.active = true
+    slot.pos.copy(origin)
+    const spd = 4.0 + Math.random() * 1.8
+    slot.vel.set(
+      dir.x * spd + (Math.random() - 0.5) * 2.2,
+      dir.y * spd + 2.6 + Math.random() * 1.4,
+      dir.z * spd + (Math.random() - 0.5) * 2.2
+    )
+    slot.rot.set(0, 0, 0)
+    slot.rotVel.set(
       (Math.random() - 0.5) * 30,
       (Math.random() - 0.5) * 30,
       (Math.random() - 0.5) * 30
     )
-    this.scene.add(mesh)
-    this.armorShards.push({ mesh, vel, rotVel, life: 1.7 })
+    slot.life = 1.6
   }
 
   private leaveOilSplatter(x: number, z: number, scale: number) {

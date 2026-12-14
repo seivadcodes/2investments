@@ -12,6 +12,7 @@ const portraitCache = new Map<string, string>()
 const pendingCallbacks = new Map<string, ((url: string) => void)[]>()
 const renderQueue: QueueItem[] = []
 let queueRunning = false
+let queuePaused = false
 
 let sharedRenderer: THREE.WebGLRenderer | null = null
 let sharedScene: THREE.Scene | null = null
@@ -21,6 +22,13 @@ const TIER_BADGE_STYLES: Record<LeagueTier, { bg: string; text: string; label: s
   premier: { bg: '#d97706', text: '#fef3c7', label: 'PREMIER' },
   qualifier: { bg: '#0284c7', text: '#e0f2fe', label: 'QUALIFIER' },
   junior: { bg: '#15803d', text: '#dcfce7', label: 'JUNIOR' },
+}
+
+export function setPortraitQueuePaused(paused: boolean) {
+  queuePaused = paused
+  if (!paused && renderQueue.length > 0 && !queueRunning) {
+    void drainPortraitQueue()
+  }
 }
 
 function ensurePortraitRig() {
@@ -33,11 +41,10 @@ function ensurePortraitRig() {
   }
 
   const renderer = new THREE.WebGLRenderer({
-    antialias: true,
-    alpha: true,
-    preserveDrawingBuffer: true,
+    antialias: false,
+    alpha: false,
   })
-  renderer.setSize(180, 180)
+  renderer.setSize(128, 128)
   renderer.setPixelRatio(1)
   renderer.toneMapping = THREE.ACESFilmicToneMapping
 
@@ -71,7 +78,7 @@ function compositePortraitWithBadges(
   participant: Participant,
   flagCanvas?: HTMLCanvasElement
 ): string {
-  const size = 180
+  const size = 128
   const out = document.createElement('canvas')
   out.width = size
   out.height = size
@@ -86,31 +93,31 @@ function compositePortraitWithBadges(
   ctx.fillRect(0, size * 0.65, size, size * 0.35)
 
   if (flagCanvas) {
-    const fw = 40
-    const fh = 30
+    const fw = 30
+    const fh = 22
     ctx.fillStyle = 'rgba(0, 0, 0, 0.6)'
-    ctx.fillRect(7, 7, fw + 2, fh + 2)
-    ctx.drawImage(flagCanvas, 8, 8, fw, fh)
+    ctx.fillRect(5, 5, fw + 2, fh + 2)
+    ctx.drawImage(flagCanvas, 6, 6, fw, fh)
   }
 
   const codeTag = `${participant.countryCode}-${String(participant.squadNumber).padStart(2, '0')}`
-  ctx.font = '800 12px Arial, sans-serif'
+  ctx.font = '800 10px Arial, sans-serif'
   ctx.fillStyle = '#f8fafc'
   ctx.textAlign = 'left'
   ctx.textBaseline = 'bottom'
-  ctx.fillText(codeTag, 8, size - 7)
+  ctx.fillText(codeTag, 6, size - 5)
 
   const tierStyle = TIER_BADGE_STYLES[participant.tier] ?? TIER_BADGE_STYLES.premier
-  ctx.font = '800 10px Arial, sans-serif'
+  ctx.font = '800 8px Arial, sans-serif'
   const textW = ctx.measureText(tierStyle.label).width
-  const pillW = textW + 12
-  const pillH = 18
-  const px = size - pillW - 6
-  const py = size - pillH - 6
+  const pillW = textW + 8
+  const pillH = 14
+  const px = size - pillW - 5
+  const py = size - pillH - 5
 
   ctx.fillStyle = tierStyle.bg
   ctx.beginPath()
-  ctx.roundRect(px, py, pillW, pillH, 4)
+  ctx.roundRect(px, py, pillW, pillH, 3)
   ctx.fill()
 
   ctx.fillStyle = tierStyle.text
@@ -118,14 +125,19 @@ function compositePortraitWithBadges(
   ctx.textBaseline = 'middle'
   ctx.fillText(tierStyle.label, px + pillW / 2, py + pillH / 2 + 0.5)
 
-  return out.toDataURL('image/png')
+  return out.toDataURL('image/webp', 0.85)
 }
 
 async function drainPortraitQueue() {
-  if (queueRunning) return
+  if (queueRunning || queuePaused) return
   queueRunning = true
 
   while (renderQueue.length > 0) {
+    if (queuePaused) {
+      queueRunning = false
+      return
+    }
+
     const item = renderQueue.shift()!
     const { participant, cacheKey } = item
 
@@ -148,7 +160,12 @@ async function drainPortraitQueue() {
       // Fallback without flag
     }
 
-    // Yield one animation frame per portrait so WebGL & UI never stall
+    if (queuePaused) {
+      renderQueue.unshift(item)
+      queueRunning = false
+      return
+    }
+
     await new Promise<void>((r) => requestAnimationFrame(() => r()))
 
     const { renderer, scene, camera } = rigContext
@@ -172,7 +189,8 @@ async function drainPortraitQueue() {
 
 export function getBotPortrait(
   participant: Participant,
-  onReady?: (url: string) => void
+  onReady?: (url: string) => void,
+  priority = false
 ): string {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return ''
@@ -189,8 +207,9 @@ export function getBotPortrait(
   }
 
   pendingCallbacks.set(cacheKey, onReady ? [onReady] : [])
-  renderQueue.push({ participant, cacheKey })
-  void drainPortraitQueue()
+  if (priority) renderQueue.unshift({ participant, cacheKey })
+  else renderQueue.push({ participant, cacheKey })
 
+  void drainPortraitQueue()
   return ''
 }

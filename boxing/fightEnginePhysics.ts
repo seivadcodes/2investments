@@ -54,7 +54,6 @@ const _limbVel = new THREE.Vector3()
 const _outwardDir = new THREE.Vector3()
 
 export function preventArmOverlap(rig: BoxerRig) {
-  rig.root.updateMatrixWorld(true)
   rig.leftFist.getWorldPosition(_fistL)
   rig.rightFist.getWorldPosition(_fistR)
   const dist = _fistL.distanceTo(_fistR)
@@ -62,19 +61,12 @@ export function preventArmOverlap(rig: BoxerRig) {
     const pushOut = (0.22 - dist) * 1.4
     rig.leftShoulder.rotation.z += pushOut
     rig.rightShoulder.rotation.z -= pushOut
-    rig.root.updateMatrixWorld(true)
   }
 }
 
-/**
- * Tracks actual 3D world velocity of both fists and feet relative to chest/hips.
- * Fires a whoosh the exact frame a limb accelerates outward during an attack,
- * and stays silent during retraction back to guard.
- */
 export function updateLimbSwingAudio(f: FighterAgent, simDt: number, audio: ArenaAudio) {
   if (simDt <= 0.0001) return
 
-  f.rig.root.updateMatrixWorld(true)
   f.rig.chest.getWorldPosition(_chestOrigin)
   f.rig.hips.getWorldPosition(_hipsOrigin)
 
@@ -102,7 +94,6 @@ export function updateLimbSwingAudio(f: FighterAgent, simDt: number, audio: Aren
     if (len < 0.05) continue
     _outwardDir.copy(_curRel).divideScalar(len)
 
-    // Positive = extending outward toward opponent; negative = pulling back to guard
     const outwardSpeed = _limbVel.dot(_outwardDir)
     const triggerThresh = isFoot ? 4.2 : 3.6
     const rearmThresh = isFoot ? 1.5 : 1.3
@@ -128,9 +119,6 @@ export function updateLimbSwingAudio(f: FighterAgent, simDt: number, audio: Aren
 }
 
 export function resolveBodySeparation(a: FighterAgent, b: FighterAgent) {
-  a.rig.root.updateMatrixWorld(true)
-  b.rig.root.updateMatrixWorld(true)
-
   if (a.knockdownState !== 'none' && b.knockdownState === 'none') {
     pushStandingClearOfDowned(b, a)
     return
@@ -217,7 +205,6 @@ export function applyPunchAimHoming(f: FighterAgent, opp: FighterAgent, dist: nu
 
   if (aimBlend <= 0.02) return
 
-  f.rig.root.updateMatrixWorld(true)
   const tObj = spec.target === 'body' ? opp.rig.bodyTarget : opp.rig.chinTarget
   tObj.getWorldPosition(_targetPos)
   getWorldHipsXZ(f, _hipsA)

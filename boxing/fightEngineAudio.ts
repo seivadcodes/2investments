@@ -4,6 +4,7 @@ export type ImpactSoundKind = 'light' | 'heavy' | 'crushing' | 'mat_slam' | 'blo
 export class ArenaAudio {
   private ctx: AudioContext | null = null
   private dest: MediaStreamAudioDestinationNode | null = null
+  private sharedNoiseBuffer: AudioBuffer | null = null
   private enabled = true
   private playbackSpeed = 1
   private onUnlock?: () => void
@@ -30,6 +31,15 @@ export class ArenaAudio {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       this.ctx = new Ctx({ latencyHint: 'interactive' })
       this.dest = this.ctx.createMediaStreamDestination()
+
+      // Pre-bake 2.5 seconds of white noise once so combat never allocates AudioBuffers
+      const len = Math.floor(this.ctx.sampleRate * 2.5)
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate)
+      const data = buf.getChannelData(0)
+      for (let i = 0; i < len; i++) {
+        data[i] = Math.random() * 2 - 1
+      }
+      this.sharedNoiseBuffer = buf
 
       const keepAliveOsc = this.ctx.createOscillator()
       const keepAliveGain = this.ctx.createGain()
@@ -60,18 +70,11 @@ export class ArenaAudio {
     if (this.dest) node.connect(this.dest)
   }
 
-  private createNoiseBuffer(durationSec: number): AudioBuffer {
-    const ctx = this.ctx!
-    const len = Math.max(1, Math.floor(ctx.sampleRate * durationSec))
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate)
-    const data = buf.getChannelData(0)
-    for (let i = 0; i < len; i++) {
-      data[i] = Math.random() * 2 - 1
-    }
-    return buf
+  private randomNoiseOffset(durationSec: number): number {
+    const maxOffset = Math.max(0, 2.4 - durationSec)
+    return Math.random() * maxOffset
   }
 
-  /** Triggered directly by 3D limb outward velocity (m/s). */
   public playLimbWhoosh(isFoot: boolean, speedMps: number) {
     const norm = Math.max(0, Math.min(1, (speedMps - 3.5) / 6.5))
     const kind: SwingKind = isFoot ? 'kick' : norm > 0.55 ? 'heavy' : 'jab'
@@ -81,7 +84,7 @@ export class ArenaAudio {
   public playSwingWhoosh(kind: SwingKind, intensity = 1.0) {
     if (!this.enabled) return
     this.ensureAudio()
-    if (!this.ctx || this.ctx.state !== 'running') return
+    if (!this.ctx || this.ctx.state !== 'running' || !this.sharedNoiseBuffer) return
 
     const ctx = this.ctx
     const now = ctx.currentTime
@@ -95,9 +98,8 @@ export class ArenaAudio {
     const endFreq = (kind === 'jab' ? 210 : 120) * p
     const peakGain = (kind === 'kick' ? 0.88 : kind === 'heavy' ? 0.74 : 0.56) * intensity
 
-    // Layer A: Fast-attack air whip
     const noise = ctx.createBufferSource()
-    noise.buffer = this.createNoiseBuffer(dur + 0.02)
+    noise.buffer = this.sharedNoiseBuffer
 
     const bp = ctx.createBiquadFilter()
     bp.type = 'bandpass'
@@ -114,10 +116,8 @@ export class ArenaAudio {
     noise.connect(bp)
     bp.connect(env)
     this.routeToOutputs(env)
-    noise.start(now)
-    noise.stop(now + dur + 0.02)
+    noise.start(now, this.randomNoiseOffset(dur + 0.02), dur + 0.02)
 
-    // Layer B: Low-end air displacement punch
     const subWhoosh = ctx.createOscillator()
     const subGain = ctx.createGain()
     subWhoosh.type = 'sine'
@@ -136,7 +136,6 @@ export class ArenaAudio {
     subWhoosh.start(now)
     subWhoosh.stop(now + dur + 0.02)
 
-    // Layer C: Hydraulic servo on heavy punches & kicks
     if (kind !== 'jab') {
       const servo = ctx.createOscillator()
       const sGain = ctx.createGain()
@@ -161,7 +160,7 @@ export class ArenaAudio {
   public playEvade() {
     if (!this.enabled) return
     this.ensureAudio()
-    if (!this.ctx || this.ctx.state !== 'running') return
+    if (!this.ctx || this.ctx.state !== 'running' || !this.sharedNoiseBuffer) return
 
     const ctx = this.ctx
     const now = ctx.currentTime
@@ -169,7 +168,7 @@ export class ArenaAudio {
     const dur = 0.16 / p
 
     const noise = ctx.createBufferSource()
-    noise.buffer = this.createNoiseBuffer(dur + 0.02)
+    noise.buffer = this.sharedNoiseBuffer
 
     const hp = ctx.createBiquadFilter()
     hp.type = 'bandpass'
@@ -185,8 +184,7 @@ export class ArenaAudio {
     noise.connect(hp)
     hp.connect(gain)
     this.routeToOutputs(gain)
-    noise.start(now)
-    noise.stop(now + dur + 0.01)
+    noise.start(now, this.randomNoiseOffset(dur + 0.02), dur + 0.02)
   }
 
   public playServo(direction: 'up' | 'down' = 'up') {
@@ -279,7 +277,7 @@ export class ArenaAudio {
   public playImpact(severity: ImpactSoundKind) {
     if (!this.enabled) return
     this.ensureAudio()
-    if (!this.ctx || this.ctx.state !== 'running') return
+    if (!this.ctx || this.ctx.state !== 'running' || !this.sharedNoiseBuffer) return
 
     const ctx = this.ctx
     const now = ctx.currentTime
@@ -364,11 +362,7 @@ export class ArenaAudio {
 
     const dur = severity === 'crushing' ? 0.18 : 0.09
     const noise = ctx.createBufferSource()
-    noise.buffer = this.createNoiseBuffer(dur)
-    const data = noise.buffer.getChannelData(0)
-    for (let i = 0; i < data.length; i++) {
-      data[i] *= Math.exp(-i / (ctx.sampleRate * 0.025))
-    }
+    noise.buffer = this.sharedNoiseBuffer
     const hp = ctx.createBiquadFilter()
     hp.type = 'highpass'
     hp.frequency.value = 1800 * pitchScale
@@ -378,12 +372,12 @@ export class ArenaAudio {
     noise.connect(hp)
     hp.connect(nGain)
     this.routeToOutputs(nGain)
-    noise.start(now)
+    noise.start(now, this.randomNoiseOffset(dur + 0.01), dur + 0.01)
 
     if (severity === 'crushing' || severity === 'clash') {
       const roarDur = 0.75
       const roar = ctx.createBufferSource()
-      roar.buffer = this.createNoiseBuffer(roarDur)
+      roar.buffer = this.sharedNoiseBuffer
       const lp = ctx.createBiquadFilter()
       lp.type = 'bandpass'
       lp.frequency.value = 520
@@ -397,8 +391,7 @@ export class ArenaAudio {
       roar.connect(lp)
       lp.connect(rGain)
       this.routeToOutputs(rGain)
-      roar.start(now)
-      roar.stop(now + roarDur + 0.02)
+      roar.start(now, this.randomNoiseOffset(roarDur + 0.02), roarDur + 0.02)
     }
   }
 
