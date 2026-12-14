@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { BoxerRig } from './types'
+import { ArenaAudio } from './fightEngineAudio'
 
 export type CameraMode = 'auto' | 'free' | 'wide' | 'hero_ots' | 'rival_low' | 'top'
 export type EnvPresetKey = 'underground' | 'sunset' | 'daylight' | 'neon'
@@ -290,12 +291,8 @@ export class DirectorBot {
   private floorSurfaceY: number
   private arenaRadius: number
 
-  // Audio
-  private audioCtx: AudioContext | null = null
-  private audioDest: MediaStreamAudioDestinationNode | null = null
-  private audioEnabled = true
-  private playbackSpeed = 1
-  private onAudioUnlock?: () => void
+  // Shared Audio Engine
+  public readonly audio: ArenaAudio
   private onImpactFlash?: (alpha: number) => void
 
   // FX Pools
@@ -367,6 +364,7 @@ export class DirectorBot {
     canvasY?: number
     arenaRadius?: number
     initialEnv?: EnvPresetKey
+    audio?: ArenaAudio
     onAudioUnlock?: () => void
     onImpactFlash?: (alpha: number) => void
   }) {
@@ -376,7 +374,7 @@ export class DirectorBot {
     this.canvasY = opts.canvasY ?? 0.25
     this.floorSurfaceY = this.canvasY + 0.02
     this.arenaRadius = opts.arenaRadius ?? 4.5
-    this.onAudioUnlock = opts.onAudioUnlock
+    this.audio = opts.audio ?? new ArenaAudio(opts.onAudioUnlock)
     this.onImpactFlash = opts.onImpactFlash
     this.prevMidPoint.set(0, this.floorSurfaceY, 0)
 
@@ -565,40 +563,16 @@ export class DirectorBot {
   }
 
   public setAudioEnabled(enabled: boolean) {
-    this.audioEnabled = enabled
+    this.audio.setEnabled(enabled)
   }
 
   public setPlaybackSpeed(speed: number) {
-    this.playbackSpeed = speed
+    this.audio.setPlaybackSpeed(speed)
   }
 
-  public ensureAudio = () => {
-    if (!this.audioCtx) {
-      const Ctx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-      this.audioCtx = new Ctx()
-      this.audioDest = this.audioCtx.createMediaStreamDestination()
+  public ensureAudio = () => this.audio.ensureAudio()
 
-      const keepAliveOsc = this.audioCtx.createOscillator()
-      const keepAliveGain = this.audioCtx.createGain()
-      keepAliveOsc.frequency.value = 1
-      keepAliveGain.gain.value = 0.00001
-      keepAliveOsc.connect(keepAliveGain)
-      keepAliveGain.connect(this.audioDest)
-      keepAliveOsc.start()
-    }
-    if (this.audioCtx.state === 'suspended') {
-      this.audioCtx
-        .resume()
-        .then(() => this.onAudioUnlock?.())
-        .catch(() => {})
-    } else if (this.audioCtx.state === 'running') {
-      this.onAudioUnlock?.()
-    }
-  }
-
-  public getAudioStream = () => this.audioDest
+  public getAudioStream = () => this.audio.getStream()
 
   public registerFighter(rig: BoxerRig) {
     const headMats: THREE.MeshStandardMaterial[] = []
@@ -657,7 +631,7 @@ export class DirectorBot {
   public onImpact(ev: ImpactEvent) {
     const { pos, dir, severity } = ev
     this.spawnSparks(pos, dir, severity)
-    this.playImpactSound(severity === 'clash' ? 'blocked' : severity)
+    this.audio.playImpact(severity)
 
     this.lastImpactPos.copy(pos)
     this.impactFocusTimer = severity === 'crushing' ? 0.85 : severity === 'heavy' ? 0.45 : 0
@@ -681,7 +655,7 @@ export class DirectorBot {
   }
 
   public onMatSlam(pos: THREE.Vector3) {
-    this.playImpactSound('mat_slam')
+    this.audio.playImpact('mat_slam')
     this.camShake = 0.12
     this.leaveOilSplatter(pos.x, pos.z, 1.4)
   }
@@ -1107,101 +1081,8 @@ export class DirectorBot {
     s.visible = true
   }
 
-  private playImpactSound(severity: 'light' | 'heavy' | 'crushing' | 'mat_slam' | 'blocked') {
-    if (!this.audioEnabled) return
-    this.ensureAudio()
-    if (!this.audioCtx || this.audioCtx.state !== 'running') return
-    const ctx = this.audioCtx
-    const now = ctx.currentTime
-    const pitchScale = Math.max(0.5, Math.min(1.25, this.playbackSpeed))
-
-    const subOsc = ctx.createOscillator()
-    const subGain = ctx.createGain()
-    subOsc.type = 'triangle'
-    const baseFreq =
-      severity === 'mat_slam'
-        ? 75
-        : severity === 'crushing'
-          ? 110
-          : severity === 'heavy'
-            ? 140
-            : 175
-    const subDur =
-      (severity === 'crushing' || severity === 'mat_slam' ? 0.42 : 0.22) / pitchScale
-    subOsc.frequency.setValueAtTime(baseFreq * pitchScale, now)
-    subOsc.frequency.exponentialRampToValueAtTime(22 * pitchScale, now + subDur)
-    subGain.gain.setValueAtTime(
-      severity === 'crushing' || severity === 'mat_slam'
-        ? 0.72
-        : severity === 'blocked'
-          ? 0.25
-          : 0.48,
-      now
-    )
-    subGain.gain.exponentialRampToValueAtTime(0.001, now + subDur)
-    subOsc.connect(subGain)
-    subGain.connect(ctx.destination)
-    if (this.audioDest) subGain.connect(this.audioDest)
-    subOsc.start(now)
-    subOsc.stop(now + subDur + 0.02)
-
-    const clangFreqs =
-      severity === 'blocked'
-        ? [980, 1520]
-        : severity === 'crushing'
-          ? [520, 890]
-          : [680, 1140]
-    const clangDur = severity === 'crushing' ? 0.26 : severity === 'blocked' ? 0.14 : 0.16
-
-    clangFreqs.forEach((freq, i) => {
-      const mOsc = ctx.createOscillator()
-      const mGain = ctx.createGain()
-      mOsc.type = i === 0 ? 'square' : 'sawtooth'
-      mOsc.frequency.setValueAtTime(freq * pitchScale, now)
-      mOsc.frequency.exponentialRampToValueAtTime(freq * 0.68 * pitchScale, now + clangDur)
-
-      const bp = ctx.createBiquadFilter()
-      bp.type = 'bandpass'
-      bp.frequency.value = freq * 1.15 * pitchScale
-      bp.Q.value = 4.5
-
-      mGain.gain.setValueAtTime(
-        severity === 'crushing' ? 0.24 : severity === 'blocked' ? 0.18 : 0.14,
-        now
-      )
-      mGain.gain.exponentialRampToValueAtTime(0.001, now + clangDur)
-
-      mOsc.connect(bp)
-      bp.connect(mGain)
-      mGain.connect(ctx.destination)
-      if (this.audioDest) mGain.connect(this.audioDest)
-      mOsc.start(now)
-      mOsc.stop(now + clangDur + 0.02)
-    })
-
-    const dur = severity === 'crushing' ? 0.18 : 0.09
-    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate)
-    const data = buf.getChannelData(0)
-    for (let i = 0; i < data.length; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.025))
-    }
-    const noise = ctx.createBufferSource()
-    noise.buffer = buf
-    const hp = ctx.createBiquadFilter()
-    hp.type = 'highpass'
-    hp.frequency.value = 1800 * pitchScale
-    const nGain = ctx.createGain()
-    nGain.gain.setValueAtTime(severity === 'crushing' ? 0.42 : 0.22, now)
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur)
-    noise.connect(hp)
-    hp.connect(nGain)
-    nGain.connect(ctx.destination)
-    if (this.audioDest) nGain.connect(this.audioDest)
-    noise.start(now)
-  }
-
   public dispose() {
     this.controls.dispose()
-    if (this.audioCtx) this.audioCtx.close().catch(() => {})
+    this.audio.dispose()
   }
 }
