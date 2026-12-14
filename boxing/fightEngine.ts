@@ -33,7 +33,7 @@ import {
   preventArmOverlap,
   resolveBodySeparation,
   updateKnockdownPose,
-  updateLimbSwingAudio,
+  updateStrikeWhooshAudio,
 } from './fightEnginePhysics'
 
 export type { FighterHudCard, PostFightResult, HudSnapshot, EngineCallbacks }
@@ -368,6 +368,7 @@ export class FightEngine {
       followUpTimer: 0,
       exchangeCount: 0,
       hitWindowsUsed: new Set(),
+      whooshWindowsUsed: new Set(),
       limbTrackers: {
         prevRelPos: [
           new THREE.Vector3(),
@@ -598,7 +599,7 @@ export class FightEngine {
     )
 
     f.rig.root.updateMatrixWorld(true)
-    updateLimbSwingAudio(f, simDt, this.audio)
+    updateStrikeWhooshAudio(f, this.audio)
   }
 
   private buildFighterCard(f: FighterAgent, portraitUrl: string): FighterHudCard {

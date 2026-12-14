@@ -171,6 +171,7 @@ export interface FighterAgent {
   followUpTimer: number
   exchangeCount: number
   hitWindowsUsed: Set<number>
+  whooshWindowsUsed: Set<number>
   limbTrackers: {
     prevRelPos: [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3]
     armed: [boolean, boolean, boolean, boolean]
@@ -545,6 +546,7 @@ export function assignAction(
   f.actionTime = 0
   f.loopClip = Boolean(opts.loopClip)
   f.hitWindowsUsed.clear()
+  f.whooshWindowsUsed.clear()
   f.limbTrackers.armed = [true, true, true, true]
   f.actionCounter++
 

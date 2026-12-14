@@ -4,7 +4,7 @@ import { enforceFloorContact, solveArmPoleIK } from './ik'
 import { applyKnockdownFallPose, applyTechnicalStandUpPose } from './animations'
 import { applyClipPose } from './clipPlayer'
 import { DirectorBot, ImpactSeverity } from './directorBot'
-import { ArenaAudio } from './fightEngineAudio'
+import { ArenaAudio, SwingKind } from './fightEngineAudio'
 import {
   assignAction,
   ClipCatalog,
@@ -64,13 +64,34 @@ export function preventArmOverlap(rig: BoxerRig) {
   }
 }
 
+export function updateStrikeWhooshAudio(f: FighterAgent, audio: ArenaAudio) {
+  const spec = f.activeStrikeSpec
+  if (!spec || f.intent !== 'attack' || f.knockdownState !== 'none') return
+
+  const u = f.actionTime / Math.max(0.001, f.actionDuration)
+  const kind: SwingKind = spec.isKick
+    ? 'kick'
+    : spec.severity === 'crushing' || spec.severity === 'heavy'
+      ? 'heavy'
+      : 'jab'
+
+  for (let i = 0; i < spec.windows.length; i++) {
+    if (f.whooshWindowsUsed.has(i)) continue
+    const [wStart] = spec.windows[i]
+    const triggerU = Math.max(0.04, wStart - 0.05)
+    if (u >= triggerU) {
+      f.whooshWindowsUsed.add(i)
+      audio.playSwingWhoosh(kind, spec.severity === 'crushing' ? 1.15 : 0.9)
+    }
+  }
+}
+
 export function updateLimbSwingAudio(f: FighterAgent, simDt: number, audio: ArenaAudio) {
   if (simDt <= 0.0001) return
 
   f.rig.chest.getWorldPosition(_chestOrigin)
   f.rig.hips.getWorldPosition(_hipsOrigin)
 
-  const nodes = [f.rig.leftFist, f.rig.rightFist, f.rig.leftBall, f.rig.rightBall]
   const tr = f.limbTrackers
 
   for (let i = 0; i < 4; i++) {
@@ -79,8 +100,17 @@ export function updateLimbSwingAudio(f: FighterAgent, simDt: number, audio: Aren
     }
 
     const isFoot = i >= 2
+    const node =
+      i === 0
+        ? f.rig.leftFist
+        : i === 1
+          ? f.rig.rightFist
+          : i === 2
+            ? f.rig.leftBall
+            : f.rig.rightBall
+
     const origin = isFoot ? _hipsOrigin : _chestOrigin
-    nodes[i].getWorldPosition(_curRel).sub(origin)
+    node.getWorldPosition(_curRel).sub(origin)
 
     if (!tr.initialized) {
       tr.prevRelPos[i].copy(_curRel)
@@ -95,7 +125,7 @@ export function updateLimbSwingAudio(f: FighterAgent, simDt: number, audio: Aren
     _outwardDir.copy(_curRel).divideScalar(len)
 
     const outwardSpeed = _limbVel.dot(_outwardDir)
-    const triggerThresh = isFoot ? 4.2 : 3.6
+    const triggerThresh = isFoot ? 4.8 : 4.2
     const rearmThresh = isFoot ? 1.5 : 1.3
 
     if (outwardSpeed < rearmThresh) {
@@ -105,12 +135,14 @@ export function updateLimbSwingAudio(f: FighterAgent, simDt: number, audio: Aren
     if (
       f.intent === 'attack' &&
       f.knockdownState === 'none' &&
+      f.actionTime > 0.05 &&
       tr.armed[i] &&
       tr.cooldown[i] <= 0 &&
-      outwardSpeed >= triggerThresh
+      outwardSpeed >= triggerThresh &&
+      outwardSpeed < 22
     ) {
       tr.armed[i] = false
-      tr.cooldown[i] = 0.14
+      tr.cooldown[i] = 0.26
       audio.playLimbWhoosh(isFoot, outwardSpeed)
     }
   }
