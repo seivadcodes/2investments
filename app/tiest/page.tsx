@@ -59,7 +59,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'Yeah, Alex! Stealing cake is a serious crime. We should probably call the F.B.I. right now.',
     pauseAfter: 0.35,
     cameraHint: 'speaker',
-    actions: { leo: 'pointAccuse', alex: 'facepalm', maya: 'intrigued' },
+    actions: { leo: 'pointAccuse', alex: 'facepalm', maya: 'idle' },
     listenerEmotions: { alex: 'amused', maya: 'intrigued' },
   },
   {
@@ -107,7 +107,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'A bear. In our fenced backyard. In the middle of Tuesday morning.',
     pauseAfter: 0.4,
     cameraHint: 'speaker',
-    actions: { alex: 'facepalm', maya: 'idle', leo: 'guilty' },
+    actions: { alex: 'facepalm', maya: 'idle', leo: 'idle' },
     listenerEmotions: { maya: 'amused', leo: 'guilty' },
   },
   {
@@ -116,7 +116,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'Okay fine, not a bear! I was testing the kitchen air quality with my tongue to make sure the cake was not poisoned!',
     pauseAfter: 0.38,
     cameraHint: 'speaker',
-    actions: { leo: 'passionate' as unknown as ActionKey, alex: 'stepBack', maya: 'facepalm' },
+    actions: { leo: 'handsUp', alex: 'stepBack', maya: 'facepalm' },
     listenerEmotions: { alex: 'shocked', maya: 'amused' },
     voiceOverride: { rate: 1.16, pitch: 1.48 },
   },
@@ -128,7 +128,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'Testing the air quality. By eating an entire quarter of a double-fudge cake.',
     pauseAfter: 0.35,
     cameraHint: 'speaker',
-    actions: { maya: 'inspectEvidence', leo: 'idle', alex: 'amused' as unknown as ActionKey },
+    actions: { maya: 'inspectEvidence', leo: 'idle', alex: 'idle' },
     listenerEmotions: { leo: 'earnest', alex: 'amused' },
   },
   {
@@ -137,7 +137,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: "Science requires thorough samples, Maya! If I stopped at one bite, the data wouldn't be accurate!",
     pauseAfter: 0.36,
     cameraHint: 'speaker',
-    actions: { leo: 'pointAccuse', alex: 'amused' as unknown as ActionKey, maya: 'idle' },
+    actions: { leo: 'pointAccuse', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'amused', maya: 'amused' },
   },
   {
@@ -146,7 +146,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'He has a point, Maya. You cannot rush peer-reviewed dessert research.',
     pauseAfter: 0.3,
     cameraHint: 'speaker',
-    actions: { alex: 'idle', maya: 'pointAccuse', leo: 'warm' },
+    actions: { alex: 'idle', maya: 'pointAccuse', leo: 'idle' },
     listenerEmotions: { maya: 'angry', leo: 'warm' },
   },
   {
@@ -164,7 +164,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'I withdraw my statement! Lock him up, Detective!',
     pauseAfter: 0.34,
     cameraHint: 'speaker',
-    actions: { alex: 'handsUp', maya: 'idle', leo: 'guilty' },
+    actions: { alex: 'handsUp', maya: 'idle', leo: 'idle' },
     listenerEmotions: { maya: 'amused', leo: 'guilty' },
   },
 
@@ -175,7 +175,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'Well, Doctor Leo, your next big scientific experiment is washing that entire tower of dirty dishes by the sink.',
     pauseAfter: 0.38,
     cameraHint: 'wide',
-    actions: { maya: 'pointAccuse', leo: 'shocked' as unknown as ActionKey, alex: 'idle' },
+    actions: { maya: 'pointAccuse', leo: 'stepBack', alex: 'idle' },
     listenerEmotions: { leo: 'shocked', alex: 'amused' },
   },
   {
@@ -194,7 +194,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'Every single dish. Yellow sponge is right there on the counter.',
     pauseAfter: 0.35,
     cameraHint: 'speaker',
-    actions: { maya: 'pointAccuse', leo: 'guilty', alex: 'idle' },
+    actions: { maya: 'pointAccuse', leo: 'idle', alex: 'idle' },
     listenerEmotions: { leo: 'guilty', alex: 'warm' },
   },
   {
@@ -213,7 +213,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'I better go lie down in my room for three weeks—bye!',
     pauseAfter: 0.25,
     cameraHint: 'action',
-    actions: { leo: 'runEscape', alex: 'pointAccuse', maya: 'shocked' as unknown as ActionKey },
+    actions: { leo: 'runEscape', alex: 'pointAccuse', maya: 'stepBack' },
     blocking: {
       leo: { x: 1.35, z: 0.42, yaw: 1.45, speed: 2.3 },
       alex: { x: 0.78, z: 0.44, yaw: 1.1, speed: 2.4 },
@@ -227,7 +227,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'Not so fast, Houdini! You made a miraculous recovery the second you saw the exit door.',
     pauseAfter: 0.36,
     cameraHint: 'action',
-    actions: { alex: 'pointAccuse', leo: 'handsUp', maya: 'amused' as unknown as ActionKey },
+    actions: { alex: 'pointAccuse', leo: 'handsUp', maya: 'idle' },
     blocking: {
       leo: { x: 1.15, z: 0.42, yaw: -1.2, speed: 1.8 },
     },
@@ -261,7 +261,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'Fine! I am grabbing the yellow sponge. But I am charging twenty dollars an hour for lab work.',
     pauseAfter: 0.36,
     cameraHint: 'speaker',
-    actions: { leo: 'idle', alex: 'amused' as unknown as ActionKey, maya: 'amused' as unknown as ActionKey },
+    actions: { leo: 'idle', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'amused', maya: 'amused' },
   },
   {
@@ -270,7 +270,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'Tell you what—finish those dishes, and we will bake a fresh cake tonight.',
     pauseAfter: 0.36,
     cameraHint: 'wide',
-    actions: { alex: 'warm' as unknown as ActionKey, leo: 'handsUp', maya: 'warm' as unknown as ActionKey },
+    actions: { alex: 'idle', leo: 'handsUp', maya: 'idle' },
     listenerEmotions: { leo: 'warm', maya: 'warm' },
   },
   {
@@ -279,7 +279,7 @@ const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
     text: 'Deal! And I volunteer to be the official safety tester again!',
     pauseAfter: 0.6,
     cameraHint: 'wide',
-    actions: { leo: 'handsUp', alex: 'facepalm', maya: 'amused' as unknown as ActionKey },
+    actions: { leo: 'handsUp', alex: 'facepalm', maya: 'idle' },
     listenerEmotions: { alex: 'amused', maya: 'amused' },
   },
 ]
@@ -387,7 +387,6 @@ export default function KitchenComedyPage() {
       const timeline = buildLineTimeline(beat.text)
       const speakerBp = CAST_LIBRARY[beat.speakerId] ?? CAST_LIBRARY.alex
 
-      // Apply any blocking updates for this beat
       if (beat.blocking) {
         Object.entries(beat.blocking).forEach(([actorId, target]) => {
           stageTargetsRef.current[actorId] = { ...target }
@@ -469,7 +468,6 @@ export default function KitchenComedyPage() {
         window.speechSynthesis.cancel()
       }
       resetStagePositions()
-      // Replay blocking up to target beat so actors stand in the right spots
       for (let i = 0; i <= clamped; i++) {
         const b = KITCHEN_COMEDY_SCRIPT[i].blocking
         if (b) {
@@ -599,9 +597,12 @@ export default function KitchenComedyPage() {
         const step = Math.min(dist, speed * dt)
         rig.root.position.x += (dx / dist) * step
         rig.root.position.z += (dz / dist) * step
-        // Face direction of travel while moving
         const moveYaw = Math.atan2(dx, dz)
-        rig.root.rotation.y = THREE.MathUtils.lerp(rig.root.rotation.y, moveYaw, 1 - Math.exp(-12 * dt))
+        rig.root.rotation.y = THREE.MathUtils.lerp(
+          rig.root.rotation.y,
+          moveYaw,
+          1 - Math.exp(-12 * dt)
+        )
         return true
       } else {
         rig.root.position.x = target.x
@@ -652,7 +653,6 @@ export default function KitchenComedyPage() {
         }
       }
 
-      // Smoothly translate actors across the kitchen floor when blocking changes
       const alexMoving = moveRigTowardTarget(alex, stageTargetsRef.current.alex, dt)
       const leoMoving = moveRigTowardTarget(leo, stageTargetsRef.current.leo, dt)
       const mayaMoving = moveRigTowardTarget(maya, stageTargetsRef.current.maya, dt)
@@ -674,7 +674,6 @@ export default function KitchenComedyPage() {
         return activeBeat.actions?.[actorId] ?? 'idle'
       }
 
-      // Dynamic 3-person eye-lines based on current positions
       const alexToLeo = leo.root.position.x > alex.root.position.x ? 0.65 : -0.65
       const alexGaze = speaker === 'leo' ? alexToLeo : 1.0
       const alexPitch = speaker === 'leo' ? 0.16 : 0.02
@@ -747,7 +746,6 @@ export default function KitchenComedyPage() {
         pitchBias: leoPitch,
       })
 
-      // Auto-Director Camera Framing (tracks Leo & Alex during the escape chase!)
       if (!userDraggingCamRef.current) {
         const mode = cameraModeRef.current
         const ax = alex.root.position.x
@@ -777,7 +775,6 @@ export default function KitchenComedyPage() {
             desiredCamPos.set(0.08, 1.34, 3.05)
             desiredCamTarget.set(0.08, 1.14, 0.12)
           } else if (activeBeat.cameraHint === 'action') {
-            // Dynamic action wide/medium framing that follows Leo's escape
             const focusX = (lx + ax) * 0.5
             desiredCamPos.set(focusX + 0.15, 1.32, 2.35)
             desiredCamTarget.set(focusX, 1.15, (lz + az) * 0.5)
@@ -929,7 +926,6 @@ export default function KitchenComedyPage() {
           width: 'min(640px, 94vw)',
         }}
       >
-        {/* Beat Scrubber Bar */}
         <input
           type="range"
           min={0}
