@@ -35,7 +35,7 @@ export interface MechPalette {
 export interface Participant {
   id: string
   name: string
-  countryCode: string // ISO 3166-1 alpha-2 uppercase (e.g. 'KE', 'JP', 'BR')
+  countryCode: string
   countryName: string
   continent: string
   flagUrl: string
@@ -316,7 +316,7 @@ function getCarbonWeaveTextures(): PBRTextureSet {
 }
 
 // =========================================================================
-// 2. HARD-SURFACE GEOMETRY BUILDERS
+// 2. HARD-SURFACE GEOMETRY & LAYERED SUB-ASSEMBLY BUILDERS
 // =========================================================================
 interface LoftSection {
   y: number
@@ -485,6 +485,220 @@ function createBearingDrum(
   return g
 }
 
+/**
+ * Adds a multi-tiered mech pauldron assembly (top dome, outer overlapping skirt,
+ * front/rear armor fins, and heavy/crested silhouette accents) on a shoulder joint.
+ */
+function appendLayeredPauldron(
+  sh: THREE.Object3D,
+  side: -1 | 1,
+  lt: number,
+  pScale: number,
+  style: PauldronStyle,
+  armorMat: THREE.Material,
+  secondaryMat: THREE.Material,
+  trimMat: THREE.Material,
+  chassisMat: THREE.Material
+) {
+  const s = lt * pScale
+
+  const upperDome = new THREE.Mesh(
+    createLoftedArmor([
+      { y: -0.025 * s, rx: 0.098 * s, rz: 0.106 * s, squareness: 3.3 },
+      { y: 0.032 * s, rx: 0.092 * s, rz: 0.102 * s, squareness: 3.1 },
+      { y: 0.078 * s, rx: 0.064 * s, rz: 0.072 * s, squareness: 2.7 },
+      { y: 0.098 * s, rx: 0.016 * s, rz: 0.02 * s, squareness: 2.2 },
+    ]),
+    armorMat
+  )
+  upperDome.rotation.z = side * -0.34
+  upperDome.position.set(side * 0.03 * s, 0.028 * s, 0)
+  upperDome.castShadow = true
+  sh.add(upperDome)
+
+  // Overlapping lower tier skirt for dense mech silhouette
+  const lowerSkirt = new THREE.Mesh(
+    createLoftedArmor([
+      { y: -0.078 * s, rx: 0.088 * s, rz: 0.096 * s, squareness: 3.1 },
+      { y: -0.036 * s, rx: 0.096 * s, rz: 0.104 * s, squareness: 3.2 },
+      { y: 0.004 * s, rx: 0.082 * s, rz: 0.09 * s, squareness: 2.9 },
+    ]),
+    secondaryMat
+  )
+  lowerSkirt.rotation.z = side * -0.26
+  lowerSkirt.position.set(side * 0.042 * s, -0.016 * s, 0)
+  lowerSkirt.castShadow = true
+  sh.add(lowerSkirt)
+
+  // Front & rear beveled shoulder baffles
+  for (const zDir of [-1, 1] as const) {
+    const baffle = new THREE.Mesh(
+      createBeveledPlate(
+        [
+          [-0.038 * s, 0.046 * s],
+          [0.046 * s, 0.056 * s],
+          [0.054 * s, -0.042 * s],
+          [-0.028 * s, -0.034 * s],
+        ],
+        0.022 * lt,
+        0.006
+      ),
+      zDir > 0 ? armorMat : chassisMat
+    )
+    baffle.rotation.y = side * 0.35 + (zDir > 0 ? -0.28 : 0.28)
+    baffle.rotation.z = side * -0.25
+    baffle.position.set(side * 0.048 * s, 0.014 * s, zDir * 0.084 * s)
+    baffle.castShadow = true
+    sh.add(baffle)
+  }
+
+  // Top edge trim spine
+  const crownSpine = new THREE.Mesh(
+    createBeveledPlate(
+      [
+        [-0.024 * s, 0.055 * s],
+        [0.024 * s, 0.055 * s],
+        [0.018 * s, -0.055 * s],
+        [-0.018 * s, -0.055 * s],
+      ],
+      0.024 * lt,
+      0.005
+    ),
+    trimMat
+  )
+  crownSpine.rotation.z = side * -0.34
+  crownSpine.position.set(side * 0.036 * s, 0.044 * s, 0)
+  sh.add(crownSpine)
+
+  if (style === 'heavy_bulk') {
+    // Twin angled shoulder spikes / reactor fins
+    for (const zOff of [-0.045 * s, 0.045 * s]) {
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.022 * lt, 0.095 * lt, 6), trimMat)
+      spike.position.set(side * 0.105 * s, 0.078 * s, zOff)
+      spike.rotation.z = side * -0.68
+      spike.rotation.x = zOff > 0 ? 0.16 : -0.16
+      spike.castShadow = true
+      sh.add(spike)
+    }
+  } else if (style === 'standard') {
+    const ventBlock = new THREE.Mesh(
+      new THREE.BoxGeometry(0.034 * lt, 0.046 * lt, 0.072 * lt),
+      chassisMat
+    )
+    ventBlock.rotation.z = side * -0.3
+    ventBlock.position.set(side * 0.086 * s, 0.024 * s, 0)
+    sh.add(ventBlock)
+  }
+}
+
+/**
+ * Adds a sculpted multi-part mech hand (chassis palm, beveled backplate,
+ * angled knuckle guard, 4 two-segment curled fingers, and 2-segment thumb)
+ * directly to `fistAnchor`.
+ */
+function appendArticulatedMechHand(
+  fistAnchor: THREE.Group,
+  side: -1 | 1,
+  lt: number,
+  chassisMat: THREE.Material,
+  armorMat: THREE.Material,
+  secondaryMat: THREE.Material,
+  trimMat: THREE.Material
+) {
+  const palmCore = new THREE.Mesh(
+    new THREE.BoxGeometry(0.094 * lt, 0.074 * lt, 0.056 * lt),
+    chassisMat
+  )
+  palmCore.position.set(0, 0.012 * lt, 0)
+  palmCore.castShadow = true
+  fistAnchor.add(palmCore)
+
+  const handBack = new THREE.Mesh(
+    createBeveledPlate(
+      [
+        [-0.048 * lt, 0.036 * lt],
+        [0.048 * lt, 0.036 * lt],
+        [0.054 * lt, -0.024 * lt],
+        [-0.054 * lt, -0.024 * lt],
+      ],
+      0.032 * lt,
+      0.007
+    ),
+    armorMat
+  )
+  handBack.position.set(0, 0.01 * lt, 0.025 * lt)
+  handBack.castShadow = true
+  fistAnchor.add(handBack)
+
+  // Center dorsal accent rib
+  const dorsalRib = new THREE.Mesh(
+    new THREE.BoxGeometry(0.024 * lt, 0.052 * lt, 0.016 * lt),
+    trimMat
+  )
+  dorsalRib.position.set(0, 0.012 * lt, 0.044 * lt)
+  fistAnchor.add(dorsalRib)
+
+  // Heavy knuckle guard bar
+  const knuckleBar = new THREE.Mesh(
+    createBeveledPlate(
+      [
+        [-0.052 * lt, 0.017 * lt],
+        [0.052 * lt, 0.017 * lt],
+        [0.048 * lt, -0.017 * lt],
+        [-0.048 * lt, -0.017 * lt],
+      ],
+      0.026 * lt,
+      0.006
+    ),
+    secondaryMat
+  )
+  knuckleBar.position.set(0, -0.018 * lt, 0.03 * lt)
+  knuckleBar.castShadow = true
+  fistAnchor.add(knuckleBar)
+
+  // 4 two-segment curled fingers
+  for (let f = 0; f < 4; f++) {
+    const fx = (-0.034 + f * 0.0226) * lt
+    const fingerDrop = (f === 1 || f === 2 ? 0.004 : -0.002) * lt
+
+    const proximal = new THREE.Mesh(
+      new THREE.BoxGeometry(0.018 * lt, 0.024 * lt, 0.034 * lt),
+      armorMat
+    )
+    proximal.position.set(fx, -0.032 * lt + fingerDrop, 0.03 * lt)
+    proximal.rotation.set(0.45, 0, 0)
+    proximal.castShadow = true
+    fistAnchor.add(proximal)
+
+    const distal = new THREE.Mesh(
+      new THREE.BoxGeometry(0.017 * lt, 0.028 * lt, 0.022 * lt),
+      trimMat
+    )
+    distal.position.set(fx, -0.046 * lt + fingerDrop, 0.012 * lt)
+    distal.rotation.set(1.12, 0, 0)
+    distal.castShadow = true
+    fistAnchor.add(distal)
+  }
+
+  // Opposed thumb (proximal + tip)
+  const thumbProximal = new THREE.Mesh(
+    new THREE.BoxGeometry(0.022 * lt, 0.034 * lt, 0.024 * lt),
+    secondaryMat
+  )
+  thumbProximal.position.set(-side * 0.052 * lt, 0.002 * lt, 0.026 * lt)
+  thumbProximal.rotation.set(0.25, 0, side * -0.45)
+  thumbProximal.castShadow = true
+  fistAnchor.add(thumbProximal)
+
+  const thumbTip = new THREE.Mesh(
+    new THREE.BoxGeometry(0.02 * lt, 0.026 * lt, 0.022 * lt),
+    trimMat
+  )
+  thumbTip.position.set(-side * 0.038 * lt, -0.024 * lt, 0.036 * lt)
+  thumbTip.rotation.set(0.75, 0, side * -0.95)
+  fistAnchor.add(thumbTip)
+}
+
 // =========================================================================
 // 3. MASTER EXO-COMBAT ANDROID BUILDER (AUTO-FLAG LIVERY + SHOULDER PATCH)
 // =========================================================================
@@ -569,7 +783,7 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     metalness: 0.4,
   })
 
-  // A. PELVIS & GROIN
+  // A. PELVIS, GROIN & HIP TASSETS
   const pelvisInner = new THREE.Mesh(
     createLoftedArmor([
       { y: -0.095, rx: 0.055 * ts, rz: 0.055 * ts, squareness: 2.2 },
@@ -637,9 +851,28 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     hipBelt.position.set(side * 0.138 * ts, 0.022, 0.046 * ts)
     hipBelt.castShadow = true
     rig.hips.add(hipBelt)
+
+    const sideTasset = new THREE.Mesh(
+      createBeveledPlate(
+        [
+          [-0.048 * ts, 0.042],
+          [0.048 * ts, 0.042],
+          [0.038 * ts, -0.058],
+          [-0.038 * ts, -0.058],
+        ],
+        0.024 * ts,
+        0.006
+      ),
+      armorMat
+    )
+    sideTasset.rotation.y = side * (Math.PI / 2)
+    sideTasset.rotation.x = side * -0.24
+    sideTasset.position.set(side * 0.162 * ts, -0.038, 0)
+    sideTasset.castShadow = true
+    rig.hips.add(sideTasset)
   })
 
-  // B. ABDOMEN & PISTONS
+  // B. SEGMENTED ABDOMEN & PISTONS
   const waistCore = new THREE.Mesh(
     createLoftedArmor([
       { y: -0.01, rx: 0.115 * ts, rz: 0.092 * ts, squareness: 2.2 },
@@ -695,9 +928,29 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     abPlate.position.set(0, 0.038 + row * 0.053, 0.086 * ts)
     abPlate.castShadow = true
     rig.lowerSpine.add(abPlate)
+
+    // Lateral rib-flank armor tabs
+    for (const side of [-1, 1] as const) {
+      const flankTab = new THREE.Mesh(
+        createBeveledPlate(
+          [
+            [-0.022 * ts, 0.018],
+            [0.022 * ts, 0.018],
+            [0.018 * ts, -0.018],
+            [-0.018 * ts, -0.018],
+          ],
+          0.024 * ts,
+          0.005
+        ),
+        trimMat
+      )
+      flankTab.rotation.y = side * 0.88
+      flankTab.position.set(side * 0.112 * ts, 0.042 + row * 0.052, 0.048 * ts)
+      rig.lowerSpine.add(flankTab)
+    }
   }
 
-  // C. CHEST, REACTOR CORE & MODULAR BACKPACK
+  // C. LAYERED CHEST, REACTOR CORE & MODULAR BACKPACK
   const ribCage = new THREE.Mesh(
     createLoftedArmor([
       { y: 0.01, rx: 0.132 * ts, rz: 0.098 * ts, squareness: 2.6 },
@@ -748,6 +1001,24 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     pecAccent.rotation.x = 0.05
     pecAccent.position.set(side * 0.102 * ts, 0.242, 0.136 * ts)
     rig.chest.add(pecAccent)
+
+    const lowerRibPlate = new THREE.Mesh(
+      createBeveledPlate(
+        [
+          [side * 0.02 * ts, 0.024],
+          [side * 0.128 * ts, 0.018],
+          [side * 0.112 * ts, -0.026],
+          [side * 0.018 * ts, -0.022],
+        ],
+        0.028 * ts,
+        0.006
+      ),
+      trimMat
+    )
+    lowerRibPlate.rotation.y = side * -0.22
+    lowerRibPlate.rotation.x = 0.12
+    lowerRibPlate.position.set(side * 0.088 * ts, 0.088, 0.112 * ts)
+    rig.chest.add(lowerRibPlate)
 
     const yoke = new THREE.Mesh(
       createBeveledPlate(
@@ -1068,7 +1339,7 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     rig.neck.add(earDrum)
   })
 
-  // E. ARMS, PAULDRONS, ARTICULATED HANDS & REAL SVG FLAG PATCH
+  // E. LAYERED PAULDRONS, ARMS, ARTICULATED HANDS & REAL SVG FLAG PATCH
   const pScale = pauldronStyle === 'heavy_bulk' ? 1.28 : pauldronStyle === 'sleek' ? 0.78 : 1.0
 
   ;([-1, 1] as const).forEach((side) => {
@@ -1091,19 +1362,17 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     shoulderDrum.rotation.y = Math.PI / 2
     sh.add(shoulderDrum)
 
-    const pauldronCap = new THREE.Mesh(
-      createLoftedArmor([
-        { y: -0.045 * lt * pScale, rx: 0.088 * lt * pScale, rz: 0.096 * lt * pScale, squareness: 3.2 },
-        { y: 0.015 * lt * pScale, rx: 0.082 * lt * pScale, rz: 0.09 * lt * pScale, squareness: 3.0 },
-        { y: 0.065 * lt * pScale, rx: 0.056 * lt * pScale, rz: 0.064 * lt * pScale, squareness: 2.6 },
-        { y: 0.082 * lt * pScale, rx: 0.012 * lt * pScale, rz: 0.014 * lt * pScale, squareness: 2.2 },
-      ]),
-      armorMat
+    appendLayeredPauldron(
+      sh,
+      side,
+      lt,
+      pScale,
+      pauldronStyle,
+      armorMat,
+      secondaryMat,
+      trimMat,
+      chassisMat
     )
-    pauldronCap.rotation.z = side * -0.32
-    pauldronCap.position.set(side * 0.028 * lt * pScale, 0.018 * lt * pScale, 0)
-    pauldronCap.castShadow = true
-    sh.add(pauldronCap)
 
     if (pauldronStyle !== 'sleek') {
       const outerBadge = new THREE.Mesh(
@@ -1122,7 +1391,7 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
       )
       outerBadge.rotation.y = side * (Math.PI / 2)
       outerBadge.rotation.z = side * -0.22
-      outerBadge.position.set(side * 0.092 * lt * pScale, -0.008, 0)
+      outerBadge.position.set(side * 0.098 * lt * pScale, -0.012, 0)
       outerBadge.castShadow = true
       sh.add(outerBadge)
     }
@@ -1135,8 +1404,8 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
       )
       flagPatch.rotation.y = side * (Math.PI / 2)
       flagPatch.rotation.z = side * -0.22
-      const outX = pauldronStyle === 'sleek' ? 0.094 : 0.116
-      flagPatch.position.set(side * outX * lt * pScale, -0.004, 0)
+      const outX = pauldronStyle === 'sleek' ? 0.096 : 0.122
+      flagPatch.position.set(side * outX * lt * pScale, -0.008, 0)
       sh.add(flagPatch)
     }
 
@@ -1159,7 +1428,41 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     bicepArmor.castShadow = true
     sh.add(bicepArmor)
 
+    const bicepPlate = new THREE.Mesh(
+      createBeveledPlate(
+        [
+          [-0.026 * lt, arch.upperArmLen * 0.22],
+          [0.026 * lt, arch.upperArmLen * 0.22],
+          [0.02 * lt, -arch.upperArmLen * 0.22],
+          [-0.02 * lt, -arch.upperArmLen * 0.22],
+        ],
+        0.02 * lt,
+        0.005
+      ),
+      armorMat
+    )
+    bicepPlate.rotation.y = side * (Math.PI / 2)
+    bicepPlate.position.set(side * 0.058 * lt, -arch.upperArmLen * 0.48, 0)
+    sh.add(bicepPlate)
+
     elb.add(createBearingDrum(0.048 * lt, 0.096 * lt, chassisMat, trimMat, armorMat))
+
+    const elbowFin = new THREE.Mesh(
+      createBeveledPlate(
+        [
+          [0, 0.032 * lt],
+          [0.046 * lt, 0.014 * lt],
+          [0.032 * lt, -0.024 * lt],
+          [0, -0.028 * lt],
+        ],
+        0.018 * lt,
+        0.004
+      ),
+      trimMat
+    )
+    elbowFin.rotation.y = side * (Math.PI / 2)
+    elbowFin.position.set(side * 0.046 * lt, 0.006 * lt, -0.032 * lt)
+    elb.add(elbowFin)
 
     const forearmArmor = new THREE.Mesh(
       createLoftedArmor([
@@ -1190,6 +1493,13 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     vambrace.position.set(side * 0.055 * lt, -arch.forearmLen * 0.52, -0.006)
     elb.add(vambrace)
 
+    const forearmSpine = new THREE.Mesh(
+      new THREE.BoxGeometry(0.024 * lt, arch.forearmLen * 0.64, 0.018 * lt),
+      trimMat
+    )
+    forearmSpine.position.set(0, -arch.forearmLen * 0.52, 0.064 * lt)
+    elb.add(forearmSpine)
+
     const wristCuff = new THREE.Mesh(
       new THREE.CylinderGeometry(0.044 * lt, 0.048 * lt, 0.05, 16),
       chassisMat
@@ -1197,91 +1507,18 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     wristCuff.position.y = -0.015
     wri.add(wristCuff)
 
-    // Hand palm block + knuckle bar + 4 curled fingers + thumb on fistAnchor
-    const palmCore = new THREE.Mesh(
-      new THREE.BoxGeometry(0.092 * lt, 0.072 * lt, 0.054 * lt),
-      chassisMat
-    )
-    palmCore.position.set(0, 0.012 * lt, 0)
-    palmCore.castShadow = true
-    fistAnchor.add(palmCore)
-
-    const handBack = new THREE.Mesh(
-      createBeveledPlate(
-        [
-          [-0.046 * lt, 0.034 * lt],
-          [0.046 * lt, 0.034 * lt],
-          [0.052 * lt, -0.024 * lt],
-          [-0.052 * lt, -0.024 * lt],
-        ],
-        0.03 * lt,
-        0.007
-      ),
-      armorMat
-    )
-    handBack.position.set(0, 0.01 * lt, 0.024 * lt)
-    handBack.castShadow = true
-    fistAnchor.add(handBack)
-
-    const knuckleBar = new THREE.Mesh(
-      createBeveledPlate(
-        [
-          [-0.05 * lt, 0.016 * lt],
-          [0.05 * lt, 0.016 * lt],
-          [0.046 * lt, -0.016 * lt],
-          [-0.046 * lt, -0.016 * lt],
-        ],
-        0.024 * lt,
-        0.006
-      ),
-      secondaryMat
-    )
-    knuckleBar.position.set(0, -0.018 * lt, 0.028 * lt)
-    knuckleBar.castShadow = true
-    fistAnchor.add(knuckleBar)
-
-    for (let f = 0; f < 4; f++) {
-      const fx = (-0.034 + f * 0.0226) * lt
-      const fingerDrop = (f === 1 || f === 2 ? 0.004 : -0.002) * lt
-
-      const proximal = new THREE.Mesh(
-        new THREE.BoxGeometry(0.018 * lt, 0.024 * lt, 0.034 * lt),
-        armorMat
-      )
-      proximal.position.set(fx, -0.032 * lt + fingerDrop, 0.03 * lt)
-      proximal.rotation.set(0.45, 0, 0)
-      proximal.castShadow = true
-      fistAnchor.add(proximal)
-
-      const distal = new THREE.Mesh(
-        new THREE.BoxGeometry(0.017 * lt, 0.028 * lt, 0.022 * lt),
-        trimMat
-      )
-      distal.position.set(fx, -0.046 * lt + fingerDrop, 0.012 * lt)
-      distal.rotation.set(1.12, 0, 0)
-      distal.castShadow = true
-      fistAnchor.add(distal)
-    }
-
-    const thumbProximal = new THREE.Mesh(
-      new THREE.BoxGeometry(0.022 * lt, 0.034 * lt, 0.024 * lt),
-      secondaryMat
-    )
-    thumbProximal.position.set(-side * 0.052 * lt, 0.002 * lt, 0.026 * lt)
-    thumbProximal.rotation.set(0.25, 0, side * -0.45)
-    thumbProximal.castShadow = true
-    fistAnchor.add(thumbProximal)
-
-    const thumbTip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.02 * lt, 0.026 * lt, 0.022 * lt),
+    appendArticulatedMechHand(
+      fistAnchor,
+      side,
+      lt,
+      chassisMat,
+      armorMat,
+      secondaryMat,
       trimMat
     )
-    thumbTip.position.set(-side * 0.038 * lt, -0.024 * lt, 0.036 * lt)
-    thumbTip.rotation.set(0.75, 0, side * -0.95)
-    fistAnchor.add(thumbTip)
   })
 
-  // F. LEGS & BOOTS
+  // F. LAYERED LEGS, KNEE GUARDS & ARMORED BOOTS
   ;([-1, 1] as const).forEach((side) => {
     const hip = side === -1 ? rig.leftHip : rig.rightHip
     const knee = side === -1 ? rig.leftKnee : rig.rightKnee
@@ -1300,6 +1537,23 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     )
     thighShell.castShadow = true
     hip.add(thighShell)
+
+    const thighFrontPlate = new THREE.Mesh(
+      createBeveledPlate(
+        [
+          [-0.046 * lt, arch.thighLen * 0.34],
+          [0.046 * lt, arch.thighLen * 0.34],
+          [0.036 * lt, -arch.thighLen * 0.34],
+          [-0.036 * lt, -arch.thighLen * 0.34],
+        ],
+        0.024 * lt,
+        0.006
+      ),
+      secondaryMat
+    )
+    thighFrontPlate.position.set(0, -arch.thighLen * 0.52, 0.086 * lt)
+    thighFrontPlate.castShadow = true
+    hip.add(thighFrontPlate)
 
     if (c.hasTacticalStripes) {
       const band1 = new THREE.Mesh(
@@ -1334,6 +1588,13 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     patella.castShadow = true
     knee.add(patella)
 
+    const patellaLip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.038 * lt, 0.022 * lt, 0.024 * lt),
+      trimMat
+    )
+    patellaLip.position.set(0, 0.032 * lt, 0.098 * lt)
+    knee.add(patellaLip)
+
     const shinShell = new THREE.Mesh(
       createLoftedArmor([
         { y: -(arch.shinLen - 0.018), rx: 0.05 * lt, rz: 0.058 * lt, squareness: 2.9 },
@@ -1361,6 +1622,22 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     )
     shinCrest.position.set(0, -arch.shinLen * 0.48, 0.074 * lt)
     knee.add(shinCrest)
+
+    const calfPlate = new THREE.Mesh(
+      createBeveledPlate(
+        [
+          [-0.038 * lt, arch.shinLen * 0.28],
+          [0.038 * lt, arch.shinLen * 0.28],
+          [0.028 * lt, -arch.shinLen * 0.28],
+          [-0.028 * lt, -arch.shinLen * 0.28],
+        ],
+        0.022 * lt,
+        0.006
+      ),
+      chassisMat
+    )
+    calfPlate.position.set(0, -arch.shinLen * 0.48, -0.068 * lt)
+    knee.add(calfPlate)
 
     const ankleDrum = createBearingDrum(0.046 * lt, 0.108 * lt, chassisMat, trimMat, armorMat)
     ankleDrum.position.y = 0.02
@@ -1401,6 +1678,13 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     bootToe.position.set(0, -0.008, 0.138)
     bootToe.castShadow = true
     ankle.add(bootToe)
+
+    const bootSole = new THREE.Mesh(
+      new THREE.BoxGeometry(0.118 * lt, 0.014, 0.235),
+      chassisMat
+    )
+    bootSole.position.set(0, -0.025, 0.056)
+    ankle.add(bootSole)
   })
 
   // Auto-apply real SVG flag colors & shoulder texture
@@ -1451,7 +1735,6 @@ const UN_193_ISO2 = new Set([
   'ug','ua','ae','gb','us','uy','uz','vu','ve','vn','ye','zm','zw',
 ])
 
-// Hand-picked local squads (add any country here anytime)
 const CUSTOM_SQUADS: Record<string, string[]> = {
   ke: ['Njoroge', 'Kamau', 'Ochieng', 'Wanjiku', 'Kipchoge'],
   jp: ['Kenji', 'Takeshi', 'Haruto', 'Daiki', 'Ren'],
@@ -1674,7 +1957,6 @@ function hashCode(str: string): number {
 function buildWorldRoster(fightersPerCountry = 5): Participant[] {
   const countries = (rawCountries as RawFlagCountry[])
     .filter((c) => c.iso && UN_193_ISO2.has(c.code.toLowerCase()))
-    // Put Kenya first so your default arena bout always showcases KEN-01 NJOROGE
     .sort((a, b) => (a.code === 'ke' ? -1 : b.code === 'ke' ? 1 : a.name.localeCompare(b.name)))
 
   const roster: Participant[] = []
@@ -1721,7 +2003,6 @@ function buildWorldRoster(fightersPerCountry = 5): Participant[] {
 
 export const PARTICIPANTS: Participant[] = buildWorldRoster(5)
 
-// Backward-compatible export for testbed/action pages
 export const CHARACTERS: Record<string, BoxerArchetype> = {
   agile: PARTICIPANTS[0].archetype,
   slugger: PARTICIPANTS[5].archetype,

@@ -1,1471 +1,762 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState, useCallback } from 'react'
 import * as THREE from 'three'
-import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
-import { BoxerRig, AnimState } from '../../boxing/types'
-import { PARTICIPANTS } from '../../boxing/characters'
-import { buildBoxer } from '../../boxing/buildBoxer'
-import {
-  createFootPinState,
-  enforceFloorContact,
-  FootPinState,
-  pinStanceFootAndGround,
-} from '../../boxing/ik'
-import { applyBoxerPose, applyKnockdownFallPose } from '../../boxing/animations'
-import {
-  CAMERA_OPTIONS,
-  CameraMode,
-  DirectorBot,
-  ENV_ORDER,
-  ENV_PRESETS,
-  EnvPresetKey,
-} from '../../boxing/directorBot'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 
-const CANVAS_Y = 0.25
-const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
-const ARENA_RADIUS = 4.5
-const RING_WALK_LIMIT = 3.1
+// ============================================================================
+// 1. VISEME & PHONEME TIMELINE DEFINITIONS
+// ============================================================================
+type VisemeKey = 'sil' | 'AA' | 'EE' | 'OO' | 'BMP' | 'FV' | 'TH' | 'CH'
 
-const IDB_DB_NAME = 'wrc_mixamo_arena_db_v1'
-const IDB_STORE_NAME = 'fbx_characters'
-
-type StanceFoot = 'left' | 'right' | 'none'
-type StrikeLimb = 'leftFist' | 'rightFist' | 'leftFoot' | 'rightFoot'
-
-interface Vec3 {
-  x: number
-  y: number
-  z: number
+interface VisemePose {
+  jawOpen: number
+  lipWidth: number
+  lipRound: number
+  upperLipLift: number
+  lowerLipTuck: number
+  tongueRaise: number
 }
 
-interface PoseData {
-  hipPos: Vec3
-  hips: Vec3
-  lowerSpine: Vec3
-  chest: Vec3
-  neck: Vec3
-  leftShoulder: Vec3
-  leftElbowX: number
-  rightShoulder: Vec3
-  rightElbowX: number
-  leftHip: Vec3
-  leftKneeX: number
-  leftAnkleX: number
-  rightHip: Vec3
-  rightKneeX: number
-  rightAnkleX: number
+const VISEME_POSES: Record<VisemeKey, VisemePose> = {
+  sil: { jawOpen: 0.02, lipWidth: 0.0, lipRound: 0.0, upperLipLift: 0.0, lowerLipTuck: 0.0, tongueRaise: 0.0 },
+  AA: { jawOpen: 0.85, lipWidth: 0.15, lipRound: 0.0, upperLipLift: 0.25, lowerLipTuck: 0.0, tongueRaise: 0.05 },
+  EE: { jawOpen: 0.34, lipWidth: 0.88, lipRound: 0.0, upperLipLift: 0.35, lowerLipTuck: 0.0, tongueRaise: 0.2 },
+  OO: { jawOpen: 0.42, lipWidth: -0.85, lipRound: 0.95, upperLipLift: 0.1, lowerLipTuck: 0.0, tongueRaise: 0.0 },
+  BMP: { jawOpen: 0.0, lipWidth: -0.1, lipRound: 0.15, upperLipLift: -0.15, lowerLipTuck: 0.15, tongueRaise: 0.0 },
+  FV: { jawOpen: 0.16, lipWidth: 0.25, lipRound: 0.0, upperLipLift: 0.22, lowerLipTuck: 0.85, tongueRaise: 0.0 },
+  TH: { jawOpen: 0.28, lipWidth: 0.32, lipRound: 0.0, upperLipLift: 0.18, lowerLipTuck: 0.0, tongueRaise: 0.82 },
+  CH: { jawOpen: 0.32, lipWidth: -0.35, lipRound: 0.55, upperLipLift: 0.28, lowerLipTuck: 0.0, tongueRaise: 0.35 },
 }
 
-interface SavedKeyframe {
-  u: number
-  stanceFoot: StanceFoot
-  pose: PoseData
+interface TimelineCue {
+  t: number
+  v: VisemeKey
+  word: string
 }
 
-export interface SavedAnimationClip {
-  moveName: string
-  category?: string
-  tags?: string[]
-  durationSec: number
-  impactU: number
-  strikeLimb: StrikeLimb
-  targetDistanceM?: number
-  dummyDown?: boolean
-  keyframes: SavedKeyframe[]
-}
+const SCRIPT_TEXT = 'Hey, there. We are going to create awesome stories together.'
 
-interface StoredCharacterRecord {
-  id: string
-  name: string
-  fileName: string
-  heightM: number
-  savedAt: number
-  buffer: ArrayBuffer
-}
+const PHONEME_TIMELINE: TimelineCue[] = [
+  { t: 0.0, v: 'sil', word: 'Hey,' },
+  { t: 0.05, v: 'AA', word: 'Hey,' },
+  { t: 0.14, v: 'EE', word: 'Hey,' },
+  { t: 0.32, v: 'TH', word: 'there.' },
+  { t: 0.44, v: 'AA', word: 'there.' },
+  { t: 0.56, v: 'CH', word: 'there.' },
+  { t: 0.72, v: 'sil', word: 'there.' },
 
-interface SavedCharacterMeta {
-  id: string
-  name: string
-  fileName: string
-  heightM: number
-  savedAt: number
-}
+  { t: 1.02, v: 'OO', word: 'We' },
+  { t: 1.12, v: 'EE', word: 'We' },
+  { t: 1.24, v: 'AA', word: 'are' },
+  { t: 1.35, v: 'CH', word: 'are' },
+  { t: 1.46, v: 'TH', word: 'going' },
+  { t: 1.54, v: 'OO', word: 'going' },
+  { t: 1.66, v: 'EE', word: 'going' },
+  { t: 1.78, v: 'TH', word: 'to' },
+  { t: 1.85, v: 'OO', word: 'to' },
+  { t: 1.96, v: 'TH', word: 'create' },
+  { t: 2.04, v: 'CH', word: 'create' },
+  { t: 2.13, v: 'EE', word: 'create' },
+  { t: 2.25, v: 'AA', word: 'create' },
+  { t: 2.38, v: 'TH', word: 'create' },
+  { t: 2.52, v: 'AA', word: 'awesome' },
+  { t: 2.68, v: 'TH', word: 'awesome' },
+  { t: 2.78, v: 'BMP', word: 'awesome' },
+  { t: 2.92, v: 'TH', word: 'stories' },
+  { t: 3.04, v: 'OO', word: 'stories' },
+  { t: 3.16, v: 'CH', word: 'stories' },
+  { t: 3.26, v: 'EE', word: 'stories' },
+  { t: 3.42, v: 'TH', word: 'together.' },
+  { t: 3.5, v: 'OO', word: 'together.' },
+  { t: 3.6, v: 'AA', word: 'together.' },
+  { t: 3.72, v: 'TH', word: 'together.' },
+  { t: 3.84, v: 'AA', word: 'together.' },
+  { t: 4.05, v: 'sil', word: '' },
+]
 
-interface LoadedCharacterRuntime extends SavedCharacterMeta {
-  object: THREE.Object3D
-}
+// ============================================================================
+// 2. PROCEDURAL TEXTURES & HUMAN HEAD BUILDER
+// ============================================================================
+function createSkinTexture(): THREE.CanvasTexture {
+  const size = 512
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')!
 
-interface FighterRuntime {
-  name: string
-  rig: BoxerRig
-  customChar: LoadedCharacterRuntime | null
-  pin: FootPinState
-  hp: number
-  maxHp: number
-  stamina: number
-  posX: number
-  posZ: number
-  facingYaw: number
-  animState: AnimState
-  activeSavedMove: SavedAnimationClip | null
-  moveElapsed: number
-  hasDealtImpact: boolean
-  knockedDown: boolean
-  koProgress: number
-  aiCooldown: number
-}
+  ctx.fillStyle = '#d99e82'
+  ctx.fillRect(0, 0, size, size)
 
-const round3 = (n: number) => Math.round(n * 1000) / 1000
-
-function openCharacterDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof window === 'undefined' || !('indexedDB' in window)) {
-      reject(new Error('IndexedDB unavailable'))
-      return
-    }
-    const req = window.indexedDB.open(IDB_DB_NAME, 1)
-    req.onupgradeneeded = () => {
-      const db = req.result
-      if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
-        db.createObjectStore(IDB_STORE_NAME, { keyPath: 'id' })
-      }
-    }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
-  })
-}
-
-async function idbPutCharacter(record: StoredCharacterRecord): Promise<void> {
-  const db = await openCharacterDb()
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE_NAME, 'readwrite')
-    tx.objectStore(IDB_STORE_NAME).put(record)
-    tx.oncomplete = () => {
-      db.close()
-      resolve()
-    }
-    tx.onerror = () => {
-      db.close()
-      reject(tx.error)
-    }
-  })
-}
-
-async function idbGetAllCharacters(): Promise<StoredCharacterRecord[]> {
-  const db = await openCharacterDb()
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE_NAME, 'readonly')
-    const req = tx.objectStore(IDB_STORE_NAME).getAll()
-    req.onsuccess = () => {
-      const rows = Array.isArray(req.result) ? (req.result as StoredCharacterRecord[]) : []
-      rows.sort((a, b) => b.savedAt - a.savedAt)
-      db.close()
-      resolve(rows)
-    }
-    req.onerror = () => {
-      db.close()
-      reject(req.error)
-    }
-  })
-}
-
-async function idbDeleteCharacter(id: string): Promise<void> {
-  const db = await openCharacterDb()
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE_NAME, 'readwrite')
-    tx.objectStore(IDB_STORE_NAME).delete(id)
-    tx.oncomplete = () => {
-      db.close()
-      resolve()
-    }
-    tx.onerror = () => {
-      db.close()
-      reject(tx.error)
-    }
-  })
-}
-
-function normalizeClip(raw: unknown, fallbackName = 'saved_move'): SavedAnimationClip | null {
-  if (!raw || typeof raw !== 'object') return null
-  const obj = raw as Record<string, unknown>
-  const keyframes = Array.isArray(obj.keyframes) ? (obj.keyframes as SavedKeyframe[]) : []
-  const moveName =
-    typeof obj.moveName === 'string' && obj.moveName.trim()
-      ? obj.moveName.trim()
-      : fallbackName
-
-  const strikeLimb: StrikeLimb =
-    obj.strikeLimb === 'leftFist' ||
-    obj.strikeLimb === 'rightFist' ||
-    obj.strikeLimb === 'leftFoot' ||
-    obj.strikeLimb === 'rightFoot'
-      ? obj.strikeLimb
-      : 'leftFist'
-
-  return {
-    moveName,
-    category: typeof obj.category === 'string' ? obj.category : 'strike',
-    tags: Array.isArray(obj.tags) ? (obj.tags as string[]) : [],
-    durationSec: Number(obj.durationSec) > 0 ? Number(obj.durationSec) : 0.8,
-    impactU:
-      typeof obj.impactU === 'number' && !Number.isNaN(obj.impactU)
-        ? Math.max(0, Math.min(1, obj.impactU))
-        : 0.5,
-    strikeLimb,
-    targetDistanceM:
-      typeof obj.targetDistanceM === 'number' ? obj.targetDistanceM : 1.2,
-    dummyDown: Boolean(obj.dummyDown),
-    keyframes,
-  }
-}
-
-function applyPoseDataToRig(rig: BoxerRig, p: PoseData) {
-  rig.hips.position.set(p.hipPos.x, p.hipPos.y, p.hipPos.z)
-  rig.hips.rotation.set(p.hips.x, p.hips.y, p.hips.z)
-  rig.lowerSpine.rotation.set(p.lowerSpine.x, p.lowerSpine.y, p.lowerSpine.z)
-  rig.chest.rotation.set(p.chest.x, p.chest.y, p.chest.z)
-  rig.neck.rotation.set(p.neck.x, p.neck.y, p.neck.z)
-
-  rig.leftClavicle.rotation.set(0, 0, 0)
-  rig.rightClavicle.rotation.set(0, 0, 0)
-  rig.leftWrist.rotation.set(0, 0, 0)
-  rig.rightWrist.rotation.set(0, 0, 0)
-
-  rig.leftShoulder.rotation.set(p.leftShoulder.x, p.leftShoulder.y, p.leftShoulder.z)
-  rig.leftElbow.rotation.set(p.leftElbowX, 0, 0)
-  rig.rightShoulder.rotation.set(p.rightShoulder.x, p.rightShoulder.y, p.rightShoulder.z)
-  rig.rightElbow.rotation.set(p.rightElbowX, 0, 0)
-
-  rig.leftHip.rotation.set(p.leftHip.x, p.leftHip.y, p.leftHip.z)
-  rig.leftKnee.rotation.set(p.leftKneeX, 0, 0)
-  rig.leftAnkle.rotation.set(p.leftAnkleX, 0, 0)
-
-  rig.rightHip.rotation.set(p.rightHip.x, p.rightHip.y, p.rightHip.z)
-  rig.rightKnee.rotation.set(p.rightKneeX, 0, 0)
-  rig.rightAnkle.rotation.set(p.rightAnkleX, 0, 0)
-}
-
-function lerpVec3(a: Vec3, b: Vec3, t: number): Vec3 {
-  return {
-    x: THREE.MathUtils.lerp(a.x, b.x, t),
-    y: THREE.MathUtils.lerp(a.y, b.y, t),
-    z: THREE.MathUtils.lerp(a.z, b.z, t),
-  }
-}
-
-const _ea = new THREE.Euler()
-const _eb = new THREE.Euler()
-const _qa = new THREE.Quaternion()
-const _qb = new THREE.Quaternion()
-
-function slerpEulerVec3(a: Vec3, b: Vec3, t: number): Vec3 {
-  _ea.set(a.x, a.y, a.z, 'XYZ')
-  _eb.set(b.x, b.y, b.z, 'XYZ')
-  _qa.setFromEuler(_ea)
-  _qb.setFromEuler(_eb)
-  _qa.slerp(_qb, t)
-  _ea.setFromQuaternion(_qa, 'XYZ')
-  return { x: _ea.x, y: _ea.y, z: _ea.z }
-}
-
-function sampleSavedAnimation(
-  clip: SavedAnimationClip,
-  u: number
-): { pose: PoseData; stanceFoot: StanceFoot } {
-  const kfs = Array.isArray(clip.keyframes) ? clip.keyframes : []
-  const sorted = [...kfs].sort((a, b) => a.u - b.u)
-  if (sorted.length === 0) {
-    return {
-      stanceFoot: 'left',
-      pose: {
-        hipPos: { x: 0, y: 0.94, z: 0 },
-        hips: { x: 0, y: 0, z: 0 },
-        lowerSpine: { x: 0, y: 0, z: 0 },
-        chest: { x: 0, y: 0, z: 0 },
-        neck: { x: 0, y: 0, z: 0 },
-        leftShoulder: { x: -0.9, y: 0, z: 0.1 },
-        leftElbowX: -1.5,
-        rightShoulder: { x: -0.9, y: 0, z: -0.1 },
-        rightElbowX: -1.5,
-        leftHip: { x: -0.25, y: 0, z: -0.08 },
-        leftKneeX: 0.35,
-        leftAnkleX: -0.1,
-        rightHip: { x: 0.25, y: 0, z: 0.08 },
-        rightKneeX: 0.35,
-        rightAnkleX: -0.1,
-      },
-    }
+  const addZone = (u: number, v: number, rx: number, ry: number, color: string) => {
+    const x = u * size
+    const y = (1 - v) * size
+    const r = Math.max(rx, ry) * size
+    const grad = ctx.createRadialGradient(x, y, 2, x, y, r)
+    grad.addColorStop(0, color)
+    grad.addColorStop(1, 'rgba(0,0,0,0)')
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(rx / Math.max(rx, ry), ry / Math.max(rx, ry))
+    ctx.fillStyle = grad
+    ctx.beginPath()
+    ctx.arc(0, 0, r, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.restore()
   }
 
-  if (u <= sorted[0].u) {
-    return { pose: sorted[0].pose, stanceFoot: sorted[0].stanceFoot }
-  }
-  if (u >= sorted[sorted.length - 1].u) {
-    const last = sorted[sorted.length - 1]
-    return { pose: last.pose, stanceFoot: last.stanceFoot }
+  addZone(0.36, 0.48, 0.11, 0.08, 'rgba(196, 98, 86, 0.28)')
+  addZone(0.64, 0.48, 0.11, 0.08, 'rgba(196, 98, 86, 0.28)')
+  addZone(0.5, 0.5, 0.06, 0.08, 'rgba(202, 102, 90, 0.30)')
+  addZone(0.5, 0.37, 0.095, 0.036, 'rgba(162, 68, 74, 0.72)')
+  addZone(0.39, 0.58, 0.065, 0.035, 'rgba(110, 74, 66, 0.28)')
+  addZone(0.61, 0.58, 0.065, 0.035, 'rgba(110, 74, 66, 0.28)')
+
+  let seed = 1337
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647
+    return (seed - 1) / 2147483646
   }
 
-  for (let i = 0; i < sorted.length - 1; i++) {
-    const a = sorted[i]
-    const b = sorted[i + 1]
-    if (u >= a.u && u <= b.u) {
-      const span = Math.max(0.0001, b.u - a.u)
-      const rawT = (u - a.u) / span
-      const t = rawT * rawT * (3 - 2 * rawT)
-      return {
-        stanceFoot: rawT < 0.5 ? a.stanceFoot : b.stanceFoot,
-        pose: {
-          hipPos: lerpVec3(a.pose.hipPos, b.pose.hipPos, t),
-          hips: slerpEulerVec3(a.pose.hips, b.pose.hips, t),
-          lowerSpine: slerpEulerVec3(a.pose.lowerSpine, b.pose.lowerSpine, t),
-          chest: slerpEulerVec3(a.pose.chest, b.pose.chest, t),
-          neck: slerpEulerVec3(a.pose.neck, b.pose.neck, t),
-          leftShoulder: slerpEulerVec3(a.pose.leftShoulder, b.pose.leftShoulder, t),
-          leftElbowX: THREE.MathUtils.lerp(a.pose.leftElbowX, b.pose.leftElbowX, t),
-          rightShoulder: slerpEulerVec3(a.pose.rightShoulder, b.pose.rightShoulder, t),
-          rightElbowX: THREE.MathUtils.lerp(a.pose.rightElbowX, b.pose.rightElbowX, t),
-          leftHip: slerpEulerVec3(a.pose.leftHip, b.pose.leftHip, t),
-          leftKneeX: THREE.MathUtils.lerp(a.pose.leftKneeX, b.pose.leftKneeX, t),
-          leftAnkleX: THREE.MathUtils.lerp(a.pose.leftAnkleX, b.pose.leftAnkleX, t),
-          rightHip: slerpEulerVec3(a.pose.rightHip, b.pose.rightHip, t),
-          rightKneeX: THREE.MathUtils.lerp(a.pose.rightKneeX, b.pose.rightKneeX, t),
-          rightAnkleX: THREE.MathUtils.lerp(a.pose.rightAnkleX, b.pose.rightAnkleX, t),
-        },
-      }
-    }
+  for (let i = 0; i < 5000; i++) {
+    const x = rand() * size
+    const y = rand() * size
+    ctx.fillStyle = rand() > 0.45 ? 'rgba(115, 68, 52, 0.06)' : 'rgba(255, 228, 212, 0.06)'
+    ctx.fillRect(x, y, 1.5, 1.5)
   }
 
-  return { pose: sorted[0].pose, stanceFoot: sorted[0].stanceFoot }
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
 }
 
-function buildCharacterRuntimeFromBuffer(
-  buffer: ArrayBuffer,
-  meta: SavedCharacterMeta,
-  targetHeightM = 1.78
-): LoadedCharacterRuntime {
-  const object = new FBXLoader().parse(buffer.slice(0), '')
-  object.traverse((child) => {
-    if ((child as THREE.Mesh).isMesh) {
-      const m = child as THREE.Mesh
-      m.castShadow = true
-      m.receiveShadow = true
-    }
+function createIrisTexture(): THREE.CanvasTexture {
+  const size = 256
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')!
+
+  const cx = size / 2
+  const cy = size / 2
+  ctx.fillStyle = '#f4f1ee'
+  ctx.fillRect(0, 0, size, size)
+
+  const irisR = size * 0.24
+  const grad = ctx.createRadialGradient(cx, cy, irisR * 0.25, cx, cy, irisR)
+  grad.addColorStop(0, '#5c7a52')
+  grad.addColorStop(0.65, '#3b5742')
+  grad.addColorStop(1, '#1b2822')
+  ctx.fillStyle = grad
+  ctx.beginPath()
+  ctx.arc(cx, cy, irisR, 0, Math.PI * 2)
+  ctx.fill()
+
+  ctx.fillStyle = '#090a0d'
+  ctx.beginPath()
+  ctx.arc(cx, cy, irisR * 0.42, 0, Math.PI * 2)
+  ctx.fill()
+
+  ctx.fillStyle = 'rgba(255,255,255,0.88)'
+  ctx.beginPath()
+  ctx.arc(cx - irisR * 0.24, cy - irisR * 0.24, irisR * 0.14, 0, Math.PI * 2)
+  ctx.fill()
+
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  return tex
+}
+
+interface HeadRig {
+  root: THREE.Group
+  headPivot: THREE.Group
+  leftEye: THREE.Mesh
+  rightEye: THREE.Mesh
+  leftUpperLid: THREE.Mesh
+  rightUpperLid: THREE.Mesh
+  lowerTeeth: THREE.Group
+  tongue: THREE.Mesh
+  updateViseme: (pose: VisemePose, browRaise: number) => void
+}
+
+function buildHumanHead(scene: THREE.Scene): HeadRig {
+  const root = new THREE.Group()
+  scene.add(root)
+
+  const headPivot = new THREE.Group()
+  root.add(headPivot)
+
+  const skinTex = createSkinTexture()
+  const skinMat = new THREE.MeshStandardMaterial({
+    map: skinTex,
+    roughness: 0.48,
+    metalness: 0.02,
   })
 
-  object.position.set(0, 0, 0)
-  object.rotation.set(0, 0, 0)
-  object.scale.setScalar(1)
-  object.updateMatrixWorld(true)
+  const segW = 80
+  const segH = 80
+  const headGeo = new THREE.SphereGeometry(1, segW, segH)
+  const posAttr = headGeo.attributes.position as THREE.BufferAttribute
+  const uvAttr = headGeo.attributes.uv as THREE.BufferAttribute
+  const basePositions = new Float32Array(posAttr.count * 3)
 
-  const box = new THREE.Box3().setFromObject(object)
-  const height = Math.max(0.2, box.max.y - box.min.y)
-  object.scale.setScalar(targetHeightM / height)
-  object.updateMatrixWorld(true)
+  for (let i = 0; i < posAttr.count; i++) {
+    const rawX = posAttr.getX(i)
+    const rawY = posAttr.getY(i)
+    const rawZ = posAttr.getZ(i)
+    const len = Math.hypot(rawX, rawY, rawZ) || 1
+    const nx = rawX / len
+    const ny = rawY / len
+    const nz = rawZ / len
 
-  const scaledBox = new THREE.Box3().setFromObject(object)
-  object.position.y = -scaledBox.min.y
+    let x = nx * 0.78
+    let y = ny * 1.04
+    let z = nz * 0.88
 
-  return {
-    ...meta,
-    heightM: round3(height),
-    object,
+    if (nz < 0 && ny > -0.2) {
+      z += nz * 0.12 * Math.cos(ny * 1.4)
+    }
+
+    if (ny < 0.05) {
+      const t = Math.min(1, (-ny + 0.05) / 1.05)
+      x *= 1 - t * 0.34
+      if (nz > 0) z += t * 0.06
+    }
+
+    if (ny < -0.68) {
+      const neckT = Math.min(1, (-ny - 0.68) / 0.32)
+      x = THREE.MathUtils.lerp(x, nx * 0.44, neckT * 0.85)
+      z = THREE.MathUtils.lerp(z, nz * 0.46 - 0.14, neckT * 0.85)
+      y -= neckT * 0.38
+    }
+
+    if (nz > 0.15) {
+      const frontMask = Math.pow(Math.max(0, nz), 1.4)
+
+      const browDist = Math.exp(-Math.pow((ny - 0.24) / 0.085, 2)) * Math.exp(-Math.pow(nx / 0.55, 2))
+      z += browDist * 0.075 * frontMask
+
+      const eyeDx = (Math.abs(nx) - 0.27) / 0.13
+      const eyeDy = (ny - 0.13) / 0.075
+      z -= Math.exp(-(eyeDx * eyeDx + eyeDy * eyeDy)) * 0.095 * frontMask
+
+      const cheekDx = (Math.abs(nx) - 0.36) / 0.18
+      const cheekDy = (ny + 0.02) / 0.13
+      const cheekMask = Math.exp(-(cheekDx * cheekDx + cheekDy * cheekDy))
+      z += cheekMask * 0.065 * frontMask
+      x += Math.sign(nx) * cheekMask * 0.03
+
+      const noseWidth = Math.exp(-Math.pow(nx / 0.085, 2))
+      const noseProfile =
+        ny > -0.11 && ny < 0.22
+          ? Math.sin(((ny + 0.11) / 0.33) * Math.PI) * (ny < 0.02 ? 1.25 : 0.75)
+          : 0
+      z += noseWidth * Math.max(0, noseProfile) * 0.19 * frontMask
+
+      const nostrilDx = (Math.abs(nx) - 0.085) / 0.045
+      const nostrilDy = (ny + 0.09) / 0.035
+      z += Math.exp(-(nostrilDx * nostrilDx + nostrilDy * nostrilDy)) * 0.055 * frontMask
+
+      const muzzleMask = Math.exp(-Math.pow(nx / 0.34, 2)) * Math.exp(-Math.pow((ny + 0.32) / 0.18, 2))
+      z += muzzleMask * 0.065 * frontMask
+
+      const lipXMask = Math.exp(-Math.pow(nx / 0.22, 2))
+      const upperLip = Math.exp(-Math.pow((ny + 0.255) / 0.028, 2)) * lipXMask
+      const lowerLip = Math.exp(-Math.pow((ny + 0.315) / 0.032, 2)) * lipXMask
+      z += (upperLip * 0.068 + lowerLip * 0.062) * frontMask
+
+      const seam = Math.exp(-Math.pow((ny + 0.285) / 0.011, 2)) * lipXMask
+      z -= seam * 0.042 * frontMask
+
+      const chinMask = Math.exp(-Math.pow(nx / 0.18, 2)) * Math.exp(-Math.pow((ny + 0.52) / 0.11, 2))
+      z += chinMask * 0.095 * frontMask
+    }
+
+    const earDx = (Math.abs(nx) - 0.94) / 0.15
+    const earDy = (ny - 0.01) / 0.14
+    const earDz = (nz + 0.04) / 0.11
+    x += Math.sign(nx) * Math.exp(-(earDx * earDx + earDy * earDy + earDz * earDz)) * 0.085
+
+    basePositions[i * 3] = x
+    basePositions[i * 3 + 1] = y
+    basePositions[i * 3 + 2] = z
+    posAttr.setXYZ(i, x, y, z)
+
+    const u = 0.5 + Math.atan2(nx, Math.max(0.05, nz + 0.35)) / (Math.PI * 1.15)
+    const v = 0.5 + ny * 0.48
+    uvAttr.setXY(i, THREE.MathUtils.clamp(u, 0.01, 0.99), THREE.MathUtils.clamp(v, 0.01, 0.99))
   }
-}
 
-function getLimbWorldPos(fighter: FighterRuntime, limb: StrikeLimb): THREE.Vector3 {
-  fighter.rig.root.updateMatrixWorld(true)
-  const out = new THREE.Vector3()
-  if (limb === 'leftFist') fighter.rig.leftWrist.getWorldPosition(out)
-  else if (limb === 'rightFist') fighter.rig.rightWrist.getWorldPosition(out)
-  else if (limb === 'leftFoot') fighter.rig.leftAnkle.getWorldPosition(out)
-  else fighter.rig.rightAnkle.getWorldPosition(out)
-  return out
-}
+  headGeo.computeVertexNormals()
 
-function getTorsoCenterWorld(fighter: FighterRuntime): THREE.Vector3 {
-  fighter.rig.root.updateMatrixWorld(true)
-  const out = new THREE.Vector3()
-  fighter.rig.chest.getWorldPosition(out)
-  return out
-}
+  const headMesh = new THREE.Mesh(headGeo, skinMat)
+  headMesh.castShadow = true
+  headMesh.receiveShadow = true
+  headPivot.add(headMesh)
 
-export default function SavedAnimationsFightPage() {
-  const mountRef = useRef<HTMLDivElement>(null)
-  const charInputRef = useRef<HTMLInputElement>(null)
-  const jsonInputRef = useRef<HTMLInputElement>(null)
-
-  const [lobbyOpen, setLobbyOpen] = useState(true)
-  const [playing, setPlaying] = useState(false)
-  const [envKey, setEnvKey] = useState<EnvPresetKey>('underground')
-  const [cameraMode, setCameraMode] = useState<CameraMode>('auto')
-  const [statusBanner, setStatusBanner] = useState(
-    'Restoring saved characters & animations...'
+  const mouthCavity = new THREE.Mesh(
+    new THREE.SphereGeometry(0.24, 20, 16),
+    new THREE.MeshStandardMaterial({ color: 0x2b0b0e, roughness: 0.85, side: THREE.BackSide })
   )
+  mouthCavity.scale.set(0.95, 0.75, 1.1)
+  mouthCavity.position.set(0, -0.3, 0.64)
+  headPivot.add(mouthCavity)
 
-  const [savedMetas, setSavedMetas] = useState<SavedCharacterMeta[]>([])
-  const [loadedCharacters, setLoadedCharacters] = useState<Record<string, LoadedCharacterRuntime>>({})
-  const [leftCharId, setLeftCharId] = useState<string>('')
-  const [rightCharId, setRightCharId] = useState<string>('')
-
-  const [savedAnimations, setSavedAnimations] = useState<SavedAnimationClip[]>([])
-  const [enabledMoveNames, setEnabledMoveNames] = useState<string[]>([])
-
-  const [hudState, setHudState] = useState({
-    leftName: 'Left Fighter',
-    leftHp: 100,
-    leftMaxHp: 100,
-    leftStamina: 100,
-    leftAction: 'idle_guard',
-    rightName: 'Right Fighter',
-    rightHp: 100,
-    rightMaxHp: 100,
-    rightStamina: 100,
-    rightAction: 'idle_guard',
-    winner: null as string | null,
-    roundSec: 0,
-  })
-
-  const lobbyOpenRef = useRef(lobbyOpen)
-  lobbyOpenRef.current = lobbyOpen
-  const playingRef = useRef(playing)
-  playingRef.current = playing
-  const envRef = useRef(envKey)
-  envRef.current = envKey
-  const camModeRef = useRef(cameraMode)
-  camModeRef.current = cameraMode
-
-  const savedAnimationsRef = useRef(savedAnimations)
-  savedAnimationsRef.current = savedAnimations
-  const enabledMoveNamesRef = useRef(enabledMoveNames)
-  enabledMoveNamesRef.current = enabledMoveNames
-
-  const fightersRef = useRef<{ left: FighterRuntime; right: FighterRuntime } | null>(null)
-  const winnerRef = useRef<string | null>(null)
-  const roundSecRef = useRef(0)
-
-  const activeLeftChar = leftCharId ? loadedCharacters[leftCharId] ?? null : null
-  const activeRightChar = rightCharId ? loadedCharacters[rightCharId] ?? null : null
-  const readyCharacterList = Object.values(loadedCharacters)
-
-  const attachCharacterToSide = (
-    side: 'left' | 'right',
-    entry: LoadedCharacterRuntime | null
-  ) => {
-    const pair = fightersRef.current
-    if (!pair) return
-    const f = pair[side]
-
-    if (f.customChar && f.customChar.object.parent) {
-      f.customChar.object.parent.remove(f.customChar.object)
+  const toothMat = new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.25 })
+  const makeTeethArch = (isUpper: boolean) => {
+    const group = new THREE.Group()
+    for (let t = -4; t <= 4; t++) {
+      const ang = t * 0.14
+      const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.032, 0.016), toothMat)
+      tooth.position.set(Math.sin(ang) * 0.135, 0, Math.cos(ang) * 0.135)
+      tooth.rotation.y = ang
+      group.add(tooth)
     }
+    group.position.set(0, isUpper ? -0.268 : -0.305, 0.685)
+    return group
+  }
+  headPivot.add(makeTeethArch(true))
+  const lowerTeeth = makeTeethArch(false)
+  headPivot.add(lowerTeeth)
 
-    f.customChar = entry
-    if (entry) {
-      f.name = entry.name
-      f.rig.root.visible = true
-      f.rig.root.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) obj.visible = false
-      })
-      f.rig.root.add(entry.object)
-      entry.object.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) obj.visible = true
-      })
-    } else {
-      f.rig.root.visible = false
-    }
+  const tongue = new THREE.Mesh(
+    new THREE.SphereGeometry(0.085, 16, 12),
+    new THREE.MeshStandardMaterial({ color: 0xb84a52, roughness: 0.45 })
+  )
+  tongue.scale.set(0.95, 0.42, 1.35)
+  tongue.position.set(0, -0.325, 0.68)
+  headPivot.add(tongue)
+
+  const irisTex = createIrisTexture()
+  const eyeMat = new THREE.MeshStandardMaterial({ map: irisTex, roughness: 0.12 })
+
+  const makeEye = (side: -1 | 1) => {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.082, 24, 24), eyeMat)
+    eye.rotation.y = -Math.PI / 2
+    eye.position.set(side * 0.215, 0.132, 0.725)
+    headPivot.add(eye)
+
+    const lid = new THREE.Mesh(
+      new THREE.SphereGeometry(0.087, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.52),
+      skinMat
+    )
+    lid.position.copy(eye.position)
+    lid.rotation.x = -0.35
+    headPivot.add(lid)
+
+    const brow = new THREE.Mesh(
+      new THREE.BoxGeometry(0.165, 0.022, 0.028),
+      new THREE.MeshStandardMaterial({ color: 0x261c18, roughness: 0.85 })
+    )
+    brow.position.set(side * 0.22, 0.238, 0.785)
+    brow.rotation.z = side * -0.07
+    brow.rotation.y = side * -0.22
+    headPivot.add(brow)
+
+    return { eye, lid }
   }
 
-  // Restore saved characters from IndexedDB and saved moves from /api/animations on mount
-  useEffect(() => {
-    let active = true
+  const lEye = makeEye(-1)
+  const rEye = makeEye(1)
 
-    ;(async () => {
-      try {
-        const records = await idbGetAllCharacters()
-        if (!active) return
+  const hairMat = new THREE.MeshStandardMaterial({ color: 0x1e1714, roughness: 0.78 })
+  const hairCap = new THREE.Mesh(
+    new THREE.SphereGeometry(0.84, 32, 24, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    hairMat
+  )
+  hairCap.scale.set(0.96, 1.24, 1.1)
+  hairCap.position.set(0, 0.06, -0.05)
+  hairCap.rotation.x = -0.18
+  hairCap.castShadow = true
+  headPivot.add(hairCap)
 
-        const metas: SavedCharacterMeta[] = []
-        const runtimeMap: Record<string, LoadedCharacterRuntime> = {}
+  const updateViseme = (pose: VisemePose, browRaise: number) => {
+    const jawDrop = pose.jawOpen * 0.165
+    const widthScale = 1 + pose.lipWidth * 0.22
+    const puckerZ = pose.lipRound * 0.055 - Math.abs(pose.lipWidth) * 0.015
 
-        for (const rec of records) {
-          const meta: SavedCharacterMeta = {
-            id: rec.id,
-            name: rec.name,
-            fileName: rec.fileName,
-            heightM: rec.heightM,
-            savedAt: rec.savedAt,
-          }
-          metas.push(meta)
-          try {
-            runtimeMap[rec.id] = buildCharacterRuntimeFromBuffer(rec.buffer, meta, 1.78)
-          } catch (err) {
-            console.error(`Failed to reconstruct cached character ${rec.name}:`, err)
-          }
-        }
+    for (let i = 0; i < posAttr.count; i++) {
+      const bx = basePositions[i * 3]
+      const by = basePositions[i * 3 + 1]
+      const bz = basePositions[i * 3 + 2]
 
-        setSavedMetas(metas)
-        setLoadedCharacters(runtimeMap)
+      let x = bx
+      let y = by
+      let z = bz
 
-        const readyList = Object.values(runtimeMap)
-        if (readyList.length >= 1) {
-          setLeftCharId(readyList[0].id)
-          attachCharacterToSide('left', readyList[0])
-        }
-        if (readyList.length >= 2) {
-          setRightCharId(readyList[1].id)
-          attachCharacterToSide('right', readyList[1])
-        }
+      if (by < -0.27 && bz > 0.12) {
+        const jawWeight =
+          THREE.MathUtils.smoothstep(by, -0.78, -0.29) *
+          THREE.MathUtils.smoothstep(bz, 0.12, 0.72) *
+          Math.exp(-Math.pow(bx / 0.48, 2))
+        y -= jawDrop * jawWeight
+        z -= jawDrop * 0.24 * jawWeight
+      }
 
-        setStatusBanner(
-          readyList.length > 0
-            ? `Restored ${readyList.length} saved character(s) from storage.`
-            : 'Upload characters, load saved animation JSONs, pair two fighters, and launch.'
-        )
-      } catch {
-        if (active) {
-          setStatusBanner('Upload characters, load saved animation JSONs, pair two fighters, and launch.')
+      if (bz > 0.55 && by > -0.45 && by < -0.16) {
+        const mouthXMask = Math.exp(-Math.pow(bx / 0.24, 2))
+        const mouthYMask = Math.exp(-Math.pow((by + 0.285) / 0.085, 2))
+        const lipMask = mouthXMask * mouthYMask
+
+        x = THREE.MathUtils.lerp(x, bx * widthScale, lipMask)
+        z += puckerZ * lipMask
+
+        if (by >= -0.285) {
+          const upperMask = Math.exp(-Math.pow((by + 0.25) / 0.04, 2)) * mouthXMask
+          y += pose.upperLipLift * 0.028 * upperMask
+        } else {
+          const lowerMask = Math.exp(-Math.pow((by + 0.315) / 0.045, 2)) * mouthXMask
+          z -= pose.lowerLipTuck * 0.032 * lowerMask
+          y += pose.lowerLipTuck * 0.018 * lowerMask
         }
       }
-    })()
 
-    fetch('/api/animations')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!active || !data) return
-        const rawList: unknown[] = Array.isArray(data)
-          ? data
-          : Array.isArray(data?.animations)
-            ? data.animations
-            : []
-        const normalized = rawList
-          .map((item, i) => normalizeClip(item, `saved_move_${i + 1}`))
-          .filter((item): item is SavedAnimationClip => Boolean(item))
+      if (bz > 0.55 && by > 0.16 && by < 0.38) {
+        const browMask = Math.exp(-Math.pow((by - 0.24) / 0.08, 2)) * Math.exp(-Math.pow(bx / 0.42, 2))
+        y += browRaise * 0.022 * browMask
+      }
 
-        if (normalized.length > 0) {
-          setSavedAnimations((prev) => {
-            const map = new Map<string, SavedAnimationClip>()
-            for (const m of prev) map.set(m.moveName, m)
-            for (const m of normalized) map.set(m.moveName, m)
-            const merged = Array.from(map.values())
-            setEnabledMoveNames((en) =>
-              Array.from(new Set([...en, ...merged.map((x) => x.moveName)]))
-            )
-            return merged
-          })
-        }
-      })
-      .catch(() => {})
-
-    return () => {
-      active = false
+      posAttr.setXYZ(i, x, y, z)
     }
+
+    posAttr.needsUpdate = true
+    headGeo.computeVertexNormals()
+
+    lowerTeeth.position.y = -0.305 - jawDrop * 0.85
+    lowerTeeth.position.z = 0.685 - jawDrop * 0.22
+    tongue.position.y = -0.325 - jawDrop * 0.65 + pose.tongueRaise * 0.038
+    tongue.position.z = 0.68 + pose.tongueRaise * 0.035
+  }
+
+  return {
+    root,
+    headPivot,
+    leftEye: lEye.eye,
+    rightEye: rEye.eye,
+    leftUpperLid: lEye.lid,
+    rightUpperLid: rEye.lid,
+    lowerTeeth,
+    tongue,
+    updateViseme,
+  }
+}
+
+// ============================================================================
+// 3. STANDALONE PAGE COMPONENT
+// ============================================================================
+export default function TalkingHeadPage() {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const [isPlaying, setIsPlaying] = useState(false)
+  const [activeWord, setActiveWord] = useState<string>('')
+  const [progress, setProgress] = useState(0)
+  const [renderError, setRenderError] = useState<string | null>(null)
+
+  const isPlayingRef = useRef(false)
+  const speechStartTimeRef = useRef(0)
+  const speechDoneRef = useRef(false)
+
+  const stopSpeech = useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+    }
+    isPlayingRef.current = false
+    setIsPlaying(false)
+    setActiveWord('')
+    setProgress(0)
   }, [])
 
-  const handleCharacterUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? [])
-    e.target.value = ''
-    if (!files.length) return
+  const handlePlay = useCallback(() => {
+    stopSpeech()
+    isPlayingRef.current = true
+    speechDoneRef.current = false
+    speechStartTimeRef.current = performance.now()
+    setIsPlaying(true)
 
-    setStatusBanner(`Uploading & saving ${files.length} character .FBX file(s)...`)
-    const newlyLoaded: LoadedCharacterRuntime[] = []
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      const utter = new SpeechSynthesisUtterance(SCRIPT_TEXT)
+      utter.rate = 0.96
+      utter.pitch = 1.0
 
-    for (const file of files) {
-      try {
-        const buffer = await file.arrayBuffer()
-        const cleanName =
-          file.name.replace(/\.fbx$/i, '').replace(/[_-]+/g, ' ').trim() || 'Uploaded Fighter'
-        const id = `char_${file.name.toLowerCase()}`
-        const meta: SavedCharacterMeta = {
-          id,
-          name: cleanName,
-          fileName: file.name,
-          heightM: 1.78,
-          savedAt: Date.now(),
-        }
-        const runtime = buildCharacterRuntimeFromBuffer(buffer, meta, 1.78)
-        newlyLoaded.push(runtime)
+      const voices = window.speechSynthesis.getVoices()
+      const preferred =
+        voices.find((v) => /en(-|_)US/i.test(v.lang) && /(Natural|Google|Daniel|Alex|Samantha|Microsoft)/i.test(v.name)) ||
+        voices.find((v) => /^en/i.test(v.lang))
+      if (preferred) utter.voice = preferred
 
-        await idbPutCharacter({
-          ...meta,
-          heightM: runtime.heightM,
-          buffer,
-        })
-      } catch (err) {
-        console.error(err)
+      utter.onstart = () => {
+        speechStartTimeRef.current = performance.now()
       }
-    }
-
-    if (!newlyLoaded.length) {
-      setStatusBanner('Could not parse uploaded .FBX character files.')
-      return
-    }
-
-    setLoadedCharacters((prev) => {
-      const next = { ...prev }
-      for (const item of newlyLoaded) next[item.id] = item
-      return next
-    })
-
-    setSavedMetas((prev) => {
-      let merged = [...prev]
-      for (const item of newlyLoaded) {
-        const meta: SavedCharacterMeta = {
-          id: item.id,
-          name: item.name,
-          fileName: item.fileName,
-          heightM: item.heightM,
-          savedAt: item.savedAt,
-        }
-        merged = [meta, ...merged.filter((m) => m.id !== meta.id)]
+      utter.onend = () => {
+        speechDoneRef.current = true
       }
-      return merged
-    })
-
-    let nextLeft = leftCharId
-    let nextRight = rightCharId
-    for (const item of newlyLoaded) {
-      if (!nextLeft || !loadedCharacters[nextLeft]) {
-        nextLeft = item.id
-        setLeftCharId(item.id)
-        attachCharacterToSide('left', item)
-      } else if ((!nextRight || !loadedCharacters[nextRight]) && item.id !== nextLeft) {
-        nextRight = item.id
-        setRightCharId(item.id)
-        attachCharacterToSide('right', item)
-      }
+      window.speechSynthesis.speak(utter)
     }
-
-    setStatusBanner(`Saved ${newlyLoaded.length} character(s) to IndexedDB.`)
-  }
-
-  const assignCharacterToCorner = (side: 'left' | 'right', id: string) => {
-    const found = loadedCharacters[id] ?? null
-    if (!found) {
-      setStatusBanner('Character mesh is still loading or missing.')
-      return
-    }
-    if (side === 'left') {
-      setLeftCharId(id)
-      attachCharacterToSide('left', found)
-    } else {
-      setRightCharId(id)
-      attachCharacterToSide('right', found)
-    }
-  }
-
-  const handleDeleteSavedCharacter = async (id: string) => {
-    try {
-      await idbDeleteCharacter(id)
-    } catch {
-      // Ignore delete error
-    }
-    setSavedMetas((prev) => prev.filter((m) => m.id !== id))
-    setLoadedCharacters((prev) => {
-      const copy = { ...prev }
-      delete copy[id]
-      return copy
-    })
-    if (leftCharId === id) {
-      setLeftCharId('')
-      attachCharacterToSide('left', null)
-    }
-    if (rightCharId === id) {
-      setRightCharId('')
-      attachCharacterToSide('right', null)
-    }
-  }
-
-  const handleAnimationJsonUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? [])
-    e.target.value = ''
-    if (!files.length) return
-
-    const imported: SavedAnimationClip[] = []
-    for (const file of files) {
-      try {
-        const text = await file.text()
-        const parsed = JSON.parse(text) as unknown
-        const fallback = file.name.replace(/\.json$/i, '')
-
-        if (Array.isArray(parsed)) {
-          parsed.forEach((item, idx) => {
-            const norm = normalizeClip(item, `${fallback}_${idx + 1}`)
-            if (norm) imported.push(norm)
-          })
-        } else if (parsed && typeof parsed === 'object') {
-          const rec = parsed as Record<string, unknown>
-          if (Array.isArray(rec.animations)) {
-            rec.animations.forEach((item, idx) => {
-              const norm = normalizeClip(item, `${fallback}_${idx + 1}`)
-              if (norm) imported.push(norm)
-            })
-          } else {
-            const norm = normalizeClip(rec, fallback)
-            if (norm) imported.push(norm)
-          }
-        }
-      } catch (err) {
-        console.error(`Failed to parse JSON ${file.name}:`, err)
-      }
-    }
-
-    if (imported.length > 0) {
-      setSavedAnimations((prev) => {
-        const map = new Map<string, SavedAnimationClip>()
-        for (const m of prev) map.set(m.moveName, m)
-        for (const m of imported) map.set(m.moveName, m)
-        const merged = Array.from(map.values())
-        setEnabledMoveNames((en) =>
-          Array.from(new Set([...en, ...imported.map((x) => x.moveName)]))
-        )
-        return merged
-      })
-      setStatusBanner(
-        `Loaded ${imported.length} saved animation(s): ${imported.map((m) => m.moveName).join(', ')}`
-      )
-    } else {
-      setStatusBanner('No valid saved animation JSON found.')
-    }
-  }
-
-  const triggerSavedMoveOnFighter = (side: 'left' | 'right', moveName: string) => {
-    const pair = fightersRef.current
-    if (!pair || winnerRef.current) return
-    const actor = side === 'left' ? pair.left : pair.right
-    if (!actor.customChar || actor.knockedDown) return
-    const mv = savedAnimationsRef.current.find((m) => m.moveName === moveName)
-    if (!mv) return
-
-    actor.activeSavedMove = mv
-    actor.moveElapsed = 0
-    actor.hasDealtImpact = false
-    actor.stamina = Math.max(0, actor.stamina - 10)
-  }
-
-  const resetMatchState = () => {
-    const pair = fightersRef.current
-    if (!pair) return
-    winnerRef.current = null
-    roundSecRef.current = 0
-
-    const resetOne = (f: FighterRuntime, x: number, yaw: number) => {
-      f.hp = f.maxHp
-      f.stamina = 100
-      f.posX = x
-      f.posZ = 0
-      f.facingYaw = yaw
-      f.animState = 'idle_guard'
-      f.activeSavedMove = null
-      f.moveElapsed = 0
-      f.hasDealtImpact = false
-      f.knockedDown = false
-      f.koProgress = 0
-      f.aiCooldown = 0.5
-      f.pin.worldPos.set(x, FLOOR_SURFACE_Y, 0)
-      f.pin.hasLockedFoot = false
-    }
-
-    resetOne(pair.left, -0.85, Math.PI * 0.5)
-    resetOne(pair.right, 0.85, -Math.PI * 0.5)
-  }
-
-  const launchFight = () => {
-    if (!activeLeftChar || !activeRightChar) {
-      setStatusBanner('Select a saved character for BOTH Left and Right corners to fight.')
-      return
-    }
-    attachCharacterToSide('left', activeLeftChar)
-    attachCharacterToSide('right', activeRightChar)
-    resetMatchState()
-    setLobbyOpen(false)
-    setPlaying(true)
-    setStatusBanner(`${activeLeftChar.name} vs ${activeRightChar.name}`)
-  }
+  }, [stopSpeech])
 
   useEffect(() => {
-    const mount = mountRef.current
-    if (!mount) return
+    const container = containerRef.current
+    if (!container) return
 
-    let cancelled = false
-    let raf = 0
-    mount.innerHTML = ''
+    let rafId = 0
+    let renderer: THREE.WebGLRenderer | null = null
+    let controls: OrbitControls | null = null
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: 'high-performance',
-    })
-    renderer.setSize(window.innerWidth, window.innerHeight)
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    renderer.shadowMap.enabled = true
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap
-    renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.domElement.style.display = 'block'
-    renderer.domElement.style.width = '100%'
-    renderer.domElement.style.height = '100%'
-    mount.appendChild(renderer.domElement)
+    try {
+      const getSize = () => ({
+        w: Math.max(300, container.clientWidth || window.innerWidth),
+        h: Math.max(300, container.clientHeight || window.innerHeight),
+      })
 
-    const scene = new THREE.Scene()
-    const camera = new THREE.PerspectiveCamera(
-      38,
-      window.innerWidth / window.innerHeight,
-      0.1,
-      200
-    )
-    camera.position.set(0, 1.9, 3.6)
-    scene.add(camera)
+      const { w, h } = getSize()
+      const scene = new THREE.Scene()
+      scene.background = new THREE.Color(0x0b0f17)
+      scene.fog = new THREE.FogExp2(0x0b0f17, 0.08)
 
-    const director = new DirectorBot({
-      scene,
-      camera,
-      renderer,
-      canvasY: CANVAS_Y,
-      arenaRadius: ARENA_RADIUS,
-      initialEnv: envRef.current,
-    })
+      const camera = new THREE.PerspectiveCamera(34, w / h, 0.1, 50)
+      camera.position.set(0, 0.05, 3.65)
 
-    const archA = PARTICIPANTS[0].archetype
-    const archB = (PARTICIPANTS[1] ?? PARTICIPANTS[0]).archetype
-    const rigA = buildBoxer(scene, archA)
-    const rigB = buildBoxer(scene, archB)
-    rigA.root.visible = false
-    rigB.root.visible = false
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+      renderer.setSize(w, h)
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+      renderer.toneMapping = THREE.ACESFilmicToneMapping
+      renderer.toneMappingExposure = 1.12
+      renderer.shadowMap.enabled = true
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap
+      container.innerHTML = ''
+      container.appendChild(renderer.domElement)
 
-    const leftFighter: FighterRuntime = {
-      name: 'Left Fighter',
-      rig: rigA,
-      customChar: null,
-      pin: createFootPinState(FLOOR_SURFACE_Y, -0.85, 0, Math.PI * 0.5),
-      hp: 100,
-      maxHp: 100,
-      stamina: 100,
-      posX: -0.85,
-      posZ: 0,
-      facingYaw: Math.PI * 0.5,
-      animState: 'idle_guard',
-      activeSavedMove: null,
-      moveElapsed: 0,
-      hasDealtImpact: false,
-      knockedDown: false,
-      koProgress: 0,
-      aiCooldown: 0.6,
-    }
+      controls = new OrbitControls(camera, renderer.domElement)
+      controls.enableDamping = true
+      controls.dampingFactor = 0.06
+      controls.minDistance = 2.1
+      controls.maxDistance = 6.0
+      controls.target.set(0, -0.05, 0)
 
-    const rightFighter: FighterRuntime = {
-      name: 'Right Fighter',
-      rig: rigB,
-      customChar: null,
-      pin: createFootPinState(FLOOR_SURFACE_Y, 0.85, 0, -Math.PI * 0.5),
-      hp: 100,
-      maxHp: 100,
-      stamina: 100,
-      posX: 0.85,
-      posZ: 0,
-      facingYaw: -Math.PI * 0.5,
-      animState: 'idle_guard',
-      activeSavedMove: null,
-      moveElapsed: 0,
-      hasDealtImpact: false,
-      knockedDown: false,
-      koProgress: 0,
-      aiCooldown: 0.8,
-    }
+      const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e1b18, 0.85)
+      scene.add(hemi)
 
-    fightersRef.current = { left: leftFighter, right: rightFighter }
+      const keyLight = new THREE.SpotLight(0xfff5eb, 42, 18, Math.PI / 4, 0.55, 1.2)
+      keyLight.position.set(2.4, 2.2, 3.6)
+      keyLight.castShadow = true
+      keyLight.shadow.mapSize.set(1024, 1024)
+      keyLight.shadow.bias = -0.0004
+      scene.add(keyLight)
 
-    let appliedEnv = envRef.current
-    let simTime = 0
-    let lastFrame = performance.now()
-    let lastUiSync = 0
+      const fillLight = new THREE.PointLight(0x93c5fd, 8.0, 12)
+      fillLight.position.set(-2.8, 0.4, 2.6)
+      scene.add(fillLight)
 
-    const pickSavedMove = (actor: FighterRuntime) => {
-      const pool = savedAnimationsRef.current.filter((m) =>
-        enabledMoveNamesRef.current.includes(m.moveName)
-      )
-      if (!pool.length) return
-      const chosen = pool[Math.floor(Math.random() * pool.length)]
-      actor.activeSavedMove = chosen
-      actor.moveElapsed = 0
-      actor.hasDealtImpact = false
-      actor.stamina = Math.max(0, actor.stamina - 10)
-    }
+      const rimLight = new THREE.SpotLight(0xfdba74, 22, 14, Math.PI / 3, 0.6, 1.2)
+      rimLight.position.set(-1.6, 2.4, -2.8)
+      scene.add(rimLight)
 
-    const stepFighter = (actor: FighterRuntime, opponent: FighterRuntime, dt: number) => {
-      if (!actor.customChar) return
-      actor.stamina = Math.min(100, actor.stamina + dt * 14)
+      const headRig = buildHumanHead(scene)
 
-      if (actor.knockedDown) {
-        actor.koProgress = Math.min(1, actor.koProgress + dt * 1.4)
-        applyKnockdownFallPose(actor.rig, actor.koProgress)
-        actor.rig.root.position.set(actor.posX, FLOOR_SURFACE_Y, actor.posZ)
-        actor.rig.root.rotation.set(0, actor.facingYaw, 0)
-        enforceFloorContact(actor.rig, FLOOR_SURFACE_Y, true)
-        return
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.getVoices()
       }
 
-      const dx = opponent.posX - actor.posX
-      const dz = opponent.posZ - actor.posZ
-      const dist = Math.hypot(dx, dz)
-      actor.facingYaw = Math.atan2(dx, dz)
+      const currentPose: VisemePose = { ...VISEME_POSES.sil }
+      let nextBlinkTime = 1.8
+      let blinkProgress = 0
+      let eyeTargetX = 0
+      let eyeTargetY = 0
+      let nextSaccadeTime = 1.2
 
-      let stanceFoot: StanceFoot = 'left'
+      const totalDuration = PHONEME_TIMELINE[PHONEME_TIMELINE.length - 1].t + 0.25
+      let lastTime = performance.now()
 
-      if (actor.activeSavedMove) {
-        actor.moveElapsed += dt
-        const mv = actor.activeSavedMove
-        const u = Math.min(1, actor.moveElapsed / Math.max(0.15, mv.durationSec))
-        const sampled = sampleSavedAnimation(mv, u)
-        stanceFoot = sampled.stanceFoot
-        applyPoseDataToRig(actor.rig, sampled.pose)
+      const animate = (now: number) => {
+        rafId = requestAnimationFrame(animate)
+        const dt = Math.min(0.05, (now - lastTime) / 1000)
+        lastTime = now
+        const t = now / 1000
 
-        if (u > 0.1 && u < 0.75 && dist > 0.78) {
-          const stepSpeed = 1.6 * dt
-          actor.posX = THREE.MathUtils.clamp(
-            actor.posX + (dx / Math.max(0.01, dist)) * stepSpeed,
-            -RING_WALK_LIMIT,
-            RING_WALK_LIMIT
-          )
-          actor.posZ = THREE.MathUtils.clamp(
-            actor.posZ + (dz / Math.max(0.01, dist)) * stepSpeed,
-            -RING_WALK_LIMIT,
-            RING_WALK_LIMIT
-          )
-        }
+        let targetViseme: VisemeKey = 'sil'
+        let browRaise = 0
 
-        if (!actor.hasDealtImpact && u >= mv.impactU && !winnerRef.current) {
-          actor.hasDealtImpact = true
-          const limbW = getLimbWorldPos(actor, mv.strikeLimb)
-          const torsoW = getTorsoCenterWorld(opponent)
-          if (limbW.distanceTo(torsoW) <= 1.35 || dist <= 1.4) {
-            const isHeavy =
-              mv.tags?.includes('heavy') || mv.tags?.includes('power') || mv.category === 'elbow'
-            const dmg = isHeavy ? 20 : 14
-            opponent.hp = Math.max(0, opponent.hp - dmg)
-            director.onImpact({
-              pos: torsoW,
-              dir: new THREE.Vector3(dx, 0.25, dz).normalize(),
-              severity: isHeavy ? 'heavy' : 'light',
-            })
-            if (opponent.hp <= 0 && !opponent.knockedDown) {
-              opponent.knockedDown = true
-              opponent.koProgress = 0
-              winnerRef.current = actor.name
-              director.onMatSlam(new THREE.Vector3(opponent.posX, FLOOR_SURFACE_Y, opponent.posZ))
-              setStatusBanner(`${actor.name} wins by KO!`)
+        if (isPlayingRef.current) {
+          const elapsed = (now - speechStartTimeRef.current) / 1000
+          setProgress(Math.min(1, elapsed / totalDuration))
+
+          let activeCue = PHONEME_TIMELINE[0]
+          for (let i = 0; i < PHONEME_TIMELINE.length; i++) {
+            if (elapsed >= PHONEME_TIMELINE[i].t) {
+              activeCue = PHONEME_TIMELINE[i]
+            } else {
+              break
             }
           }
-        }
+          targetViseme = activeCue.v
+          setActiveWord(activeCue.word)
 
-        if (u >= 1) {
-          actor.activeSavedMove = null
-          actor.moveElapsed = 0
-          actor.aiCooldown = 0.4 + Math.random() * 0.45
-        }
-      } else if (!winnerRef.current) {
-        actor.aiCooldown -= dt
-        if (dist > 1.05) {
-          actor.animState = 'walk_natural'
-          const walkSpeed = 1.25 * dt
-          actor.posX = THREE.MathUtils.clamp(
-            actor.posX + (dx / Math.max(0.01, dist)) * walkSpeed,
-            -RING_WALK_LIMIT,
-            RING_WALK_LIMIT
-          )
-          actor.posZ = THREE.MathUtils.clamp(
-            actor.posZ + (dz / Math.max(0.01, dist)) * walkSpeed,
-            -RING_WALK_LIMIT,
-            RING_WALK_LIMIT
-          )
-          stanceFoot = applyBoxerPose(actor.rig, simTime, 'walk_natural', 0.35)
-        } else {
-          actor.animState = 'idle_guard'
-          stanceFoot = applyBoxerPose(actor.rig, simTime, 'idle_guard', 0.35)
-          if (actor.aiCooldown <= 0) {
-            pickSavedMove(actor)
+          if (
+            (elapsed > 0.05 && elapsed < 0.45) ||
+            (elapsed > 2.48 && elapsed < 2.9) ||
+            (elapsed > 3.4 && elapsed < 3.95)
+          ) {
+            browRaise = 0.75
+          }
+
+          if (elapsed >= totalDuration && (speechDoneRef.current || elapsed >= totalDuration + 0.4)) {
+            isPlayingRef.current = false
+            setIsPlaying(false)
+            setActiveWord('')
+            setProgress(0)
+            targetViseme = 'sil'
           }
         }
-      } else {
-        stanceFoot = applyBoxerPose(actor.rig, simTime, 'idle_guard', 0.3)
-      }
 
-      actor.pin.worldPos.set(actor.posX, FLOOR_SURFACE_Y, actor.posZ)
-      pinStanceFootAndGround(
-        actor.rig,
-        stanceFoot,
-        actor.pin,
-        FLOOR_SURFACE_Y,
-        RING_WALK_LIMIT,
-        actor.facingYaw,
-        0.55
-      )
-    }
+        const targetPose = VISEME_POSES[targetViseme]
+        const lerpSpeed = 1 - Math.exp(-24 * dt)
+        currentPose.jawOpen = THREE.MathUtils.lerp(currentPose.jawOpen, targetPose.jawOpen, lerpSpeed)
+        currentPose.lipWidth = THREE.MathUtils.lerp(currentPose.lipWidth, targetPose.lipWidth, lerpSpeed)
+        currentPose.lipRound = THREE.MathUtils.lerp(currentPose.lipRound, targetPose.lipRound, lerpSpeed)
+        currentPose.upperLipLift = THREE.MathUtils.lerp(currentPose.upperLipLift, targetPose.upperLipLift, lerpSpeed)
+        currentPose.lowerLipTuck = THREE.MathUtils.lerp(currentPose.lowerLipTuck, targetPose.lowerLipTuck, lerpSpeed)
+        currentPose.tongueRaise = THREE.MathUtils.lerp(currentPose.tongueRaise, targetPose.tongueRaise, lerpSpeed)
 
-    const animate = (now: number) => {
-      if (cancelled) return
-      raf = requestAnimationFrame(animate)
+        headRig.updateViseme(currentPose, browRaise)
 
-      const rawDt = Math.min((now - lastFrame) / 1000, 0.05)
-      lastFrame = now
+        const speakEnergy = isPlayingRef.current ? 1 : 0.25
+        headRig.headPivot.rotation.y = Math.sin(t * 0.9) * 0.055 * speakEnergy
+        headRig.headPivot.rotation.x =
+          Math.sin(t * 1.4) * 0.03 * speakEnergy + (isPlayingRef.current ? Math.sin(t * 4.2) * 0.018 : 0)
+        headRig.headPivot.rotation.z = Math.cos(t * 0.75) * 0.022 * speakEnergy
 
-      if (envRef.current !== appliedEnv) {
-        appliedEnv = envRef.current
-        director.setEnvironment(appliedEnv)
-      }
-
-      if (!lobbyOpenRef.current && playingRef.current) {
-        simTime += rawDt
-        if (!winnerRef.current) {
-          roundSecRef.current += rawDt
+        if (t >= nextSaccadeTime) {
+          eyeTargetX = (Math.random() - 0.5) * 0.08
+          eyeTargetY = (Math.random() - 0.5) * 0.05
+          nextSaccadeTime = t + 0.8 + Math.random() * 2.2
         }
-        stepFighter(leftFighter, rightFighter, rawDt)
-        stepFighter(rightFighter, leftFighter, rawDt)
+        const baseEyeY = -Math.PI / 2
+        headRig.leftEye.rotation.y = THREE.MathUtils.lerp(headRig.leftEye.rotation.y, baseEyeY + eyeTargetX, 12 * dt)
+        headRig.rightEye.rotation.y = THREE.MathUtils.lerp(headRig.rightEye.rotation.y, baseEyeY + eyeTargetX, 12 * dt)
+        headRig.leftEye.rotation.z = THREE.MathUtils.lerp(headRig.leftEye.rotation.z, eyeTargetY, 12 * dt)
+        headRig.rightEye.rotation.z = THREE.MathUtils.lerp(headRig.rightEye.rotation.z, eyeTargetY, 12 * dt)
+
+        if (t >= nextBlinkTime && blinkProgress === 0) {
+          blinkProgress = 0.001
+          nextBlinkTime = t + 2.4 + Math.random() * 3.0
+        }
+        if (blinkProgress > 0) {
+          blinkProgress += dt * 7.5
+          const blinkAmt = Math.sin(Math.min(1, blinkProgress) * Math.PI)
+          const lidAngle = THREE.MathUtils.lerp(-0.35, 0.22, blinkAmt)
+          headRig.leftUpperLid.rotation.x = lidAngle
+          headRig.rightUpperLid.rotation.x = lidAngle
+          if (blinkProgress >= 1) blinkProgress = 0
+        }
+
+        controls?.update()
+        renderer?.render(scene, camera)
       }
 
-      director.update(rawDt, simTime, {
-        fighterA: leftFighter.rig,
-        fighterB: rightFighter.rig,
-        cameraMode: camModeRef.current,
-        isDefenderDown: leftFighter.knockedDown || rightFighter.knockedDown,
-        cutIndex: 0,
-      })
+      rafId = requestAnimationFrame(animate)
 
-      renderer.render(scene, camera)
+      const onResize = () => {
+        if (!renderer) return
+        const next = getSize()
+        camera.aspect = next.w / next.h
+        camera.updateProjectionMatrix()
+        renderer.setSize(next.w, next.h)
+      }
 
-      if (now - lastUiSync > 90) {
-        lastUiSync = now
-        setHudState({
-          leftName: leftFighter.name,
-          leftHp: leftFighter.hp,
-          leftMaxHp: leftFighter.maxHp,
-          leftStamina: leftFighter.stamina,
-          leftAction: leftFighter.activeSavedMove
-            ? leftFighter.activeSavedMove.moveName
-            : leftFighter.animState,
-          rightName: rightFighter.name,
-          rightHp: rightFighter.hp,
-          rightMaxHp: rightFighter.maxHp,
-          rightStamina: rightFighter.stamina,
-          rightAction: rightFighter.activeSavedMove
-            ? rightFighter.activeSavedMove.moveName
-            : rightFighter.animState,
-          winner: winnerRef.current,
-          roundSec: roundSecRef.current,
-        })
+      const resizeObserver =
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null
+      resizeObserver?.observe(container)
+      window.addEventListener('resize', onResize)
+
+      return () => {
+        cancelAnimationFrame(rafId)
+        resizeObserver?.disconnect()
+        window.removeEventListener('resize', onResize)
+        stopSpeech()
+        controls?.dispose()
+        renderer?.dispose()
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setRenderError(msg)
+      return () => {
+        cancelAnimationFrame(rafId)
+        stopSpeech()
       }
     }
-
-    raf = requestAnimationFrame(animate)
-
-    const onResize = () => {
-      camera.aspect = window.innerWidth / window.innerHeight
-      camera.updateProjectionMatrix()
-      renderer.setSize(window.innerWidth, window.innerHeight)
-    }
-    window.addEventListener('resize', onResize)
-
-    return () => {
-      cancelled = true
-      cancelAnimationFrame(raf)
-      window.removeEventListener('resize', onResize)
-      director.dispose()
-      renderer.dispose()
-      mount.innerHTML = ''
-    }
-  }, [])
-
-  const toggleMove = (moveName: string) => {
-    setEnabledMoveNames((prev) =>
-      prev.includes(moveName) ? prev.filter((m) => m !== moveName) : [...prev, moveName]
-    )
-  }
-
-  const canLaunch = Boolean(activeLeftChar && activeRightChar)
+  }, [stopSpeech])
 
   return (
-    <div className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-black overflow-hidden font-sans select-none text-white">
-      <div ref={mountRef} className="w-full h-full" />
+    <main className="relative h-screen w-screen overflow-hidden bg-slate-950 text-slate-100 select-none">
+      <div ref={containerRef} className="h-full w-full" />
 
-      <input
-        ref={charInputRef}
-        type="file"
-        accept=".fbx"
-        multiple
-        onChange={handleCharacterUpload}
-        className="hidden"
-      />
-      <input
-        ref={jsonInputRef}
-        type="file"
-        accept=".json"
-        multiple
-        onChange={handleAnimationJsonUpload}
-        className="hidden"
-      />
-
-      {/* DEFAULT ENTRY LOBBY */}
-      {lobbyOpen && (
-        <div className="absolute inset-0 z-30 bg-slate-950/95 p-4 md:p-6 flex flex-col gap-4 overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/15 shrink-0">
-            <div>
-              <div className="text-xs font-black tracking-[0.22em] text-amber-400 uppercase">
-                SAVED ANIMATIONS FIGHT LAB
-              </div>
-              <div className="text-xs text-slate-300 mt-0.5">{statusBanner}</div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => charInputRef.current?.click()}
-                className="px-4 py-2 rounded-lg text-xs font-black bg-amber-500 hover:bg-amber-400 text-black uppercase tracking-wider"
-              >
-                + Upload Characters (.FBX)
-              </button>
-              <button
-                onClick={() => jsonInputRef.current?.click()}
-                className="px-4 py-2 rounded-lg text-xs font-black bg-sky-500 hover:bg-sky-400 text-black uppercase tracking-wider"
-              >
-                + Load Saved Moves (.JSON)
-              </button>
-              <button
-                onClick={launchFight}
-                disabled={!canLaunch}
-                className="px-5 py-2 rounded-lg text-xs font-black bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-black uppercase tracking-wider"
-              >
-                Launch Fight
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-[1.1fr_1fr_1.1fr] gap-4 flex-1 min-h-0">
-            {/* Column 1: Characters (Persisted in IndexedDB) */}
-            <div className="bg-slate-900/80 border border-white/15 rounded-xl p-4 flex flex-col gap-3 min-h-0">
-              <div className="flex items-center justify-between shrink-0">
-                <span className="text-xs font-black uppercase tracking-wider text-amber-400">
-                  1. Characters ({readyCharacterList.length} Ready)
-                </span>
-                <button
-                  onClick={() => charInputRef.current?.click()}
-                  className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-[11px] font-bold"
-                >
-                  + Add .FBX
-                </button>
-              </div>
-
-              {savedMetas.length === 0 ? (
-                <div
-                  onClick={() => charInputRef.current?.click()}
-                  className="flex-1 border-2 border-dashed border-amber-400/40 hover:border-amber-400 rounded-xl flex flex-col items-center justify-center p-6 text-center cursor-pointer bg-black/30"
-                >
-                  <div className="text-sm font-black text-amber-300 uppercase">
-                    Upload Character .FBX Files
-                  </div>
-                  <div className="text-xs text-slate-400 mt-1">
-                    Uploaded characters are saved in IndexedDB and stay selectable across refreshes.
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2 overflow-y-auto pr-1 flex-1 min-h-0">
-                  {savedMetas.map((m) => {
-                    const loaded = loadedCharacters[m.id]
-                    const isLeft = leftCharId === m.id && Boolean(loaded)
-                    const isRight = rightCharId === m.id && Boolean(loaded)
-
-                    return (
-                      <div
-                        key={m.id}
-                        className={`rounded-xl border p-3 flex items-center justify-between gap-2 ${
-                          isLeft
-                            ? 'bg-sky-950/40 border-sky-400'
-                            : isRight
-                              ? 'bg-orange-950/40 border-orange-400'
-                              : 'bg-black/45 border-white/10'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${
-                                loaded ? 'bg-emerald-400' : 'bg-slate-600'
-                              }`}
-                            />
-                            <span className="text-sm font-black text-white truncate">{m.name}</span>
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-                            {m.heightM}m{!loaded ? ' · Loading from cache...' : ''}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            disabled={!loaded}
-                            onClick={() => assignCharacterToCorner('left', m.id)}
-                            className={`px-2.5 py-1 rounded text-[11px] font-black border disabled:opacity-40 ${
-                              isLeft
-                                ? 'bg-sky-500 text-black border-sky-300'
-                                : 'bg-sky-500/20 text-sky-300 border-sky-400/40'
-                            }`}
-                          >
-                            Left
-                          </button>
-                          <button
-                            disabled={!loaded}
-                            onClick={() => assignCharacterToCorner('right', m.id)}
-                            className={`px-2.5 py-1 rounded text-[11px] font-black border disabled:opacity-40 ${
-                              isRight
-                                ? 'bg-orange-500 text-black border-orange-300'
-                                : 'bg-orange-500/20 text-orange-300 border-orange-400/40'
-                            }`}
-                          >
-                            Right
-                          </button>
-                          <button
-                            onClick={() => handleDeleteSavedCharacter(m.id)}
-                            className="px-1.5 py-1 text-slate-500 hover:text-red-400 text-xs font-bold"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Column 2: Pair & Launch */}
-            <div className="bg-slate-900/80 border border-amber-400/35 rounded-xl p-4 flex flex-col justify-between gap-4 min-h-0">
-              <div>
-                <div className="text-xs font-black uppercase tracking-wider text-amber-400 mb-3">
-                  2. Matchup Pair
-                </div>
-                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-                  <div className="bg-sky-950/35 border border-sky-400/40 rounded-xl p-3 text-center">
-                    <div className="text-[10px] font-black uppercase text-sky-400 mb-1">LEFT</div>
-                    <div className="text-sm font-black text-white truncate">
-                      {activeLeftChar ? activeLeftChar.name : 'Not Selected'}
-                    </div>
-                  </div>
-                  <div className="text-xl font-black italic text-amber-400">VS</div>
-                  <div className="bg-orange-950/35 border border-orange-500/40 rounded-xl p-3 text-center">
-                    <div className="text-[10px] font-black uppercase text-orange-400 mb-1">
-                      RIGHT
-                    </div>
-                    <div className="text-sm font-black text-white truncate">
-                      {activeRightChar ? activeRightChar.name : 'Not Selected'}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between text-xs bg-black/40 border border-white/10 rounded-xl p-3">
-                <span className="text-slate-300">Environment:</span>
-                <button
-                  onClick={() =>
-                    setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
-                  }
-                  className="px-2.5 py-1 rounded bg-slate-800 text-sky-300 border border-sky-500/40 font-bold"
-                >
-                  {ENV_PRESETS[envKey].label}
-                </button>
-              </div>
-
-              <button
-                onClick={launchFight}
-                disabled={!canLaunch}
-                className="w-full py-3 rounded-xl text-sm font-black bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-black uppercase tracking-widest"
-              >
-                {canLaunch ? 'Launch Fight' : 'Select Left & Right Characters'}
-              </button>
-            </div>
-
-            {/* Column 3: Saved Animations (JSON) */}
-            <div className="bg-slate-900/80 border border-white/15 rounded-xl p-4 flex flex-col gap-3 min-h-0">
-              <div className="flex items-center justify-between shrink-0">
-                <span className="text-xs font-black uppercase tracking-wider text-emerald-400">
-                  3. Saved Animations ({savedAnimations.length})
-                </span>
-                <button
-                  onClick={() => jsonInputRef.current?.click()}
-                  className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-black text-[11px] font-black"
-                >
-                  + Load .JSON
-                </button>
-              </div>
-
-              {savedAnimations.length === 0 ? (
-                <div
-                  onClick={() => jsonInputRef.current?.click()}
-                  className="flex-1 border-2 border-dashed border-emerald-400/40 hover:border-emerald-400 rounded-xl flex flex-col items-center justify-center p-6 text-center cursor-pointer bg-black/30"
-                >
-                  <div className="text-sm font-black text-emerald-300 uppercase">
-                    Load Saved Animation JSONs
-                  </div>
-                  <div className="text-xs text-slate-400 mt-1">
-                    Upload saved JSON clips (such as `elbow_punching`) with `durationSec`,
-                    `impactU`, `strikeLimb`, and `keyframes`.
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2 overflow-y-auto pr-1 flex-1 min-h-0">
-                  {savedAnimations.map((mv) => {
-                    const active = enabledMoveNames.includes(mv.moveName)
-                    const kfCount = Array.isArray(mv.keyframes) ? mv.keyframes.length : 0
-                    return (
-                      <button
-                        key={mv.moveName}
-                        onClick={() => toggleMove(mv.moveName)}
-                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl border text-left ${
-                          active
-                            ? 'bg-emerald-950/35 border-emerald-400/50 text-white'
-                            : 'bg-black/40 border-white/10 text-slate-400'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-black truncate">{mv.moveName}</div>
-                          <div className="text-[10px] font-mono text-slate-400">
-                            {mv.durationSec}s · hit u={mv.impactU} · {mv.strikeLimb} · {kfCount} KFs
-                          </div>
-                        </div>
-                        <span className="text-[10px] font-black uppercase">
-                          {active ? 'ACTIVE' : 'OFF'}
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
+      {renderError && (
+        <div className="absolute inset-0 flex items-center justify-center bg-slate-950/90 p-6">
+          <div className="max-w-md rounded-xl border border-red-500/40 bg-red-950/50 p-4 text-sm text-red-200">
+            <p className="font-bold">3D Initialization Error</p>
+            <p className="mt-1 font-mono text-xs">{renderError}</p>
           </div>
         </div>
       )}
 
-      {/* LIVE BOUT HUD */}
-      {!lobbyOpen && (
-        <>
-          <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-start justify-between gap-2 z-10">
-            <div className="w-72 bg-slate-950/85 backdrop-blur border border-sky-400/40 rounded-xl p-2.5">
-              <div className="flex items-center justify-between text-xs font-black">
-                <span className="text-sky-300 truncate">{hudState.leftName}</span>
-                <span className="font-mono text-slate-300">{Math.ceil(hudState.leftHp)} HP</span>
-              </div>
-              <div className="w-full h-2 bg-slate-800 rounded overflow-hidden mt-1">
-                <div
-                  className="h-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-all duration-100"
-                  style={{ width: `${(hudState.leftHp / hudState.leftMaxHp) * 100}%` }}
-                />
-              </div>
-              <div className="text-[10px] font-mono text-amber-300 mt-1 truncate">
-                {hudState.leftAction}
-              </div>
-            </div>
-
-            <div className="bg-slate-950/90 backdrop-blur border border-amber-400/50 rounded-xl px-4 py-2 text-center max-w-md">
-              <div className="text-[10px] font-black tracking-widest text-amber-400 uppercase">
-                SAVED ANIMATION BOUT
-              </div>
-              <div className="text-xl font-mono font-black">
-                {Math.floor(hudState.roundSec / 60)}:
-                {String(Math.floor(hudState.roundSec % 60)).padStart(2, '0')}
-              </div>
-              <div className="text-[11px] text-slate-200 truncate">{statusBanner}</div>
-            </div>
-
-            <div className="w-72 bg-slate-950/85 backdrop-blur border border-orange-500/40 rounded-xl p-2.5">
-              <div className="flex items-center justify-between text-xs font-black">
-                <span className="font-mono text-slate-300">{Math.ceil(hudState.rightHp)} HP</span>
-                <span className="text-orange-400 truncate">{hudState.rightName}</span>
-              </div>
-              <div className="w-full h-2 bg-slate-800 rounded overflow-hidden mt-1">
-                <div
-                  className="h-full bg-gradient-to-l from-red-600 to-orange-400 transition-all duration-100 ml-auto"
-                  style={{ width: `${(hudState.rightHp / hudState.rightMaxHp) * 100}%` }}
-                />
-              </div>
-              <div className="text-[10px] font-mono text-amber-300 mt-1 text-right truncate">
-                {hudState.rightAction}
-              </div>
-            </div>
-          </div>
-
-          {savedAnimations.length > 0 && (
-            <div className="absolute right-3 top-24 w-64 max-h-[60vh] overflow-y-auto bg-slate-950/85 backdrop-blur border border-white/15 rounded-xl p-2.5 z-10 space-y-1.5">
-              <div className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
-                Fire Saved Move
-              </div>
-              {savedAnimations.map((mv) => (
-                <div
-                  key={mv.moveName}
-                  className="flex items-center justify-between gap-1 bg-slate-900/90 border border-white/10 rounded px-2 py-1"
+      <div className="pointer-events-none absolute inset-x-0 top-6 flex flex-col items-center px-4">
+        <div className="rounded-2xl border border-white/10 bg-slate-900/75 px-6 py-3.5 text-center shadow-2xl backdrop-blur-md">
+          <p className="text-xs font-semibold uppercase tracking-widest text-sky-400">
+            3D Viseme Lipsync Engine
+          </p>
+          <p className="mt-1.5 text-lg font-medium tracking-wide text-slate-100 sm:text-xl">
+            {SCRIPT_TEXT.split(' ').map((word, idx) => {
+              const highlighted =
+                activeWord &&
+                word.toLowerCase().replace(/[^a-z]/g, '') ===
+                  activeWord.toLowerCase().replace(/[^a-z]/g, '')
+              return (
+                <span
+                  key={idx}
+                  className={`mx-1 inline-block transition-colors duration-100 ${
+                    highlighted ? 'scale-105 font-bold text-amber-300' : 'text-slate-200'
+                  }`}
                 >
-                  <span className="text-[11px] font-bold truncate">{mv.moveName}</span>
-                  <div className="flex gap-1 shrink-0">
-                    <button
-                      onClick={() => triggerSavedMoveOnFighter('left', mv.moveName)}
-                      className="px-1.5 py-0.5 rounded bg-sky-500/30 text-sky-200 text-[9px] font-black"
-                    >
-                      L
-                    </button>
-                    <button
-                      onClick={() => triggerSavedMoveOnFighter('right', mv.moveName)}
-                      className="px-1.5 py-0.5 rounded bg-orange-500/30 text-orange-200 text-[9px] font-black"
-                    >
-                      R
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+                  {word}
+                </span>
+              )
+            })}
+          </p>
+        </div>
+      </div>
 
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/88 backdrop-blur border border-white/15 rounded-xl px-3 py-1.5 z-10">
-            <button
-              onClick={() => {
-                setPlaying(false)
-                setLobbyOpen(true)
-              }}
-              className="px-3 py-1 rounded text-xs font-black bg-amber-500 text-black"
-            >
-              Setup Lobby
-            </button>
-            <button
-              onClick={() => setPlaying((p) => !p)}
-              className={`px-3 py-1 rounded text-xs font-bold ${
-                playing ? 'bg-red-600' : 'bg-emerald-600'
-              }`}
-            >
-              {playing ? 'Pause' : 'Play'}
-            </button>
-            <button
-              onClick={() => {
-                resetMatchState()
-                setPlaying(true)
-              }}
-              className="px-2.5 py-1 rounded text-xs font-bold bg-slate-800 text-white"
-            >
-              Rematch
-            </button>
-            {CAMERA_OPTIONS.map((cam) => (
-              <button
-                key={cam.id}
-                onClick={() => setCameraMode(cam.id)}
-                className={`px-2 py-1 rounded text-[11px] font-bold ${
-                  cameraMode === cam.id ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-300'
-                }`}
-              >
-                {cam.label}
-              </button>
-            ))}
-            <button
-              onClick={() =>
-                setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
-              }
-              className="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-sky-400 border border-sky-600/40"
-            >
-              Env: {ENV_PRESETS[envKey].label}
-            </button>
+      <div className="absolute inset-x-0 bottom-8 flex flex-col items-center gap-3 px-4">
+        {isPlaying && (
+          <div className="h-1.5 w-64 overflow-hidden rounded-full bg-slate-800/90">
+            <div
+              className="h-full bg-sky-400 transition-all duration-75"
+              style={{ width: `${Math.round(progress * 100)}%` }}
+            />
           </div>
-        </>
-      )}
-    </div>
+        )}
+
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={handlePlay}
+            className="flex items-center gap-2.5 rounded-full bg-sky-500 px-7 py-3 text-sm font-bold tracking-wide text-slate-950 shadow-lg shadow-sky-500/25 transition hover:bg-sky-400 active:scale-95"
+          >
+            <svg className="h-4 w-4 fill-current" viewBox="0 0 24 24">
+              <path d="M8 5v14l11-7z" />
+            </svg>
+            {isPlaying ? 'Replay' : 'Play'}
+          </button>
+
+          {isPlaying && (
+            <button
+              type="button"
+              onClick={stopSpeech}
+              className="rounded-full border border-white/15 bg-slate-900/85 px-5 py-3 text-sm font-semibold text-slate-200 backdrop-blur-md transition hover:bg-slate-800"
+            >
+              Stop
+            </button>
+          )}
+        </div>
+      </div>
+    </main>
   )
 }
