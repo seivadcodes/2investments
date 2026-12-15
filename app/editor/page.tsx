@@ -71,7 +71,6 @@ export default function WrcStudioEditorPage() {
     [sourceDim, exportCfg.aspect, exportCfg.resolution]
   )
 
-  // Compute natural end of media (video clips end, or longest audio if no video)
   const naturalMediaEnd = useMemo(() => {
     const maxVid = videoClips.reduce(
       (acc, c) => Math.max(acc, c.timelineStart + getVideoClipDuration(c)),
@@ -85,7 +84,6 @@ export default function WrcStudioEditorPage() {
     return Number(maxAud.toFixed(2))
   }, [videoClips, audioClips])
 
-  // Auto-sync renderEnd to the end of the last/longest media until user manually drags END handle
   useEffect(() => {
     if (!renderEndLocked && naturalMediaEnd > 0) {
       setRenderEnd(naturalMediaEnd)
@@ -101,7 +99,8 @@ export default function WrcStudioEditorPage() {
     return Math.max(naturalMediaEnd, renderEnd, maxAud, maxOv, 10)
   }, [naturalMediaEnd, renderEnd, audioClips, overlays])
 
-  // Refs
+  // Refs (single synchronous source of truth for playhead & active state)
+  const currentTimeRef = useRef<number>(0)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const loadedVideoSrcRef = useRef<string>('')
@@ -132,26 +131,30 @@ export default function WrcStudioEditorPage() {
     videoClips,
     audioClips,
     overlays,
+    selected,
     renderEnd,
     timelineTotal,
     isExporting,
     fitMode: exportCfg.fitMode,
-    currentTime,
     videoMuted,
   })
   stateRef.current = {
     videoClips,
     audioClips,
     overlays,
+    selected,
     renderEnd,
     timelineTotal,
     isExporting,
     fitMode: exportCfg.fitMode,
-    currentTime,
     videoMuted,
   }
 
-  // Find active VideoClip at timeline timestamp `t`
+  const setPlayheadTime = (t: number) => {
+    currentTimeRef.current = t
+    setCurrentTime(t)
+  }
+
   const findVideoClipAt = (t: number, clips: VideoClip[]): VideoClip | null => {
     for (const c of clips) {
       const end = c.timelineStart + getVideoClipDuration(c)
@@ -160,7 +163,6 @@ export default function WrcStudioEditorPage() {
     return null
   }
 
-  // Ensure `<video>` element is loaded and positioned at `t`
   const syncVideoElementToTime = (t: number, shouldPlay: boolean) => {
     const v = videoRef.current
     if (!v) return
@@ -187,7 +189,7 @@ export default function WrcStudioEditorPage() {
       Math.max(clip.trimStart, clip.trimStart + (t - clip.timelineStart) * clip.speed)
     )
 
-    if (v.readyState >= 1 && Math.abs(v.currentTime - sourceT) > 0.16) {
+    if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - sourceT) > 0.18) {
       v.currentTime = sourceT
     }
 
@@ -198,7 +200,6 @@ export default function WrcStudioEditorPage() {
     }
   }
 
-  // Audio Graph
   const ensureAudioGraph = (): AudioContext => {
     if (!audioCtxRef.current) {
       const AudioCtx =
@@ -219,7 +220,7 @@ export default function WrcStudioEditorPage() {
     if (!videoNodeConnectedRef.current && videoRef.current && masterBusRef.current) {
       const vSrc = ctx.createMediaElementSource(videoRef.current)
       const vGain = ctx.createGain()
-      vGain.gain.value = videoMuted ? 0 : 0.75
+      vGain.gain.value = stateRef.current.videoMuted ? 0 : 0.75
       vSrc.connect(vGain)
       vGain.connect(masterBusRef.current)
       videoGainRef.current = vGain
@@ -290,14 +291,66 @@ export default function WrcStudioEditorPage() {
     }
   }
 
-  // Sync canvas dimensions & redraw when paused
+  // Closure-safe seekTo using refs only
+  const seekTo = (t: number) => {
+    if (stateRef.current.isExporting) return
+    const total = stateRef.current.timelineTotal
+    const clamped = Math.max(0, Math.min(total, Number(t.toFixed(3))))
+    setPlayheadTime(clamped)
+    syncVideoElementToTime(clamped, isPlayingRef.current)
+    if (isPlayingRef.current && audioCtxRef.current) {
+      playStartTimelineRef.current = clamped
+      playStartAudioTimeRef.current = audioCtxRef.current.currentTime
+      const stopAt = stateRef.current.renderEnd > 0 ? stateRef.current.renderEnd : total
+      scheduleAudioFrom(clamped, stopAt)
+    }
+  }
+
+  // Closure-safe togglePlay using refs only
+  const togglePlay = () => {
+    const {
+      isExporting: exporting,
+      videoClips: vClips,
+      audioClips: aClips,
+      renderEnd: rEnd,
+      timelineTotal: total,
+    } = stateRef.current
+    if (exporting || (vClips.length === 0 && aClips.length === 0)) return
+    const ctx = ensureAudioGraph()
+
+    if (!isPlayingRef.current) {
+      const stopAt = rEnd > 0 ? rEnd : total
+      const cur = currentTimeRef.current
+      const startAt = cur >= stopAt - 0.05 ? 0 : cur
+      setPlayheadTime(startAt)
+      playStartTimelineRef.current = startAt
+      playStartAudioTimeRef.current = ctx.currentTime
+      isPlayingRef.current = true
+      setIsPlaying(true)
+      syncVideoElementToTime(startAt, true)
+      scheduleAudioFrom(startAt, stopAt)
+    } else {
+      isPlayingRef.current = false
+      setIsPlaying(false)
+      stopScheduledAudio()
+      videoRef.current?.pause()
+    }
+  }
+
   useEffect(() => {
     const c = canvasRef.current
     if (!c) return
     c.width = exportDim.w
     c.height = exportDim.h
-    const activeVid = findVideoClipAt(currentTime, videoClips)
-    drawFrameToCanvas(c, videoRef.current, Boolean(activeVid), exportCfg.fitMode, overlays, currentTime)
+    const activeVid = findVideoClipAt(currentTimeRef.current, videoClips)
+    drawFrameToCanvas(
+      c,
+      videoRef.current,
+      Boolean(activeVid),
+      exportCfg.fitMode,
+      overlays,
+      currentTimeRef.current
+    )
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exportDim, videoClips, exportCfg.fitMode, overlays])
 
@@ -316,11 +369,13 @@ export default function WrcStudioEditorPage() {
         fitMode,
       } = stateRef.current
 
-      let t = stateRef.current.currentTime
+      let t = currentTimeRef.current
 
       if (isPlayingRef.current && audioCtxRef.current) {
-        t = playStartTimelineRef.current + (audioCtxRef.current.currentTime - playStartAudioTimeRef.current)
-        setCurrentTime(t)
+        t =
+          playStartTimelineRef.current +
+          (audioCtxRef.current.currentTime - playStartAudioTimeRef.current)
+        setPlayheadTime(t)
         syncVideoElementToTime(t, true)
 
         if (exporting) {
@@ -336,7 +391,7 @@ export default function WrcStudioEditorPage() {
             setIsPlaying(false)
             stopScheduledAudio()
             videoRef.current?.pause()
-            setCurrentTime(0)
+            setPlayheadTime(0)
             syncVideoElementToTime(0, false)
             t = 0
           }
@@ -355,7 +410,7 @@ export default function WrcStudioEditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Panel Resizing + Timeline Dragging
+  // Panel Resizing + Timeline Dragging (reads fresh refs only)
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       if (resizeRef.current) {
@@ -388,7 +443,10 @@ export default function WrcStudioEditorPage() {
         const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)))
         seekTo(ratio * total)
       } else if (drag.kind === 'render-end') {
-        const next = Math.max(0.25, Number((drag.origRenderEnd + pxToSec(e.clientX - drag.startX)).toFixed(2)))
+        const next = Math.max(
+          0.25,
+          Number((drag.origRenderEnd + pxToSec(e.clientX - drag.startX)).toFixed(2))
+        )
         setRenderEnd(next)
         setRenderEndLocked(true)
       } else if (drag.kind === 'video-move') {
@@ -464,7 +522,10 @@ export default function WrcStudioEditorPage() {
               ? {
                   ...c,
                   trimEnd: Number(
-                    Math.max(c.trimStart + 0.15, Math.min(c.sourceDuration, drag.origTrimEnd + dt)).toFixed(2)
+                    Math.max(
+                      c.trimStart + 0.15,
+                      Math.min(c.sourceDuration, drag.origTrimEnd + dt)
+                    ).toFixed(2)
                   ),
                 }
               : c
@@ -492,7 +553,10 @@ export default function WrcStudioEditorPage() {
           prev.map((o) => (o.id === drag.id ? { ...o, startSec: Number(nextStart.toFixed(2)) } : o))
         )
       } else if (drag.kind === 'overlay-trim-end') {
-        const nextEnd = Math.max(drag.origStart + 0.2, drag.origEnd + pxToSec(e.clientX - drag.startX))
+        const nextEnd = Math.max(
+          drag.origStart + 0.2,
+          drag.origEnd + pxToSec(e.clientX - drag.startX)
+        )
         setOverlays((prev) =>
           prev.map((o) => (o.id === drag.id ? { ...o, endSec: Number(nextEnd.toFixed(2)) } : o))
         )
@@ -501,12 +565,19 @@ export default function WrcStudioEditorPage() {
 
     const onPointerUp = () => {
       if (resizeRef.current) resizeRef.current = null
-      if (dragRef.current) {
+      const finishedDrag = dragRef.current
+      if (finishedDrag) {
         dragRef.current = null
-        if (isPlayingRef.current && audioCtxRef.current && !stateRef.current.isExporting) {
-          playStartTimelineRef.current = stateRef.current.currentTime
+        if (
+          finishedDrag.kind === 'scrub' &&
+          isPlayingRef.current &&
+          audioCtxRef.current &&
+          !stateRef.current.isExporting
+        ) {
+          const cur = currentTimeRef.current
+          playStartTimelineRef.current = cur
           playStartAudioTimeRef.current = audioCtxRef.current.currentTime
-          scheduleAudioFrom(stateRef.current.currentTime, stateRef.current.renderEnd)
+          scheduleAudioFrom(cur, stateRef.current.renderEnd || stateRef.current.timelineTotal)
         }
       }
     }
@@ -533,12 +604,12 @@ export default function WrcStudioEditorPage() {
         splitAtPlayhead()
       } else if (e.key.toLowerCase() === 'e') {
         e.preventDefault()
-        const nextEnd = Math.max(0.25, Number(stateRef.current.currentTime.toFixed(2)))
+        const nextEnd = Math.max(0.25, Number(currentTimeRef.current.toFixed(2)))
         setRenderEnd(nextEnd)
         setRenderEndLocked(true)
         setStatusMsg(`Final video end set to ${formatTime(nextEnd)}`)
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selected) {
+        if (stateRef.current.selected) {
           e.preventDefault()
           deleteSelected()
         }
@@ -547,7 +618,7 @@ export default function WrcStudioEditorPage() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, isExporting])
+  }, [])
 
   // Upload into Media Bin
   const handleUploadFiles = async (files: FileList | null) => {
@@ -580,7 +651,6 @@ export default function WrcStudioEditorPage() {
           speechSegments: vSpeech,
         }
         setAssets((prev) => [asset, ...prev])
-        // Auto-append onto Video Track
         appendVideoToTimeline(asset)
         setStatusMsg(`Added ${file.name} to timeline`)
       } else if (file.type.startsWith('audio/')) {
@@ -611,10 +681,10 @@ export default function WrcStudioEditorPage() {
 
   const appendVideoToTimeline = (asset: MediaAsset) => {
     const dur = asset.duration > 0 ? asset.duration : 10
-    if (videoClips.length === 0 && asset.width && asset.height) {
+    if (stateRef.current.videoClips.length === 0 && asset.width && asset.height) {
       setSourceDim({ w: asset.width, h: asset.height })
     }
-    const startAt = videoClips.reduce(
+    const startAt = stateRef.current.videoClips.reduce(
       (acc, c) => Math.max(acc, c.timelineStart + getVideoClipDuration(c)),
       0
     )
@@ -635,7 +705,7 @@ export default function WrcStudioEditorPage() {
     }
     setVideoClips((prev) => [...prev, clip])
     setSelected({ kind: 'video', id: clip.id })
-    window.setTimeout(() => syncVideoElementToTime(stateRef.current.currentTime, false), 50)
+    window.setTimeout(() => syncVideoElementToTime(currentTimeRef.current, false), 50)
   }
 
   const addAudioToTimeline = (asset: MediaAsset, track: AudioTrackType) => {
@@ -647,7 +717,7 @@ export default function WrcStudioEditorPage() {
       track,
       buffer: asset.audioBuffer,
       sourceDuration: asset.duration,
-      timelineStart: track === 'bgm' ? 0 : Number(currentTime.toFixed(2)),
+      timelineStart: track === 'bgm' ? 0 : Number(currentTimeRef.current.toFixed(2)),
       trimStart: 0,
       trimEnd: Number(asset.duration.toFixed(2)),
       volume: track === 'bgm' ? 0.25 : 1.0,
@@ -661,44 +731,11 @@ export default function WrcStudioEditorPage() {
     setSelected({ kind: 'audio', id: clip.id })
   }
 
-  const togglePlay = () => {
-    if (isExporting || (videoClips.length === 0 && audioClips.length === 0)) return
-    const ctx = ensureAudioGraph()
-
-    if (!isPlayingRef.current) {
-      const stopAt = renderEnd || timelineTotal
-      const startAt = currentTime >= stopAt - 0.05 ? 0 : currentTime
-      playStartTimelineRef.current = startAt
-      playStartAudioTimeRef.current = ctx.currentTime
-      isPlayingRef.current = true
-      setIsPlaying(true)
-      syncVideoElementToTime(startAt, true)
-      scheduleAudioFrom(startAt, stopAt)
-    } else {
-      isPlayingRef.current = false
-      setIsPlaying(false)
-      stopScheduledAudio()
-      videoRef.current?.pause()
-    }
-  }
-
-  const seekTo = (t: number) => {
-    if (isExporting) return
-    const clamped = Math.max(0, Math.min(timelineTotal, t))
-    setCurrentTime(clamped)
-    syncVideoElementToTime(clamped, isPlayingRef.current)
-    if (isPlayingRef.current && audioCtxRef.current) {
-      playStartTimelineRef.current = clamped
-      playStartAudioTimeRef.current = audioCtxRef.current.currentTime
-      scheduleAudioFrom(clamped, renderEnd || timelineTotal)
-    }
-  }
-
-  // Split selected Video OR Audio clip at playhead
   const splitAtPlayhead = () => {
-    const t = stateRef.current.currentTime
-    if (selected?.kind === 'video') {
-      const clip = videoClips.find((c) => c.id === selected.id)
+    const t = currentTimeRef.current
+    const sel = stateRef.current.selected
+    if (sel?.kind === 'video') {
+      const clip = stateRef.current.videoClips.find((c) => c.id === sel.id)
       if (!clip) return
       const clipEnd = clip.timelineStart + getVideoClipDuration(clip)
       if (t <= clip.timelineStart + 0.15 || t >= clipEnd - 0.15) {
@@ -719,8 +756,8 @@ export default function WrcStudioEditorPage() {
       return
     }
 
-    if (selected?.kind === 'audio') {
-      const clip = audioClips.find((c) => c.id === selected.id)
+    if (sel?.kind === 'audio') {
+      const clip = stateRef.current.audioClips.find((c) => c.id === sel.id)
       if (!clip) return
       const clipEnd = clip.timelineStart + (clip.trimEnd - clip.trimStart)
       if (t <= clip.timelineStart + 0.15 || t >= clipEnd - 0.15) {
@@ -742,9 +779,10 @@ export default function WrcStudioEditorPage() {
   }
 
   const duplicateSelected = () => {
-    if (!selected) return
-    if (selected.kind === 'video') {
-      const src = videoClips.find((c) => c.id === selected.id)
+    const sel = stateRef.current.selected
+    if (!sel) return
+    if (sel.kind === 'video') {
+      const src = stateRef.current.videoClips.find((c) => c.id === sel.id)
       if (!src) return
       const copy: VideoClip = {
         ...src,
@@ -753,18 +791,20 @@ export default function WrcStudioEditorPage() {
       }
       setVideoClips((prev) => [...prev, copy])
       setSelected({ kind: 'video', id: copy.id })
-    } else if (selected.kind === 'audio') {
-      const src = audioClips.find((c) => c.id === selected.id)
+    } else if (sel.kind === 'audio') {
+      const src = stateRef.current.audioClips.find((c) => c.id === sel.id)
       if (!src) return
       const copy: AudioClip = {
         ...src,
         id: `${src.track}_${Date.now()}_copy`,
-        timelineStart: Number((src.timelineStart + (src.trimEnd - src.trimStart) + 0.1).toFixed(2)),
+        timelineStart: Number(
+          (src.timelineStart + (src.trimEnd - src.trimStart) + 0.1).toFixed(2)
+        ),
       }
       setAudioClips((prev) => [...prev, copy])
       setSelected({ kind: 'audio', id: copy.id })
-    } else if (selected.kind === 'overlay') {
-      const src = overlays.find((o) => o.id === selected.id)
+    } else if (sel.kind === 'overlay') {
+      const src = stateRef.current.overlays.find((o) => o.id === sel.id)
       if (!src) return
       const span = src.endSec - src.startSec
       const copy: TextOverlay = {
@@ -779,19 +819,20 @@ export default function WrcStudioEditorPage() {
   }
 
   const deleteSelected = () => {
-    if (!selected) return
-    if (selected.kind === 'video') {
-      setVideoClips((prev) => prev.filter((c) => c.id !== selected.id))
-    } else if (selected.kind === 'audio') {
-      setAudioClips((prev) => prev.filter((c) => c.id !== selected.id))
-    } else if (selected.kind === 'overlay') {
-      setOverlays((prev) => prev.filter((o) => o.id !== selected.id))
+    const sel = stateRef.current.selected
+    if (!sel) return
+    if (sel.kind === 'video') {
+      setVideoClips((prev) => prev.filter((c) => c.id !== sel.id))
+    } else if (sel.kind === 'audio') {
+      setAudioClips((prev) => prev.filter((c) => c.id !== sel.id))
+    } else if (sel.kind === 'overlay') {
+      setOverlays((prev) => prev.filter((o) => o.id !== sel.id))
     }
     setSelected(null)
   }
 
   const autoCutSilence = (id: string) => {
-    const clip = audioClips.find((c) => c.id === id)
+    const clip = stateRef.current.audioClips.find((c) => c.id === id)
     if (!clip) return
     const visibleSpeech = clip.speechSegments
       .map((s) => ({
@@ -825,7 +866,7 @@ export default function WrcStudioEditorPage() {
 
   const jumpSpeech = (dir: 'prev' | 'next') => {
     const points: number[] = []
-    for (const c of audioClips) {
+    for (const c of stateRef.current.audioClips) {
       for (const s of c.speechSegments) {
         if (s.end > c.trimStart && s.start < c.trimEnd) {
           points.push(Number((c.timelineStart + Math.max(0, s.start - c.trimStart)).toFixed(2)))
@@ -833,10 +874,12 @@ export default function WrcStudioEditorPage() {
       }
     }
     if (points.length === 0) {
-      for (const c of videoClips) {
+      for (const c of stateRef.current.videoClips) {
         for (const s of c.speechSegments) {
           if (s.end > c.trimStart && s.start < c.trimEnd) {
-            points.push(Number((c.timelineStart + Math.max(0, s.start - c.trimStart) / c.speed).toFixed(2)))
+            points.push(
+              Number((c.timelineStart + Math.max(0, s.start - c.trimStart) / c.speed).toFixed(2))
+            )
           }
         }
       }
@@ -846,7 +889,7 @@ export default function WrcStudioEditorPage() {
       setStatusMsg('No talking points detected.')
       return
     }
-    const now = stateRef.current.currentTime
+    const now = currentTimeRef.current
     if (dir === 'next') {
       seekTo(unique.find((p) => p > now + 0.08) ?? unique[0])
     } else {
@@ -856,13 +899,14 @@ export default function WrcStudioEditorPage() {
 
   const addOverlay = () => {
     const id = `txt_${Date.now()}`
+    const cur = currentTimeRef.current
     setOverlays((prev) => [
       ...prev,
       {
         id,
         text: 'NEW TEXT HOOK',
-        startSec: Number(currentTime.toFixed(1)),
-        endSec: Number(Math.min(timelineTotal, currentTime + 4).toFixed(1)),
+        startSec: Number(cur.toFixed(1)),
+        endSec: Number(Math.min(stateRef.current.timelineTotal, cur + 4).toFixed(1)),
         yPercent: 20,
         fontSize: 40,
         color: '#ffffff',
@@ -889,11 +933,13 @@ export default function WrcStudioEditorPage() {
     isPlayingRef.current = false
     stopScheduledAudio()
     videoRef.current?.pause()
-    setCurrentTime(0)
+    setPlayheadTime(0)
     syncVideoElementToTime(0, false)
     setIsExporting(true)
     setExportProgress(0)
-    setStatusMsg(`Rendering ${formatTime(finalEnd)} (${exportDim.w}×${exportDim.h} @ ${exportCfg.fps}fps)...`)
+    setStatusMsg(
+      `Rendering ${formatTime(finalEnd)} (${exportDim.w}×${exportDim.h} @ ${exportCfg.fps}fps)...`
+    )
 
     const stream = new MediaStream([
       ...canvas.captureStream(exportCfg.fps).getVideoTracks(),
@@ -932,7 +978,9 @@ export default function WrcStudioEditorPage() {
 
       setIsExporting(false)
       setExportProgress(100)
-      setStatusMsg(`Downloaded ${exportDim.w}×${exportDim.h} (${(blob.size / 1_048_576).toFixed(1)} MB)`)
+      setStatusMsg(
+        `Downloaded ${exportDim.w}×${exportDim.h} (${(blob.size / 1_048_576).toFixed(1)} MB)`
+      )
     }
 
     recorderRef.current = rec
@@ -977,11 +1025,10 @@ export default function WrcStudioEditorPage() {
       style={{ backgroundColor: '#f8fafc', color: '#0f172a' }}
       className="fixed inset-0 z-[9999] flex flex-col h-[100dvh] w-screen overflow-hidden font-sans select-none"
     >
-      {/* Offscreen video element so Chrome/Edge always decodes frames */}
       <video
         ref={videoRef}
         onLoadedData={() => {
-          const activeVid = findVideoClipAt(stateRef.current.currentTime, stateRef.current.videoClips)
+          const activeVid = findVideoClipAt(currentTimeRef.current, stateRef.current.videoClips)
           if (canvasRef.current) {
             drawFrameToCanvas(
               canvasRef.current,
@@ -989,7 +1036,7 @@ export default function WrcStudioEditorPage() {
               Boolean(activeVid),
               exportCfg.fitMode,
               overlays,
-              stateRef.current.currentTime
+              currentTimeRef.current
             )
           }
         }}
@@ -1256,7 +1303,6 @@ export default function WrcStudioEditorPage() {
                         </label>
                       </div>
 
-                      {/* Detected Talking Points List */}
                       <div className="pt-2 border-t border-emerald-200 space-y-1.5">
                         <div className="text-[10px] font-black uppercase tracking-wider text-emerald-800">
                           Talking Points ({selectedAudioClip.speechSegments.length})
@@ -1598,7 +1644,7 @@ export default function WrcStudioEditorPage() {
         onAutoCutSilence={autoCutSilence}
         onJumpSpeech={jumpSpeech}
         onSetRenderEndAtPlayhead={() => {
-          const next = Math.max(0.25, Number(currentTime.toFixed(2)))
+          const next = Math.max(0.25, Number(currentTimeRef.current.toFixed(2)))
           setRenderEnd(next)
           setRenderEndLocked(true)
           setStatusMsg(`Final video end set to ${formatTime(next)}`)
