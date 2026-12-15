@@ -1,125 +1,107 @@
 'use client'
 
 import React from 'react'
-import { formatTime } from './engine'
+import { formatTime, getVideoClipDuration } from './engine'
 import type {
   AudioClip,
   AudioTrackType,
   DragAction,
-  SpeechSegment,
+  SelectedItem,
   TextOverlay,
+  VideoClip,
 } from './types'
 
 interface TimelineProps {
   height: number
-  videoName: string
-  duration: number
   timelineTotal: number
   currentTime: number
-  trimStart: number
-  trimEnd: number
   renderEnd: number
-  videoPeaks: number[]
-  videoSpeechSegments: SpeechSegment[]
   isPlaying: boolean
   isExporting: boolean
-  hasVideo: boolean
-  videoMuted: boolean
-  onToggleVideoMute: () => void
+  videoClips: VideoClip[]
   audioClips: AudioClip[]
   overlays: TextOverlay[]
-  selectedClipId: string | null
-  selectedOverlayId: string | null
+  videoMuted: boolean
+  onToggleVideoMute: () => void
+  selected: SelectedItem
+  onSelect: (item: SelectedItem) => void
   timelineZoom: number
   onZoomChange: (z: number) => void
   onTogglePlay: () => void
   onSeek: (t: number) => void
-  onSetTrimIn: () => void
-  onSetTrimOut: () => void
-  onSetRenderEnd: () => void
-  onSelectClip: (id: string | null) => void
-  onSelectOverlay: (id: string | null) => void
-  onSplitClip: (id: string) => void
-  onAutoCutSilence: (id: string) => void
-  onJumpSpeech: (dir: 'prev' | 'next') => void
+  onSplitAtPlayhead: () => void
+  onDuplicateSelected: () => void
   onDeleteSelected: () => void
+  onAutoCutSilence: (audioClipId: string) => void
+  onJumpSpeech: (dir: 'prev' | 'next') => void
+  onSetRenderEndAtPlayhead: () => void
   onStartDrag: (action: DragAction) => void
   tracksContainerRef: React.RefObject<HTMLDivElement | null>
 }
 
-// All-Green CapCut-inspired audio track palette
-const TRACK_STYLES: {
+const AUDIO_TRACKS: {
   key: AudioTrackType
   label: string
-  badge: string
+  labelColor: string
   clipBg: string
   clipBorder: string
-  speechFill: string
-  waveFill: string
+  speechHighlight: string
+  waveColor: string
 }[] = [
   {
     key: 'vo',
     label: 'VO',
-    badge: 'text-emerald-700',
-    clipBg: 'bg-emerald-600/85',
-    clipBorder: 'border-emerald-700',
-    speechFill: 'rgba(110, 231, 183, 0.35)',
-    waveFill: 'rgba(255, 255, 255, 0.95)',
+    labelColor: '#047857',
+    clipBg: '#059669',
+    clipBorder: '#065f46',
+    speechHighlight: 'rgba(167, 243, 208, 0.36)',
+    waveColor: '#ffffff',
   },
   {
     key: 'bgm',
     label: 'BGM',
-    badge: 'text-green-700',
-    clipBg: 'bg-green-600/85',
-    clipBorder: 'border-green-700',
-    speechFill: 'rgba(134, 239, 172, 0.3)',
-    waveFill: 'rgba(240, 253, 244, 0.9)',
+    labelColor: '#15803d',
+    clipBg: '#16a34a',
+    clipBorder: '#166534',
+    speechHighlight: 'rgba(187, 247, 208, 0.34)',
+    waveColor: '#f0fdf4',
   },
   {
     key: 'sfx',
     label: 'SFX',
-    badge: 'text-teal-700',
-    clipBg: 'bg-teal-600/85',
-    clipBorder: 'border-teal-700',
-    speechFill: 'rgba(94, 234, 212, 0.35)',
-    waveFill: 'rgba(255, 255, 255, 0.92)',
+    labelColor: '#0f766e',
+    clipBg: '#0d9488',
+    clipBorder: '#115e59',
+    speechHighlight: 'rgba(153, 246, 228, 0.36)',
+    waveColor: '#ffffff',
   },
 ]
 
 export function Timeline(props: TimelineProps) {
   const {
     height,
-    videoName,
-    duration,
     timelineTotal,
     currentTime,
-    trimStart,
-    trimEnd,
     renderEnd,
-    videoPeaks,
-    videoSpeechSegments,
     isPlaying,
     isExporting,
-    hasVideo,
-    videoMuted,
-    onToggleVideoMute,
+    videoClips,
     audioClips,
     overlays,
-    selectedClipId,
-    selectedOverlayId,
+    videoMuted,
+    onToggleVideoMute,
+    selected,
+    onSelect,
     timelineZoom,
     onZoomChange,
     onTogglePlay,
     onSeek,
-    onSetTrimIn,
-    onSetTrimOut,
-    onSetRenderEnd,
-    onSelectClip,
-    onSelectOverlay,
-    onSplitClip,
+    onSplitAtPlayhead,
+    onDuplicateSelected,
+    onDeleteSelected,
     onAutoCutSilence,
     onJumpSpeech,
-    onDeleteSelected,
+    onSetRenderEndAtPlayhead,
     onStartDrag,
     tracksContainerRef,
   } = props
@@ -128,6 +110,10 @@ export function Timeline(props: TimelineProps) {
   const playheadPct = Math.min(100, Math.max(0, (currentTime / timelineTotal) * 100))
   const renderEndPct = Math.min(100, Math.max(0, (renderEnd / timelineTotal) * 100))
 
+  const hasContent = videoClips.length > 0 || audioClips.length > 0
+  const canSplit = selected?.kind === 'video' || selected?.kind === 'audio'
+
+  // Click or drag ANYWHERE on empty timeline space -> moves playhead immediately
   const handleScrubPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isExporting) return
     const container = tracksContainerRef.current
@@ -140,46 +126,86 @@ export function Timeline(props: TimelineProps) {
 
   return (
     <section
-      style={{ height }}
-      className="bg-white flex flex-col shrink-0 select-none text-slate-800"
+      style={{ height, backgroundColor: '#ffffff', color: '#0f172a' }}
+      className="flex flex-col shrink-0 select-none"
     >
-      {/* CapCut-Style White Timeline Header Toolbar */}
-      <div className="h-10 px-3 border-b border-slate-200 flex items-center justify-between gap-2 bg-white shrink-0 overflow-x-auto">
-        {/* Left Edit & Speech Tools */}
+      {/* CONTEXTUAL EDITOR TOOLBAR */}
+      <div
+        style={{ backgroundColor: '#ffffff', borderBottom: '1px solid #e2e8f0' }}
+        className="h-10 px-3 flex items-center justify-between gap-2 shrink-0 overflow-x-auto"
+      >
+        {/* Left: Selection-Aware Split / Silence / Duplicate / Delete + Talking Points */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
-            disabled={!selectedClipId || isExporting}
-            onClick={() => selectedClipId && onSplitClip(selectedClipId)}
-            title="Split Audio at Playhead (S)"
-            className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 disabled:opacity-35 text-[11px] font-bold text-slate-700 border border-slate-200 transition"
+            disabled={!canSplit || isExporting}
+            onClick={onSplitAtPlayhead}
+            title="Split Selected Video or Audio at Playhead (S)"
+            style={{
+              backgroundColor: canSplit ? '#0f172a' : '#f1f5f9',
+              color: canSplit ? '#ffffff' : '#94a3b8',
+            }}
+            className="px-2.5 py-1 rounded-md text-[11px] font-bold transition shadow-2xs"
           >
-            ✂ Split
+            ✂ Split (S)
           </button>
+
+          {selected?.kind === 'audio' && (
+            <button
+              disabled={isExporting}
+              onClick={() => onAutoCutSilence(selected.id)}
+              title="Automatically cut out silent pauses and tighten talking points"
+              style={{
+                backgroundColor: '#ecfdf5',
+                color: '#047857',
+                border: '1px solid #6ee7b7',
+              }}
+              className="px-2.5 py-1 rounded-md text-[11px] font-bold hover:opacity-90 transition"
+            >
+              ⚡ Cut Silence
+            </button>
+          )}
+
           <button
-            disabled={!selectedClipId || isExporting}
-            onClick={() => selectedClipId && onAutoCutSilence(selectedClipId)}
-            title="Remove Silent Dead Air from Selected Audio"
-            className="px-2.5 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 disabled:opacity-35 text-[11px] font-bold text-emerald-700 border border-emerald-200 transition"
+            disabled={!selected || isExporting}
+            onClick={onDuplicateSelected}
+            title="Duplicate Selected Clip"
+            style={{
+              backgroundColor: '#f8fafc',
+              color: selected ? '#1e293b' : '#cbd5e1',
+              border: '1px solid #e2e8f0',
+            }}
+            className="px-2 py-1 rounded-md text-[11px] font-bold"
           >
-            ⚡ Cut Silence
+            📋 Duplicate
           </button>
+
           <button
-            disabled={(!selectedClipId && !selectedOverlayId) || isExporting}
+            disabled={!selected || isExporting}
             onClick={onDeleteSelected}
-            title="Delete Selected (Del)"
-            className="px-2 py-1 rounded-md bg-slate-100 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 disabled:opacity-35 text-[11px] font-bold text-slate-700 border border-slate-200 transition"
+            title="Delete Selected Clip (Del)"
+            style={{
+              backgroundColor: selected ? '#fef2f2' : '#f8fafc',
+              color: selected ? '#dc2626' : '#cbd5e1',
+              border: `1px solid ${selected ? '#fecaca' : '#e2e8f0'}`,
+            }}
+            className="px-2 py-1 rounded-md text-[11px] font-bold"
           >
-            🗑
+            🗑 Delete
           </button>
 
           <div className="w-px h-4 bg-slate-200 mx-0.5" />
 
-          {/* Talking Point Jump Controls */}
+          {/* Talking Point Navigation */}
           <button
             disabled={isExporting}
             onClick={() => onJumpSpeech('prev')}
             title="Jump to Previous Talking Point"
-            className="px-2 py-1 rounded-md bg-emerald-50/70 hover:bg-emerald-100 text-[10px] font-bold text-emerald-800 border border-emerald-200"
+            style={{
+              backgroundColor: '#f0fdf4',
+              color: '#15803d',
+              border: '1px solid #bbf7d0',
+            }}
+            className="px-2 py-1 rounded-md text-[10px] font-bold hover:opacity-90"
           >
             ◀ Talk
           </button>
@@ -187,63 +213,52 @@ export function Timeline(props: TimelineProps) {
             disabled={isExporting}
             onClick={() => onJumpSpeech('next')}
             title="Jump to Next Talking Point"
-            className="px-2 py-1 rounded-md bg-emerald-50/70 hover:bg-emerald-100 text-[10px] font-bold text-emerald-800 border border-emerald-200"
+            style={{
+              backgroundColor: '#f0fdf4',
+              color: '#15803d',
+              border: '1px solid #bbf7d0',
+            }}
+            className="px-2 py-1 rounded-md text-[10px] font-bold hover:opacity-90"
           >
             Talk ▶
           </button>
 
-          <div className="w-px h-4 bg-slate-200 mx-0.5" />
-
-          {/* Video Trim & Master Render End Controls */}
           <button
-            disabled={!hasVideo || isExporting}
-            onClick={onSetTrimIn}
-            title="Set Video Start at Playhead"
-            className="px-2 py-1 rounded-md bg-slate-50 hover:bg-slate-100 disabled:opacity-35 text-[10px] font-bold text-slate-700 border border-slate-200"
+            disabled={!hasContent || isExporting}
+            onClick={onSetRenderEndAtPlayhead}
+            title="Set Final Video End at Playhead (E)"
+            style={{
+              backgroundColor: '#fff1f2',
+              color: '#be123c',
+              border: '1px solid #fecdd3',
+            }}
+            className="px-2 py-1 rounded-md text-[10px] font-black"
           >
-            [ In
-          </button>
-          <button
-            disabled={!hasVideo || isExporting}
-            onClick={onSetTrimOut}
-            title="Set Video End at Playhead"
-            className="px-2 py-1 rounded-md bg-slate-50 hover:bg-slate-100 disabled:opacity-35 text-[10px] font-bold text-slate-700 border border-slate-200"
-          >
-            Out ]
-          </button>
-          <button
-            disabled={!hasVideo || isExporting}
-            onClick={onSetRenderEnd}
-            title="Mark Final Export End at Playhead (E)"
-            className="px-2.5 py-1 rounded-md bg-rose-50 hover:bg-rose-100 disabled:opacity-35 text-[10px] font-black text-rose-700 border border-rose-300"
-          >
-            🏁 Set Render End (E)
+            ⇥ End Here (E)
           </button>
         </div>
 
-        {/* Center Transport & Timecode */}
+        {/* Center: Play/Pause + Live Timecode */}
         <div className="flex items-center gap-3 shrink-0">
           <button
-            disabled={!hasVideo || isExporting}
+            disabled={!hasContent || isExporting}
             onClick={onTogglePlay}
-            className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shadow-sm transition ${
-              isPlaying
-                ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                : 'bg-slate-900 hover:bg-slate-700 text-white'
-            } disabled:opacity-35`}
+            style={{
+              backgroundColor: isPlaying ? '#e11d48' : '#0f172a',
+              color: '#ffffff',
+            }}
+            className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-black shadow-xs disabled:opacity-35"
           >
             {isPlaying ? '❚❚' : '▶'}
           </button>
-          <div className="font-mono text-xs text-slate-700">
-            <span className="text-slate-950 font-bold">{formatTime(currentTime)}</span>
+          <div className="font-mono text-xs">
+            <span className="font-bold text-slate-950">{formatTime(currentTime)}</span>
             <span className="text-slate-300 mx-1.5">|</span>
-            <span className="text-rose-600 font-bold" title="Render End Time">
-              End {formatTime(renderEnd)}
-            </span>
+            <span className="font-bold text-rose-600">{formatTime(renderEnd)}</span>
           </div>
         </div>
 
-        {/* Right Zoom Controls */}
+        {/* Right: Zoom Slider */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={() => onZoomChange(Math.max(1, Number((timelineZoom - 0.5).toFixed(2))))}
@@ -258,7 +273,7 @@ export function Timeline(props: TimelineProps) {
             step={0.25}
             value={timelineZoom}
             onChange={(e) => onZoomChange(parseFloat(e.target.value))}
-            className="w-24 accent-slate-800 cursor-pointer"
+            className="w-24 accent-slate-900 cursor-pointer"
           />
           <button
             onClick={() => onZoomChange(Math.min(5, Number((timelineZoom + 0.5).toFixed(2))))}
@@ -269,48 +284,53 @@ export function Timeline(props: TimelineProps) {
         </div>
       </div>
 
-      {/* Track Gutter + Scrollable Lanes */}
+      {/* TRACK HEADER GUTTER + SCROLLABLE TIMELINE */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Left Track Header Gutter */}
-        <div className="w-[74px] bg-white border-r border-slate-200 shrink-0 flex flex-col text-[10px] font-black text-slate-500">
-          <div className="h-9 border-b border-slate-200 flex items-center justify-center text-[9px] text-slate-400 tracking-wider bg-slate-50/70">
+        {/* Left Fixed Track Labels */}
+        <div
+          style={{ backgroundColor: '#ffffff', borderRight: '1px solid #e2e8f0' }}
+          className="w-[74px] shrink-0 flex flex-col text-[10px] font-black"
+        >
+          <div
+            style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b' }}
+            className="h-9 flex items-center justify-center text-[9px] tracking-wider"
+          >
             TIME
           </div>
           <div className="flex-1 overflow-hidden flex flex-col gap-2 py-2 px-2">
             <div className="h-7 flex items-center justify-between">
-              <span className="text-pink-600">TEXT</span>
+              <span style={{ color: '#db2777' }}>TEXT</span>
             </div>
             <div className="h-12 flex items-center justify-between">
-              <span className="text-sky-700">VIDEO</span>
+              <span style={{ color: '#0284c7' }}>VIDEO</span>
               <button
                 onClick={onToggleVideoMute}
                 title={videoMuted ? 'Unmute Video' : 'Mute Video'}
-                className={`text-xs px-1 py-0.5 rounded hover:bg-slate-100 ${
-                  videoMuted ? 'bg-rose-50 text-rose-600' : 'text-slate-600'
-                }`}
+                className="text-xs px-1 py-0.5 rounded hover:bg-slate-100"
               >
                 {videoMuted ? '🔇' : '🔊'}
               </button>
             </div>
-            {TRACK_STYLES.map((t) => (
+            {AUDIO_TRACKS.map((t) => (
               <div key={t.key} className="h-12 flex items-center justify-between">
-                <span className={t.badge}>{t.label}</span>
+                <span style={{ color: t.labelColor }}>{t.label}</span>
               </div>
             ))}
           </div>
         </div>
 
-        {/* Scrollable Multi-Track Canvas */}
+        {/* Scrollable Multi-Track Canvas (Click ANYWHERE empty to scrub!) */}
         <div className="flex-1 overflow-x-auto overflow-y-auto bg-white">
           <div
             ref={tracksContainerRef}
+            onPointerDown={handleScrubPointerDown}
             style={{ width: `${timelineZoom * 100}%`, minWidth: '100%' }}
-            className="relative min-h-full"
+            className="relative min-h-full cursor-pointer"
           >
-            {/* STICKY LIGHT-MODE TIME RULER */}
+            {/* STICKY TIME RULER */}
             <div
-              onPointerDown={handleScrubPointerDown}
-              className="sticky top-0 z-20 h-9 bg-slate-50 border-b border-slate-200 cursor-ew-resize relative"
+              style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}
+              className="sticky top-0 z-20 h-9 cursor-ew-resize relative"
             >
               {Array.from({ length: majorTicks + 1 }).map((_, i) => {
                 const pct = (i / majorTicks) * 100
@@ -321,9 +341,13 @@ export function Timeline(props: TimelineProps) {
                     style={{ left: `${pct}%` }}
                     className="absolute top-0 bottom-0 pointer-events-none"
                   >
-                    <div className="absolute bottom-0 w-px h-3 bg-slate-300" />
+                    <div
+                      style={{ backgroundColor: '#cbd5e1' }}
+                      className="absolute bottom-0 w-px h-3"
+                    />
                     <span
-                      className={`absolute top-2 text-[10px] font-mono font-medium text-slate-500 whitespace-nowrap ${
+                      style={{ color: '#64748b' }}
+                      className={`absolute top-2.5 text-[10px] font-mono font-medium whitespace-nowrap ${
                         i === 0
                           ? 'left-1.5'
                           : i === majorTicks
@@ -343,8 +367,8 @@ export function Timeline(props: TimelineProps) {
                 return (
                   <div
                     key={`sub_${i}`}
-                    style={{ left: `${pct}%` }}
-                    className="absolute bottom-0 w-px h-1.5 bg-slate-200 pointer-events-none"
+                    style={{ left: `${pct}%`, backgroundColor: '#e2e8f0' }}
+                    className="absolute bottom-0 w-px h-1.5 pointer-events-none"
                   />
                 )
               })}
@@ -353,18 +377,20 @@ export function Timeline(props: TimelineProps) {
             {/* TRACK LANES */}
             <div className="py-2 px-1 space-y-2 relative">
               {/* TEXT TRACK */}
-              <div className="h-7 rounded-md bg-slate-100/90 border border-slate-200/80 relative overflow-hidden">
+              <div
+                style={{ backgroundColor: '#f1f5f9', border: '1px solid #e2e8f0' }}
+                className="h-7 rounded-md relative overflow-hidden"
+              >
                 {overlays.map((ov) => {
                   const leftPct = (ov.startSec / timelineTotal) * 100
                   const widthPct = Math.max(1.5, ((ov.endSec - ov.startSec) / timelineTotal) * 100)
-                  const isSel = selectedOverlayId === ov.id
+                  const isSel = selected?.kind === 'overlay' && selected.id === ov.id
                   return (
                     <div
                       key={ov.id}
                       onPointerDown={(e) => {
                         e.stopPropagation()
-                        onSelectOverlay(ov.id)
-                        onSelectClip(null)
+                        onSelect({ kind: 'overlay', id: ov.id })
                         onStartDrag({
                           kind: 'overlay-move',
                           id: ov.id,
@@ -373,16 +399,18 @@ export function Timeline(props: TimelineProps) {
                           origEnd: ov.endSec,
                         })
                       }}
-                      style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                      className={`absolute top-0.5 bottom-0.5 rounded cursor-grab active:cursor-grabbing flex items-center px-2.5 border ${
-                        isSel
-                          ? 'bg-pink-500 border-slate-900 ring-1 ring-slate-900 z-10'
-                          : 'bg-pink-500/85 border-pink-600'
-                      }`}
+                      style={{
+                        left: `${leftPct}%`,
+                        width: `${widthPct}%`,
+                        backgroundColor: isSel ? '#db2777' : '#ec4899',
+                        border: isSel ? '2px solid #0f172a' : '1px solid #be185d',
+                      }}
+                      className="absolute top-0.5 bottom-0.5 rounded cursor-grab active:cursor-grabbing flex items-center px-2.5 z-10"
                     >
                       <div
                         onPointerDown={(e) => {
                           e.stopPropagation()
+                          onSelect({ kind: 'overlay', id: ov.id })
                           onStartDrag({
                             kind: 'overlay-trim-start',
                             id: ov.id,
@@ -391,7 +419,7 @@ export function Timeline(props: TimelineProps) {
                             origEnd: ov.endSec,
                           })
                         }}
-                        className="absolute left-0 top-0 bottom-0 w-2 bg-white/90 hover:bg-white cursor-ew-resize rounded-l"
+                        className="absolute left-0 top-0 bottom-0 w-2 bg-white/95 hover:bg-white cursor-ew-resize rounded-l"
                       />
                       <span className="text-[10px] font-bold text-white truncate pointer-events-none">
                         {ov.text}
@@ -399,6 +427,7 @@ export function Timeline(props: TimelineProps) {
                       <div
                         onPointerDown={(e) => {
                           e.stopPropagation()
+                          onSelect({ kind: 'overlay', id: ov.id })
                           onStartDrag({
                             kind: 'overlay-trim-end',
                             id: ov.id,
@@ -407,119 +436,158 @@ export function Timeline(props: TimelineProps) {
                             origEnd: ov.endSec,
                           })
                         }}
-                        className="absolute right-0 top-0 bottom-0 w-2 bg-white/90 hover:bg-white cursor-ew-resize rounded-r"
+                        className="absolute right-0 top-0 bottom-0 w-2 bg-white/95 hover:bg-white cursor-ew-resize rounded-r"
                       />
                     </div>
                   )
                 })}
               </div>
 
-              {/* VIDEO TRACK (WITH TALKING-POINT HIGHLIGHTS & WAVEFORM) */}
-              <div className="h-12 rounded-md bg-slate-100/90 border border-slate-200/80 relative overflow-hidden">
-                {duration > 0 ? (
-                  <div
-                    style={{
-                      left: `${(trimStart / timelineTotal) * 100}%`,
-                      width: `${Math.max(1.5, ((trimEnd - trimStart) / timelineTotal) * 100)}%`,
-                    }}
-                    className="absolute top-0.5 bottom-0.5 rounded-md bg-sky-500 border border-sky-600 overflow-hidden shadow-sm"
-                  >
-                    {/* Speech Talking-Point Highlights inside Video Track */}
-                    {videoSpeechSegments.map((seg, idx) => {
-                      const visStart = Math.max(seg.start, trimStart)
-                      const visEnd = Math.min(seg.end, trimEnd)
-                      if (visEnd <= visStart) return null
-                      const span = Math.max(0.1, trimEnd - trimStart)
-                      const l = ((visStart - trimStart) / span) * 100
-                      const w = ((visEnd - visStart) / span) * 100
-                      return (
-                        <div
-                          key={idx}
-                          style={{ left: `${l}%`, width: `${w}%` }}
-                          className="absolute top-0 bottom-0 bg-emerald-300/35 border-t-2 border-emerald-200 pointer-events-none"
-                        />
-                      )
-                    })}
+              {/* VIDEO TRACK (MULTI-CLIP, SPLITTABLE, DRAGGABLE, TRIMMABLE) */}
+              <div
+                style={{ backgroundColor: '#f1f5f9', border: '1px solid #e2e8f0' }}
+                className="h-12 rounded-md relative overflow-hidden"
+              >
+                {videoClips.length === 0 ? (
+                  <div className="h-full flex items-center px-3 text-xs text-slate-400 pointer-events-none">
+                    Upload or load a video from the Media panel to start editing
+                  </div>
+                ) : (
+                  videoClips.map((clip) => {
+                    const clipDur = getVideoClipDuration(clip)
+                    const leftPct = (clip.timelineStart / timelineTotal) * 100
+                    const widthPct = Math.max(1.5, (clipDur / timelineTotal) * 100)
+                    const isSel = selected?.kind === 'video' && selected.id === clip.id
 
-                    {/* Video Audio Waveform if available */}
-                    {videoPeaks.length > 0 && (
-                      <svg
-                        viewBox={`0 0 ${videoPeaks.length * 4} 100`}
-                        preserveAspectRatio="none"
-                        className="absolute inset-x-0 bottom-0 h-5 w-full opacity-70 pointer-events-none"
+                    return (
+                      <div
+                        key={clip.id}
+                        onPointerDown={(e) => {
+                          e.stopPropagation()
+                          onSelect({ kind: 'video', id: clip.id })
+                          onStartDrag({
+                            kind: 'video-move',
+                            id: clip.id,
+                            startX: e.clientX,
+                            origTimelineStart: clip.timelineStart,
+                          })
+                        }}
+                        style={{
+                          left: `${leftPct}%`,
+                          width: `${widthPct}%`,
+                          backgroundColor: isSel ? '#0284c7' : '#0ea5e9',
+                          border: isSel ? '2px solid #0f172a' : '1px solid #0369a1',
+                        }}
+                        className="absolute top-0.5 bottom-0.5 rounded-md cursor-grab active:cursor-grabbing overflow-hidden shadow-xs z-10"
                       >
-                        {videoPeaks.map((p, i) => {
-                          const barH = Math.max(10, Math.round(p * 90))
+                        {/* Detected Speech Talking Points inside Video */}
+                        {clip.speechSegments.map((seg, idx) => {
+                          const visStart = Math.max(seg.start, clip.trimStart)
+                          const visEnd = Math.min(seg.end, clip.trimEnd)
+                          if (visEnd <= visStart) return null
+                          const span = Math.max(0.1, clip.trimEnd - clip.trimStart)
+                          const l = ((visStart - clip.trimStart) / span) * 100
+                          const w = ((visEnd - visStart) / span) * 100
                           return (
-                            <rect
-                              key={i}
-                              x={i * 4 + 0.6}
-                              y={100 - barH}
-                              width={2.6}
-                              height={barH}
-                              fill="rgba(255,255,255,0.85)"
+                            <div
+                              key={idx}
+                              style={{
+                                left: `${l}%`,
+                                width: `${w}%`,
+                                backgroundColor: 'rgba(167, 243, 208, 0.35)',
+                                borderTop: '2px solid #a7f3d0',
+                              }}
+                              className="absolute top-0 bottom-0 pointer-events-none"
                             />
                           )
                         })}
-                      </svg>
-                    )}
 
-                    {/* Left Trim Handle */}
-                    <div
-                      onPointerDown={(e) => {
-                        e.stopPropagation()
-                        onStartDrag({
-                          kind: 'video-trim-start',
-                          startX: e.clientX,
-                          origStart: trimStart,
-                        })
-                      }}
-                      className="absolute left-0 top-0 bottom-0 w-2.5 bg-white hover:bg-sky-50 cursor-ew-resize rounded-l flex items-center justify-center border-r border-sky-600/30 z-20"
-                    >
-                      <div className="w-0.5 h-4 bg-sky-700 rounded-full" />
-                    </div>
+                        {/* Video Audio Waveform */}
+                        {clip.peaks.length > 0 && (
+                          <svg
+                            viewBox={`0 0 ${clip.peaks.length * 4} 100`}
+                            preserveAspectRatio="none"
+                            className="absolute inset-x-0 bottom-0 h-5 w-full opacity-75 pointer-events-none"
+                          >
+                            {clip.peaks.map((p, i) => {
+                              const barH = Math.max(10, Math.round(p * 90))
+                              return (
+                                <rect
+                                  key={i}
+                                  x={i * 4 + 0.6}
+                                  y={100 - barH}
+                                  width={2.6}
+                                  height={barH}
+                                  fill="#ffffff"
+                                />
+                              )
+                            })}
+                          </svg>
+                        )}
 
-                    <div className="relative z-10 px-3.5 pt-1 pointer-events-none">
-                      <span className="text-xs font-bold text-white drop-shadow-sm truncate block">
-                        🎞 {videoName} ({formatTime(trimEnd - trimStart)})
-                      </span>
-                    </div>
+                        <div className="relative z-10 px-3 pt-1 pointer-events-none flex items-center gap-1.5">
+                          <span className="text-[11px] font-bold text-white drop-shadow-2xs truncate">
+                            🎞 {clip.name} ({formatTime(clipDur)})
+                          </span>
+                        </div>
 
-                    {/* Right Trim Handle */}
-                    <div
-                      onPointerDown={(e) => {
-                        e.stopPropagation()
-                        onStartDrag({
-                          kind: 'video-trim-end',
-                          startX: e.clientX,
-                          origEnd: trimEnd,
-                        })
-                      }}
-                      className="absolute right-0 top-0 bottom-0 w-2.5 bg-white hover:bg-sky-50 cursor-ew-resize rounded-r flex items-center justify-center border-l border-sky-600/30 z-20"
-                    >
-                      <div className="w-0.5 h-4 bg-sky-700 rounded-full" />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="h-full flex items-center px-3 text-xs text-slate-400">
-                    Load a video from the Media panel to start editing
-                  </div>
+                        {/* Left Trim Handle */}
+                        <div
+                          onPointerDown={(e) => {
+                            e.stopPropagation()
+                            onSelect({ kind: 'video', id: clip.id })
+                            onStartDrag({
+                              kind: 'video-trim-start',
+                              id: clip.id,
+                              startX: e.clientX,
+                              origTimelineStart: clip.timelineStart,
+                              origTrimStart: clip.trimStart,
+                              origTrimEnd: clip.trimEnd,
+                            })
+                          }}
+                          style={{ backgroundColor: '#ffffff', borderRight: '1px solid #0369a1' }}
+                          className="absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize rounded-l flex items-center justify-center z-20"
+                        >
+                          <div className="w-0.5 h-4 bg-sky-800 rounded-full" />
+                        </div>
+
+                        {/* Right Trim Handle */}
+                        <div
+                          onPointerDown={(e) => {
+                            e.stopPropagation()
+                            onSelect({ kind: 'video', id: clip.id })
+                            onStartDrag({
+                              kind: 'video-trim-end',
+                              id: clip.id,
+                              startX: e.clientX,
+                              origTrimEnd: clip.trimEnd,
+                            })
+                          }}
+                          style={{ backgroundColor: '#ffffff', borderLeft: '1px solid #0369a1' }}
+                          className="absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize rounded-r flex items-center justify-center z-20"
+                        >
+                          <div className="w-0.5 h-4 bg-sky-800 rounded-full" />
+                        </div>
+                      </div>
+                    )
+                  })
                 )}
               </div>
 
-              {/* ALL-GREEN AUDIO TRACKS WITH TALKING-POINT HIGHLIGHTS & SVG WAVEFORMS */}
-              {TRACK_STYLES.map((tr) => {
+              {/* VIVID GREEN AUDIO TRACKS WITH TALKING-POINT BLOCKS & WHITE WAVEFORMS */}
+              {AUDIO_TRACKS.map((tr) => {
                 const clips = audioClips.filter((c) => c.track === tr.key)
                 return (
                   <div
                     key={tr.key}
-                    className="h-12 rounded-md bg-slate-100/90 border border-slate-200/80 relative overflow-hidden"
+                    style={{ backgroundColor: '#f1f5f9', border: '1px solid #e2e8f0' }}
+                    className="h-12 rounded-md relative overflow-hidden"
                   >
                     {clips.map((clip) => {
                       const clipLen = Math.max(0.1, clip.trimEnd - clip.trimStart)
                       const leftPct = (clip.timelineStart / timelineTotal) * 100
                       const widthPct = Math.max(1.5, (clipLen / timelineTotal) * 100)
-                      const isSel = selectedClipId === clip.id
+                      const isSel = selected?.kind === 'audio' && selected.id === clip.id
 
                       const sIdx = Math.floor((clip.trimStart / clip.sourceDuration) * clip.peaks.length)
                       const eIdx = Math.max(
@@ -533,8 +601,7 @@ export function Timeline(props: TimelineProps) {
                           key={clip.id}
                           onPointerDown={(e) => {
                             e.stopPropagation()
-                            onSelectClip(clip.id)
-                            onSelectOverlay(null)
+                            onSelect({ kind: 'audio', id: clip.id })
                             onStartDrag({
                               kind: 'audio-move',
                               id: clip.id,
@@ -542,14 +609,16 @@ export function Timeline(props: TimelineProps) {
                               origTimelineStart: clip.timelineStart,
                             })
                           }}
-                          style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                          className={`absolute top-0.5 bottom-0.5 rounded-md cursor-grab active:cursor-grabbing overflow-hidden border shadow-sm ${
-                            tr.clipBg
-                          } ${isSel ? 'border-slate-950 ring-2 ring-emerald-300 z-10' : tr.clipBorder} ${
-                            clip.muted ? 'opacity-40 grayscale' : ''
-                          }`}
+                          style={{
+                            left: `${leftPct}%`,
+                            width: `${widthPct}%`,
+                            backgroundColor: tr.clipBg,
+                            border: isSel ? '2px solid #0f172a' : `1px solid ${tr.clipBorder}`,
+                            opacity: clip.muted ? 0.45 : 1,
+                          }}
+                          className="absolute top-0.5 bottom-0.5 rounded-md cursor-grab active:cursor-grabbing overflow-hidden shadow-xs z-10"
                         >
-                          {/* Detected Speech Talking-Point Blocks */}
+                          {/* Highlighted Talking Point Regions */}
                           {clip.speechSegments.map((seg, idx) => {
                             const visStart = Math.max(seg.start, clip.trimStart)
                             const visEnd = Math.min(seg.end, clip.trimEnd)
@@ -562,9 +631,10 @@ export function Timeline(props: TimelineProps) {
                                 style={{
                                   left: `${segLeft}%`,
                                   width: `${segWidth}%`,
-                                  backgroundColor: tr.speechFill,
+                                  backgroundColor: tr.speechHighlight,
+                                  borderTop: '2px solid #fef08a',
                                 }}
-                                className="absolute top-0 bottom-0 border-t-2 border-lime-200 pointer-events-none"
+                                className="absolute top-0 bottom-0 pointer-events-none"
                               />
                             )
                           })}
@@ -576,7 +646,7 @@ export function Timeline(props: TimelineProps) {
                             className="absolute inset-0 w-full h-full pointer-events-none"
                           >
                             {visiblePeaks.map((p, i) => {
-                              const barH = Math.max(8, Math.round(p * 88))
+                              const barH = Math.max(10, Math.round(p * 88))
                               const y = (100 - barH) / 2
                               return (
                                 <rect
@@ -586,24 +656,35 @@ export function Timeline(props: TimelineProps) {
                                   width={2.6}
                                   height={barH}
                                   rx={1.2}
-                                  fill={tr.waveFill}
+                                  fill={tr.waveColor}
                                 />
                               )
                             })}
                           </svg>
 
-                          {/* Compact Clip Name Pill */}
-                          <div className="relative z-10 px-2.5 pt-0.5 pointer-events-none">
-                            <span className="inline-block max-w-full truncate px-1.5 py-0.5 rounded bg-black/45 text-[9px] font-bold text-white">
+                          {/* Compact Clip Name + Talking Points Badge */}
+                          <div className="relative z-10 px-3 pt-0.5 pointer-events-none flex items-center gap-1">
+                            <span
+                              style={{ backgroundColor: 'rgba(6, 78, 59, 0.78)' }}
+                              className="inline-block max-w-full truncate px-1.5 py-0.5 rounded text-[9px] font-bold text-white"
+                            >
                               {clip.name}
                             </span>
+                            {clip.speechSegments.length > 0 && (
+                              <span
+                                style={{ backgroundColor: '#fef08a', color: '#14532d' }}
+                                className="px-1 py-0.5 rounded text-[8px] font-black shrink-0"
+                              >
+                                🗣 {clip.speechSegments.length}
+                              </span>
+                            )}
                           </div>
 
                           {/* Left Trim Handle */}
                           <div
                             onPointerDown={(e) => {
                               e.stopPropagation()
-                              onSelectClip(clip.id)
+                              onSelect({ kind: 'audio', id: clip.id })
                               onStartDrag({
                                 kind: 'audio-trim-start',
                                 id: clip.id,
@@ -613,7 +694,8 @@ export function Timeline(props: TimelineProps) {
                                 origTrimEnd: clip.trimEnd,
                               })
                             }}
-                            className="absolute left-0 top-0 bottom-0 w-2.5 bg-white/95 hover:bg-white cursor-ew-resize z-20 flex items-center justify-center"
+                            style={{ backgroundColor: '#ffffff' }}
+                            className="absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize z-20 flex items-center justify-center"
                           >
                             <div className="w-0.5 h-4 bg-emerald-900 rounded-full" />
                           </div>
@@ -622,7 +704,7 @@ export function Timeline(props: TimelineProps) {
                           <div
                             onPointerDown={(e) => {
                               e.stopPropagation()
-                              onSelectClip(clip.id)
+                              onSelect({ kind: 'audio', id: clip.id })
                               onStartDrag({
                                 kind: 'audio-trim-end',
                                 id: clip.id,
@@ -630,7 +712,8 @@ export function Timeline(props: TimelineProps) {
                                 origTrimEnd: clip.trimEnd,
                               })
                             }}
-                            className="absolute right-0 top-0 bottom-0 w-2.5 bg-white/95 hover:bg-white cursor-ew-resize z-20 flex items-center justify-center"
+                            style={{ backgroundColor: '#ffffff' }}
+                            className="absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize z-20 flex items-center justify-center"
                           >
                             <div className="w-0.5 h-4 bg-emerald-900 rounded-full" />
                           </div>
@@ -641,61 +724,74 @@ export function Timeline(props: TimelineProps) {
                 )
               })}
 
-              {/* DIMMED EXCLUDED REGION AFTER RENDER END */}
+              {/* DIMMED AREA BEYOND FINAL VIDEO END */}
               {renderEndPct < 100 && (
                 <div
-                  style={{ left: `${renderEndPct}%`, right: '0%' }}
-                  className="absolute top-0 bottom-0 bg-slate-900/15 pointer-events-none z-20 backdrop-grayscale-[60%]"
+                  style={{
+                    left: `${renderEndPct}%`,
+                    right: '0%',
+                    backgroundColor: 'rgba(15, 23, 42, 0.10)',
+                  }}
+                  className="absolute top-0 bottom-0 pointer-events-none z-20"
                 />
               )}
             </div>
 
-            {/* DRAGGABLE MASTER RENDER END MARKER */}
-            <div
-              style={{ left: `${renderEndPct}%` }}
-              className="absolute top-0 bottom-0 w-[2px] bg-rose-600 pointer-events-none z-30"
-            >
+            {/* DRAGGABLE END-OF-VIDEO HANDLE AT THE END OF YOUR MEDIA */}
+            {hasContent && (
               <div
-                onPointerDown={(e) => {
-                  e.stopPropagation()
-                  if (isExporting) return
-                  onStartDrag({
-                    kind: 'render-end',
-                    startX: e.clientX,
-                    origRenderEnd: renderEnd,
-                  })
-                }}
-                title={`Render End: ${formatTime(renderEnd)} (Drag to adjust)`}
-                className="pointer-events-auto cursor-ew-resize -translate-x-1/2 mt-0.5 px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[9px] font-black tracking-wider shadow-md whitespace-nowrap"
+                style={{ left: `${renderEndPct}%`, backgroundColor: '#e11d48' }}
+                className="absolute top-0 bottom-0 w-[2.5px] pointer-events-none z-30"
               >
-                END
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation()
+                    if (isExporting) return
+                    onStartDrag({
+                      kind: 'render-end',
+                      startX: e.clientX,
+                      origRenderEnd: renderEnd,
+                    })
+                  }}
+                  title={`Drag left or right to set final video end (${formatTime(renderEnd)})`}
+                  style={{
+                    backgroundColor: '#e11d48',
+                    color: '#ffffff',
+                    border: '2px solid #ffffff',
+                  }}
+                  className="pointer-events-auto cursor-ew-resize -translate-x-1/2 mt-1 px-2 py-0.5 rounded-full text-[9px] font-black tracking-wider shadow-md whitespace-nowrap flex items-center gap-0.5 hover:scale-105 transition-transform"
+                >
+                  <span>END</span>
+                  <span>⇥</span>
+                </div>
               </div>
-            </div>
+            )}
 
-            {/* LARGE, EASY-TO-GRAB PLAYHEAD HANDLE & NEEDLE */}
+            {/* LONG T-SHAPED PLAYHEAD RUNNING TOP-TO-BOTTOM OF TIMELINE */}
             <div
               style={{ left: `${playheadPct}%` }}
               className="absolute top-0 bottom-0 z-40 pointer-events-none"
             >
-              {/* Wide 16px invisible grab strip along the entire vertical line */}
+              {/* Wide 16px invisible grab strip for easy dragging anywhere along the line */}
               <div
                 onPointerDown={handleScrubPointerDown}
                 className="pointer-events-auto cursor-ew-resize absolute top-0 bottom-0 -left-2 w-4"
               />
-              {/* Solid 2.5px vertical needle */}
-              <div className="w-[2.5px] -ml-[1.25px] h-full bg-slate-950 shadow-[0_0_6px_rgba(0,0,0,0.25)]" />
-              {/* Large 22px x 24px Shield Handle Cap in Ruler */}
+              {/* T-Bar Horizontal Cap at very top of timeline */}
               <div
                 onPointerDown={handleScrubPointerDown}
-                title="Drag to Scrub Timeline"
-                className="pointer-events-auto cursor-ew-resize absolute top-0 -left-[11px] w-[22px] h-6 bg-slate-950 hover:bg-cyan-600 text-white flex items-center justify-center rounded-t-md shadow-md transition-colors"
-                style={{ clipPath: 'polygon(0 0, 100% 0, 100% 68%, 50% 100%, 0 68%)' }}
-              >
-                <div className="flex gap-[2px] mb-1">
-                  <span className="w-[1.5px] h-2.5 bg-white/85 rounded-full" />
-                  <span className="w-[1.5px] h-2.5 bg-white/85 rounded-full" />
-                </div>
-              </div>
+                title="Drag Playhead to Scrub"
+                style={{
+                  backgroundColor: '#0f172a',
+                  border: '1.5px solid #ffffff',
+                }}
+                className="pointer-events-auto cursor-ew-resize absolute top-0 -left-[9px] w-[18px] h-[7px] rounded-xs shadow-sm"
+              />
+              {/* Long Vertical Stem running all the way from top to bottom */}
+              <div
+                style={{ backgroundColor: '#0f172a' }}
+                className="w-[2px] -ml-[1px] h-full"
+              />
             </div>
           </div>
         </div>

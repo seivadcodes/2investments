@@ -8,6 +8,7 @@ import {
   drawFrameToCanvas,
   extractPeaks,
   formatTime,
+  getVideoClipDuration,
 } from '../../editor/engine'
 import { Timeline } from '../../editor/Timeline'
 import type {
@@ -20,42 +21,35 @@ import type {
   FitMode,
   MediaAsset,
   ResolutionPreset,
+  SelectedItem,
   SidebarTab,
   SpeechSegment,
   TextOverlay,
+  VideoClip,
 } from '../../editor/types'
 
 export default function WrcStudioEditorPage() {
   // Adjustable Layout State
   const [activeTab, setActiveTab] = useState<SidebarTab | null>('media')
   const [drawerWidth, setDrawerWidth] = useState(300)
-  const [timelineHeight, setTimelineHeight] = useState(275)
+  const [timelineHeight, setTimelineHeight] = useState(280)
 
   // Media Bin
   const [assets, setAssets] = useState<MediaAsset[]>([])
 
-  // Active Video State
-  const [videoUrl, setVideoUrl] = useState<string | null>(null)
-  const [videoName, setVideoName] = useState('')
+  // Multi-Clip Video & Audio Tracks
+  const [videoClips, setVideoClips] = useState<VideoClip[]>([])
+  const [audioClips, setAudioClips] = useState<AudioClip[]>([])
+  const [overlays, setOverlays] = useState<TextOverlay[]>([])
+  const [selected, setSelected] = useState<SelectedItem>(null)
+
+  // Master Transport & Render End
   const [sourceDim, setSourceDim] = useState({ w: 720, h: 1280 })
-  const [duration, setDuration] = useState(0)
   const [currentTime, setCurrentTime] = useState(0)
   const [isPlaying, setIsPlaying] = useState(false)
-  const [playbackRate, setPlaybackRate] = useState(1)
-  const [trimStart, setTrimStart] = useState(0)
-  const [trimEnd, setTrimEnd] = useState(0)
+  const [videoMuted, setVideoMuted] = useState(false)
   const [renderEnd, setRenderEnd] = useState(0)
   const [renderEndLocked, setRenderEndLocked] = useState(false)
-  const [videoVol, setVideoVol] = useState(0.75)
-  const [videoMuted, setVideoMuted] = useState(false)
-  const [videoPeaks, setVideoPeaks] = useState<number[]>([])
-  const [videoSpeechSegments, setVideoSpeechSegments] = useState<SpeechSegment[]>([])
-
-  // Audio Clips & Text Overlays
-  const [audioClips, setAudioClips] = useState<AudioClip[]>([])
-  const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
-  const [overlays, setOverlays] = useState<TextOverlay[]>([])
-  const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null)
 
   // Export Settings
   const [exportCfg, setExportCfg] = useState<ExportSettings>({
@@ -77,18 +71,40 @@ export default function WrcStudioEditorPage() {
     [sourceDim, exportCfg.aspect, exportCfg.resolution]
   )
 
+  // Compute natural end of media (video clips end, or longest audio if no video)
+  const naturalMediaEnd = useMemo(() => {
+    const maxVid = videoClips.reduce(
+      (acc, c) => Math.max(acc, c.timelineStart + getVideoClipDuration(c)),
+      0
+    )
+    if (maxVid > 0) return Number(maxVid.toFixed(2))
+    const maxAud = audioClips.reduce(
+      (acc, c) => Math.max(acc, c.timelineStart + (c.trimEnd - c.trimStart)),
+      0
+    )
+    return Number(maxAud.toFixed(2))
+  }, [videoClips, audioClips])
+
+  // Auto-sync renderEnd to the end of the last/longest media until user manually drags END handle
+  useEffect(() => {
+    if (!renderEndLocked && naturalMediaEnd > 0) {
+      setRenderEnd(naturalMediaEnd)
+    }
+  }, [naturalMediaEnd, renderEndLocked])
+
   const timelineTotal = useMemo(() => {
-    const maxAudio = audioClips.reduce(
+    const maxAud = audioClips.reduce(
       (acc, c) => Math.max(acc, c.timelineStart + (c.trimEnd - c.trimStart)),
       0
     )
     const maxOv = overlays.reduce((acc, o) => Math.max(acc, o.endSec), 0)
-    return Math.max(duration, renderEnd, maxAudio, maxOv, 10)
-  }, [duration, renderEnd, audioClips, overlays])
+    return Math.max(naturalMediaEnd, renderEnd, maxAud, maxOv, 10)
+  }, [naturalMediaEnd, renderEnd, audioClips, overlays])
 
   // Refs
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const loadedVideoSrcRef = useRef<string>('')
   const tracksContainerRef = useRef<HTMLDivElement>(null)
 
   const audioCtxRef = useRef<AudioContext | null>(null)
@@ -97,6 +113,10 @@ export default function WrcStudioEditorPage() {
   const mediaDestRef = useRef<MediaStreamAudioDestinationNode | null>(null)
   const videoNodeConnectedRef = useRef(false)
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([])
+
+  const playStartTimelineRef = useRef<number>(0)
+  const playStartAudioTimeRef = useRef<number>(0)
+  const isPlayingRef = useRef<boolean>(false)
 
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
@@ -107,35 +127,75 @@ export default function WrcStudioEditorPage() {
     | { kind: 'timeline'; startY: number; origH: number }
     | null
   >(null)
-  const exportStartWallRef = useRef<number>(0)
 
   const stateRef = useRef({
-    overlays,
+    videoClips,
     audioClips,
-    trimStart,
-    trimEnd,
+    overlays,
     renderEnd,
-    renderEndLocked,
-    duration,
     timelineTotal,
     isExporting,
     fitMode: exportCfg.fitMode,
-    playbackRate,
     currentTime,
+    videoMuted,
   })
   stateRef.current = {
-    overlays,
+    videoClips,
     audioClips,
-    trimStart,
-    trimEnd,
+    overlays,
     renderEnd,
-    renderEndLocked,
-    duration,
     timelineTotal,
     isExporting,
     fitMode: exportCfg.fitMode,
-    playbackRate,
     currentTime,
+    videoMuted,
+  }
+
+  // Find active VideoClip at timeline timestamp `t`
+  const findVideoClipAt = (t: number, clips: VideoClip[]): VideoClip | null => {
+    for (const c of clips) {
+      const end = c.timelineStart + getVideoClipDuration(c)
+      if (t >= c.timelineStart && t < end) return c
+    }
+    return null
+  }
+
+  // Ensure `<video>` element is loaded and positioned at `t`
+  const syncVideoElementToTime = (t: number, shouldPlay: boolean) => {
+    const v = videoRef.current
+    if (!v) return
+    const clip = findVideoClipAt(t, stateRef.current.videoClips)
+    if (!clip) {
+      if (!v.paused) v.pause()
+      return
+    }
+
+    if (loadedVideoSrcRef.current !== clip.url) {
+      loadedVideoSrcRef.current = clip.url
+      v.src = clip.url
+      v.load()
+    }
+
+    if (videoGainRef.current) {
+      videoGainRef.current.gain.value =
+        stateRef.current.videoMuted || clip.muted ? 0 : clip.volume
+    }
+    v.playbackRate = clip.speed
+
+    const sourceT = Math.min(
+      clip.trimEnd,
+      Math.max(clip.trimStart, clip.trimStart + (t - clip.timelineStart) * clip.speed)
+    )
+
+    if (v.readyState >= 1 && Math.abs(v.currentTime - sourceT) > 0.16) {
+      v.currentTime = sourceT
+    }
+
+    if (shouldPlay && v.paused && v.readyState >= 2) {
+      void v.play().catch(() => {})
+    } else if (!shouldPlay && !v.paused) {
+      v.pause()
+    }
   }
 
   // Audio Graph
@@ -159,7 +219,7 @@ export default function WrcStudioEditorPage() {
     if (!videoNodeConnectedRef.current && videoRef.current && masterBusRef.current) {
       const vSrc = ctx.createMediaElementSource(videoRef.current)
       const vGain = ctx.createGain()
-      vGain.gain.value = videoMuted ? 0 : videoVol
+      vGain.gain.value = videoMuted ? 0 : 0.75
       vSrc.connect(vGain)
       vGain.connect(masterBusRef.current)
       videoGainRef.current = vGain
@@ -187,7 +247,6 @@ export default function WrcStudioEditorPage() {
     if (!bus) return
 
     const now = ctx.currentTime
-    const rate = stateRef.current.playbackRate
 
     for (const clip of stateRef.current.audioClips) {
       if (clip.muted || clip.volume <= 0) continue
@@ -198,34 +257,32 @@ export default function WrcStudioEditorPage() {
 
       const src = ctx.createBufferSource()
       src.buffer = clip.buffer
-      src.playbackRate.value = rate
 
       const gain = ctx.createGain()
       src.connect(gain)
       gain.connect(bus)
 
-      const when = startSec > clip.timelineStart ? now : now + (clip.timelineStart - startSec) / rate
+      const when = startSec > clip.timelineStart ? now : now + (clip.timelineStart - startSec)
       const offsetInClip = startSec > clip.timelineStart ? startSec - clip.timelineStart : 0
       const playable = Math.min(clipEnd, endSec) - Math.max(clip.timelineStart, startSec)
       const bufOffset = clip.trimStart + offsetInClip
       const bufDur = Math.min(clip.trimEnd - bufOffset, playable)
       if (bufDur <= 0.01) continue
 
-      const realDur = bufDur / rate
       const fadeInRem = Math.max(0, clip.fadeIn - offsetInClip)
-      const fadeOutDur = Math.min(clip.fadeOut, realDur * 0.5)
+      const fadeOutDur = Math.min(clip.fadeOut, bufDur * 0.5)
 
       if (fadeInRem > 0.02) {
         gain.gain.setValueAtTime(clip.volume * (offsetInClip / Math.max(0.01, clip.fadeIn)), when)
-        gain.gain.linearRampToValueAtTime(clip.volume, when + fadeInRem / rate)
+        gain.gain.linearRampToValueAtTime(clip.volume, when + fadeInRem)
       } else {
         gain.gain.setValueAtTime(clip.volume, when)
       }
 
       if (fadeOutDur > 0.02 && clipEnd <= endSec + 0.05) {
-        const fStart = Math.max(when + fadeInRem / rate, when + realDur - fadeOutDur)
+        const fStart = Math.max(when + fadeInRem, when + bufDur - fadeOutDur)
         gain.gain.setValueAtTime(clip.volume, fStart)
-        gain.gain.linearRampToValueAtTime(0.0001, when + realDur)
+        gain.gain.linearRampToValueAtTime(0.0001, when + bufDur)
       }
 
       src.start(when, bufOffset, bufDur)
@@ -233,78 +290,61 @@ export default function WrcStudioEditorPage() {
     }
   }
 
-  useEffect(() => {
-    if (videoGainRef.current) videoGainRef.current.gain.value = videoMuted ? 0 : videoVol
-  }, [videoVol, videoMuted])
-
-  useEffect(() => {
-    if (videoRef.current) {
-      videoRef.current.playbackRate = playbackRate
-      if (!videoRef.current.paused && !isExporting) {
-        scheduleAudioFrom(videoRef.current.currentTime, renderEnd || trimEnd || duration)
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playbackRate])
-
-  useEffect(() => {
-    const v = videoRef.current
-    if (!v || !videoUrl) return
-    v.load()
-  }, [videoUrl])
-
-  // Sync canvas dimensions
+  // Sync canvas dimensions & redraw when paused
   useEffect(() => {
     const c = canvasRef.current
     if (!c) return
     c.width = exportDim.w
     c.height = exportDim.h
-    drawFrameToCanvas(c, videoRef.current, exportCfg.fitMode, overlays, currentTime)
+    const activeVid = findVideoClipAt(currentTime, videoClips)
+    drawFrameToCanvas(c, videoRef.current, Boolean(activeVid), exportCfg.fitMode, overlays, currentTime)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exportDim, videoUrl, exportCfg.fitMode, overlays])
+  }, [exportDim, videoClips, exportCfg.fitMode, overlays])
 
-  // 60fps loop (driven by video time + wall clock fallback if renderEnd > video.duration)
+  // Master 60fps AudioContext-clocked playback & render loop
   useEffect(() => {
     const loop = () => {
       rafRef.current = requestAnimationFrame(loop)
-      const video = videoRef.current
       const canvas = canvasRef.current
       if (!canvas) return
 
       const {
-        trimStart: tStart,
+        videoClips: vClips,
+        overlays: ovs,
         renderEnd: rEnd,
         isExporting: exporting,
-        playbackRate: rate,
+        fitMode,
       } = stateRef.current
 
-      let t = video ? video.currentTime : stateRef.current.currentTime
+      let t = stateRef.current.currentTime
 
-      if (exporting) {
-        const wallElapsed = ((performance.now() - exportStartWallRef.current) / 1000) * rate
-        const wallTimelineT = tStart + wallElapsed
-        t = video && !video.paused && !video.ended ? video.currentTime : wallTimelineT
+      if (isPlayingRef.current && audioCtxRef.current) {
+        t = playStartTimelineRef.current + (audioCtxRef.current.currentTime - playStartAudioTimeRef.current)
         setCurrentTime(t)
-        const span = Math.max(0.1, rEnd - tStart)
-        setExportProgress(Math.min(100, Math.round(((t - tStart) / span) * 100)))
+        syncVideoElementToTime(t, true)
 
-        if (rEnd > 0 && t >= rEnd) {
-          finishExport()
-          return
+        if (exporting) {
+          setExportProgress(Math.min(100, Math.round((t / Math.max(0.1, rEnd)) * 100)))
         }
-      } else if (video && !video.paused) {
-        setCurrentTime(t)
+
         if (rEnd > 0 && t >= rEnd) {
-          video.pause()
-          stopScheduledAudio()
-          video.currentTime = tStart
-          setIsPlaying(false)
-          setCurrentTime(tStart)
-          t = tStart
+          if (exporting) {
+            finishExport()
+            return
+          } else {
+            isPlayingRef.current = false
+            setIsPlaying(false)
+            stopScheduledAudio()
+            videoRef.current?.pause()
+            setCurrentTime(0)
+            syncVideoElementToTime(0, false)
+            t = 0
+          }
         }
       }
 
-      drawFrameToCanvas(canvas, video, stateRef.current.fitMode, stateRef.current.overlays, t)
+      const activeVid = findVideoClipAt(t, vClips)
+      drawFrameToCanvas(canvas, videoRef.current, Boolean(activeVid), fitMode, ovs, t)
     }
 
     rafRef.current = requestAnimationFrame(loop)
@@ -348,29 +388,50 @@ export default function WrcStudioEditorPage() {
         const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)))
         seekTo(ratio * total)
       } else if (drag.kind === 'render-end') {
-        const next = Math.max(
-          stateRef.current.trimStart + 0.25,
-          Number((drag.origRenderEnd + pxToSec(e.clientX - drag.startX)).toFixed(2))
-        )
+        const next = Math.max(0.25, Number((drag.origRenderEnd + pxToSec(e.clientX - drag.startX)).toFixed(2)))
         setRenderEnd(next)
         setRenderEndLocked(true)
-      } else if (drag.kind === 'video-trim-start') {
-        const next = Math.max(
+      } else if (drag.kind === 'video-move') {
+        const nextStart = Math.max(
           0,
-          Math.min(stateRef.current.trimEnd - 0.2, drag.origStart + pxToSec(e.clientX - drag.startX))
+          Number((drag.origTimelineStart + pxToSec(e.clientX - drag.startX)).toFixed(2))
         )
-        setTrimStart(Number(next.toFixed(2)))
+        setVideoClips((prev) =>
+          prev.map((c) => (c.id === drag.id ? { ...c, timelineStart: nextStart } : c))
+        )
+      } else if (drag.kind === 'video-trim-start') {
+        const dt = pxToSec(e.clientX - drag.startX)
+        setVideoClips((prev) =>
+          prev.map((c) => {
+            if (c.id !== drag.id) return c
+            const clamped = Math.max(
+              Math.max(-drag.origTrimStart, -drag.origTimelineStart * c.speed),
+              Math.min(drag.origTrimEnd - drag.origTrimStart - 0.15, dt * c.speed)
+            )
+            return {
+              ...c,
+              timelineStart: Number((drag.origTimelineStart + clamped / c.speed).toFixed(2)),
+              trimStart: Number((drag.origTrimStart + clamped).toFixed(2)),
+            }
+          })
+        )
       } else if (drag.kind === 'video-trim-end') {
-        const next = Number(
-          Math.max(
-            stateRef.current.trimStart + 0.2,
-            Math.min(stateRef.current.duration, drag.origEnd + pxToSec(e.clientX - drag.startX))
-          ).toFixed(2)
+        const dt = pxToSec(e.clientX - drag.startX)
+        setVideoClips((prev) =>
+          prev.map((c) =>
+            c.id === drag.id
+              ? {
+                  ...c,
+                  trimEnd: Number(
+                    Math.max(
+                      c.trimStart + 0.15,
+                      Math.min(c.sourceDuration, drag.origTrimEnd + dt * c.speed)
+                    ).toFixed(2)
+                  ),
+                }
+              : c
+          )
         )
-        setTrimEnd(next)
-        if (!stateRef.current.renderEndLocked) {
-          setRenderEnd(next)
-        }
       } else if (drag.kind === 'audio-move') {
         const nextStart = Math.max(
           0,
@@ -442,9 +503,10 @@ export default function WrcStudioEditorPage() {
       if (resizeRef.current) resizeRef.current = null
       if (dragRef.current) {
         dragRef.current = null
-        const v = videoRef.current
-        if (v && !v.paused && !stateRef.current.isExporting) {
-          scheduleAudioFrom(v.currentTime, stateRef.current.renderEnd || stateRef.current.duration)
+        if (isPlayingRef.current && audioCtxRef.current && !stateRef.current.isExporting) {
+          playStartTimelineRef.current = stateRef.current.currentTime
+          playStartAudioTimeRef.current = audioCtxRef.current.currentTime
+          scheduleAudioFrom(stateRef.current.currentTime, stateRef.current.renderEnd)
         }
       }
     }
@@ -466,17 +528,17 @@ export default function WrcStudioEditorPage() {
       if (e.code === 'Space') {
         e.preventDefault()
         togglePlay()
-      } else if (e.key.toLowerCase() === 'e' && videoUrl) {
+      } else if (e.key.toLowerCase() === 's') {
         e.preventDefault()
-        const nextEnd = Math.max(trimStart + 0.25, Number(stateRef.current.currentTime.toFixed(2)))
+        splitAtPlayhead()
+      } else if (e.key.toLowerCase() === 'e') {
+        e.preventDefault()
+        const nextEnd = Math.max(0.25, Number(stateRef.current.currentTime.toFixed(2)))
         setRenderEnd(nextEnd)
         setRenderEndLocked(true)
-        setStatusMsg(`Render End marked at ${formatTime(nextEnd)}`)
-      } else if (e.key.toLowerCase() === 's' && selectedClipId) {
-        e.preventDefault()
-        splitAudioClip(selectedClipId)
+        setStatusMsg(`Final video end set to ${formatTime(nextEnd)}`)
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedClipId || selectedOverlayId) {
+        if (selected) {
           e.preventDefault()
           deleteSelected()
         }
@@ -485,9 +547,9 @@ export default function WrcStudioEditorPage() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedClipId, selectedOverlayId, videoUrl, isExporting, trimStart])
+  }, [selected, isExporting])
 
-  // Upload into Media Bin (extracts peaks + speech talking points for both video and audio)
+  // Upload into Media Bin
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return
     for (const file of Array.from(files)) {
@@ -500,10 +562,10 @@ export default function WrcStudioEditorPage() {
         try {
           const ctx = ensureAudioGraph()
           const buf = await ctx.decodeAudioData(await file.arrayBuffer())
-          vPeaks = extractPeaks(buf, 120)
+          vPeaks = extractPeaks(buf, 140)
           vSpeech = detectSpeechSegments(buf)
         } catch {
-          // Video may have no audio track
+          // Video may not contain an audio stream
         }
         const asset: MediaAsset = {
           id: `vid_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -518,14 +580,15 @@ export default function WrcStudioEditorPage() {
           speechSegments: vSpeech,
         }
         setAssets((prev) => [asset, ...prev])
-        if (!videoUrl) loadVideoAsset(asset)
-        setStatusMsg(`Imported ${file.name}`)
+        // Auto-append onto Video Track
+        appendVideoToTimeline(asset)
+        setStatusMsg(`Added ${file.name} to timeline`)
       } else if (file.type.startsWith('audio/')) {
         setStatusMsg(`Analyzing speech & waveform: ${file.name}...`)
         try {
           const ctx = ensureAudioGraph()
           const buf = await ctx.decodeAudioData(await file.arrayBuffer())
-          const peaks = extractPeaks(buf, 120)
+          const peaks = extractPeaks(buf, 140)
           const speech = detectSpeechSegments(buf)
           const asset: MediaAsset = {
             id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -546,23 +609,33 @@ export default function WrcStudioEditorPage() {
     }
   }
 
-  const loadVideoAsset = (asset: MediaAsset) => {
-    setVideoUrl(asset.url)
-    setVideoName(asset.name)
-    setVideoPeaks(asset.peaks ?? [])
-    setVideoSpeechSegments(asset.speechSegments ?? [])
-    setRenderEndLocked(false)
-    if (asset.width && asset.height) {
+  const appendVideoToTimeline = (asset: MediaAsset) => {
+    const dur = asset.duration > 0 ? asset.duration : 10
+    if (videoClips.length === 0 && asset.width && asset.height) {
       setSourceDim({ w: asset.width, h: asset.height })
     }
-    if (asset.duration > 0) {
-      const d = Number(asset.duration.toFixed(2))
-      setDuration(asset.duration)
-      setTrimStart(0)
-      setTrimEnd(d)
-      setRenderEnd(d)
-      setCurrentTime(0)
+    const startAt = videoClips.reduce(
+      (acc, c) => Math.max(acc, c.timelineStart + getVideoClipDuration(c)),
+      0
+    )
+    const clip: VideoClip = {
+      id: `vclip_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      assetId: asset.id,
+      name: asset.name,
+      url: asset.url,
+      sourceDuration: dur,
+      timelineStart: Number(startAt.toFixed(2)),
+      trimStart: 0,
+      trimEnd: Number(dur.toFixed(2)),
+      volume: 0.75,
+      muted: false,
+      speed: 1,
+      peaks: asset.peaks ?? [],
+      speechSegments: asset.speechSegments ?? [],
     }
+    setVideoClips((prev) => [...prev, clip])
+    setSelected({ kind: 'video', id: clip.id })
+    window.setTimeout(() => syncVideoElementToTime(stateRef.current.currentTime, false), 50)
   }
 
   const addAudioToTimeline = (asset: MediaAsset, track: AudioTrackType) => {
@@ -585,87 +658,138 @@ export default function WrcStudioEditorPage() {
       speechSegments: asset.speechSegments ?? [],
     }
     setAudioClips((prev) => [...prev, clip])
-    setSelectedClipId(clip.id)
-    setSelectedOverlayId(null)
-  }
-
-  const syncVideoMeta = () => {
-    const v = videoRef.current
-    if (!v) return
-    if (v.videoWidth > 0 && v.videoHeight > 0) {
-      setSourceDim({ w: v.videoWidth, h: v.videoHeight })
-    }
-    if (v.duration === Infinity) {
-      v.currentTime = 1e101
-      const onSeekBack = () => {
-        v.removeEventListener('timeupdate', onSeekBack)
-        const realDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 30
-        const d = Number(realDur.toFixed(2))
-        v.currentTime = 0
-        setDuration(realDur)
-        setTrimStart(0)
-        setTrimEnd(d)
-        if (!stateRef.current.renderEndLocked) setRenderEnd(d)
-      }
-      v.addEventListener('timeupdate', onSeekBack)
-    } else if (Number.isFinite(v.duration) && v.duration > 0) {
-      const d = Number(v.duration.toFixed(2))
-      setDuration(v.duration)
-      setTrimStart(0)
-      setTrimEnd(d)
-      if (!stateRef.current.renderEndLocked) setRenderEnd(d)
-    }
+    setSelected({ kind: 'audio', id: clip.id })
   }
 
   const togglePlay = () => {
-    const v = videoRef.current
-    if (!v || !videoUrl || isExporting) return
-    ensureAudioGraph()
-    if (v.paused) {
-      const stopAt = renderEnd || trimEnd || duration
-      const startAt = v.currentTime < trimStart || v.currentTime >= stopAt - 0.05 ? trimStart : v.currentTime
-      v.currentTime = startAt
-      void v.play()
-      scheduleAudioFrom(startAt, stopAt)
+    if (isExporting || (videoClips.length === 0 && audioClips.length === 0)) return
+    const ctx = ensureAudioGraph()
+
+    if (!isPlayingRef.current) {
+      const stopAt = renderEnd || timelineTotal
+      const startAt = currentTime >= stopAt - 0.05 ? 0 : currentTime
+      playStartTimelineRef.current = startAt
+      playStartAudioTimeRef.current = ctx.currentTime
+      isPlayingRef.current = true
       setIsPlaying(true)
+      syncVideoElementToTime(startAt, true)
+      scheduleAudioFrom(startAt, stopAt)
     } else {
-      v.pause()
-      stopScheduledAudio()
+      isPlayingRef.current = false
       setIsPlaying(false)
+      stopScheduledAudio()
+      videoRef.current?.pause()
     }
   }
 
   const seekTo = (t: number) => {
-    const v = videoRef.current
-    if (!v || isExporting) return
+    if (isExporting) return
     const clamped = Math.max(0, Math.min(timelineTotal, t))
-    v.currentTime = Math.min(duration || clamped, clamped)
     setCurrentTime(clamped)
-    if (!v.paused) scheduleAudioFrom(clamped, renderEnd || trimEnd || duration)
+    syncVideoElementToTime(clamped, isPlayingRef.current)
+    if (isPlayingRef.current && audioCtxRef.current) {
+      playStartTimelineRef.current = clamped
+      playStartAudioTimeRef.current = audioCtxRef.current.currentTime
+      scheduleAudioFrom(clamped, renderEnd || timelineTotal)
+    }
   }
 
-  const splitAudioClip = (id: string) => {
-    const clip = audioClips.find((c) => c.id === id)
-    if (!clip) return
+  // Split selected Video OR Audio clip at playhead
+  const splitAtPlayhead = () => {
     const t = stateRef.current.currentTime
-    const clipEnd = clip.timelineStart + (clip.trimEnd - clip.trimStart)
-    if (t <= clip.timelineStart + 0.15 || t >= clipEnd - 0.15) {
-      setStatusMsg('Place playhead inside the clip to split.')
+    if (selected?.kind === 'video') {
+      const clip = videoClips.find((c) => c.id === selected.id)
+      if (!clip) return
+      const clipEnd = clip.timelineStart + getVideoClipDuration(clip)
+      if (t <= clip.timelineStart + 0.15 || t >= clipEnd - 0.15) {
+        setStatusMsg('Move playhead inside the selected video clip to split it.')
+        return
+      }
+      const sourceSplit = Number((clip.trimStart + (t - clip.timelineStart) * clip.speed).toFixed(2))
+      const left: VideoClip = { ...clip, trimEnd: sourceSplit }
+      const right: VideoClip = {
+        ...clip,
+        id: `vclip_${Date.now()}_s`,
+        timelineStart: Number(t.toFixed(2)),
+        trimStart: sourceSplit,
+      }
+      setVideoClips((prev) => prev.flatMap((c) => (c.id === clip.id ? [left, right] : [c])))
+      setSelected({ kind: 'video', id: right.id })
+      setStatusMsg(`Split video at ${formatTime(t)}`)
       return
     }
-    const offset = Number((t - clip.timelineStart).toFixed(2))
-    const left: AudioClip = { ...clip, trimEnd: Number((clip.trimStart + offset).toFixed(2)) }
-    const right: AudioClip = {
-      ...clip,
-      id: `${clip.track}_${Date.now()}_s`,
-      timelineStart: Number(t.toFixed(2)),
-      trimStart: Number((clip.trimStart + offset).toFixed(2)),
+
+    if (selected?.kind === 'audio') {
+      const clip = audioClips.find((c) => c.id === selected.id)
+      if (!clip) return
+      const clipEnd = clip.timelineStart + (clip.trimEnd - clip.trimStart)
+      if (t <= clip.timelineStart + 0.15 || t >= clipEnd - 0.15) {
+        setStatusMsg('Move playhead inside the selected audio clip to split it.')
+        return
+      }
+      const offset = Number((t - clip.timelineStart).toFixed(2))
+      const left: AudioClip = { ...clip, trimEnd: Number((clip.trimStart + offset).toFixed(2)) }
+      const right: AudioClip = {
+        ...clip,
+        id: `${clip.track}_${Date.now()}_s`,
+        timelineStart: Number(t.toFixed(2)),
+        trimStart: Number((clip.trimStart + offset).toFixed(2)),
+      }
+      setAudioClips((prev) => prev.flatMap((c) => (c.id === clip.id ? [left, right] : [c])))
+      setSelected({ kind: 'audio', id: right.id })
+      setStatusMsg(`Split audio at ${formatTime(t)}`)
     }
-    setAudioClips((prev) => prev.flatMap((c) => (c.id === id ? [left, right] : [c])))
-    setSelectedClipId(right.id)
   }
 
-  // Auto-split selected audio clip around talking points and tighten silent gaps
+  const duplicateSelected = () => {
+    if (!selected) return
+    if (selected.kind === 'video') {
+      const src = videoClips.find((c) => c.id === selected.id)
+      if (!src) return
+      const copy: VideoClip = {
+        ...src,
+        id: `vclip_${Date.now()}_copy`,
+        timelineStart: Number((src.timelineStart + getVideoClipDuration(src)).toFixed(2)),
+      }
+      setVideoClips((prev) => [...prev, copy])
+      setSelected({ kind: 'video', id: copy.id })
+    } else if (selected.kind === 'audio') {
+      const src = audioClips.find((c) => c.id === selected.id)
+      if (!src) return
+      const copy: AudioClip = {
+        ...src,
+        id: `${src.track}_${Date.now()}_copy`,
+        timelineStart: Number((src.timelineStart + (src.trimEnd - src.trimStart) + 0.1).toFixed(2)),
+      }
+      setAudioClips((prev) => [...prev, copy])
+      setSelected({ kind: 'audio', id: copy.id })
+    } else if (selected.kind === 'overlay') {
+      const src = overlays.find((o) => o.id === selected.id)
+      if (!src) return
+      const span = src.endSec - src.startSec
+      const copy: TextOverlay = {
+        ...src,
+        id: `txt_${Date.now()}_copy`,
+        startSec: Number((src.endSec + 0.2).toFixed(2)),
+        endSec: Number((src.endSec + 0.2 + span).toFixed(2)),
+      }
+      setOverlays((prev) => [...prev, copy])
+      setSelected({ kind: 'overlay', id: copy.id })
+    }
+  }
+
+  const deleteSelected = () => {
+    if (!selected) return
+    if (selected.kind === 'video') {
+      setVideoClips((prev) => prev.filter((c) => c.id !== selected.id))
+    } else if (selected.kind === 'audio') {
+      setAudioClips((prev) => prev.filter((c) => c.id !== selected.id))
+    } else if (selected.kind === 'overlay') {
+      setOverlays((prev) => prev.filter((o) => o.id !== selected.id))
+    }
+    setSelected(null)
+  }
+
   const autoCutSilence = (id: string) => {
     const clip = audioClips.find((c) => c.id === id)
     if (!clip) return
@@ -677,7 +801,7 @@ export default function WrcStudioEditorPage() {
       .filter((s) => s.end - s.start >= 0.15)
 
     if (visibleSpeech.length === 0) {
-      setStatusMsg('No distinct speech pauses detected in this clip.')
+      setStatusMsg('No distinct silent pauses detected in this clip.')
       return
     }
 
@@ -690,58 +814,43 @@ export default function WrcStudioEditorPage() {
         trimStart: Number(seg.start.toFixed(2)),
         trimEnd: Number(seg.end.toFixed(2)),
       }
-      cursor += seg.end - seg.start + 0.08 // leave crisp 80ms breath between talking points
+      cursor += seg.end - seg.start + 0.08
       return piece
     })
 
     setAudioClips((prev) => prev.flatMap((c) => (c.id === id ? newClips : [c])))
-    setSelectedClipId(newClips[0]?.id ?? null)
-    setStatusMsg(`Cut silence into ${newClips.length} talking clips`)
+    setSelected(newClips[0] ? { kind: 'audio', id: newClips[0].id } : null)
+    setStatusMsg(`Cut dead air into ${newClips.length} talking clips`)
   }
 
-  // Jump playhead to previous/next talking point across active audio or video
   const jumpSpeech = (dir: 'prev' | 'next') => {
     const points: number[] = []
-    const targetClips = selectedClipId
-      ? audioClips.filter((c) => c.id === selectedClipId)
-      : audioClips
-
-    for (const c of targetClips) {
+    for (const c of audioClips) {
       for (const s of c.speechSegments) {
         if (s.end > c.trimStart && s.start < c.trimEnd) {
-          const tStart = c.timelineStart + Math.max(0, s.start - c.trimStart)
-          points.push(Number(tStart.toFixed(2)))
+          points.push(Number((c.timelineStart + Math.max(0, s.start - c.trimStart)).toFixed(2)))
         }
       }
     }
     if (points.length === 0) {
-      for (const s of videoSpeechSegments) {
-        points.push(Number(s.start.toFixed(2)))
+      for (const c of videoClips) {
+        for (const s of c.speechSegments) {
+          if (s.end > c.trimStart && s.start < c.trimEnd) {
+            points.push(Number((c.timelineStart + Math.max(0, s.start - c.trimStart) / c.speed).toFixed(2)))
+          }
+        }
       }
     }
     const unique = Array.from(new Set(points)).sort((a, b) => a - b)
     if (unique.length === 0) {
-      setStatusMsg('No talking points detected yet.')
+      setStatusMsg('No talking points detected.')
       return
     }
-
     const now = stateRef.current.currentTime
     if (dir === 'next') {
-      const next = unique.find((p) => p > now + 0.08) ?? unique[0]
-      seekTo(next)
+      seekTo(unique.find((p) => p > now + 0.08) ?? unique[0])
     } else {
-      const prev = [...unique].reverse().find((p) => p < now - 0.08) ?? unique[unique.length - 1]
-      seekTo(prev)
-    }
-  }
-
-  const deleteSelected = () => {
-    if (selectedClipId) {
-      setAudioClips((prev) => prev.filter((c) => c.id !== selectedClipId))
-      setSelectedClipId(null)
-    } else if (selectedOverlayId) {
-      setOverlays((prev) => prev.filter((o) => o.id !== selectedOverlayId))
-      setSelectedOverlayId(null)
+      seekTo([...unique].reverse().find((p) => p < now - 0.08) ?? unique[unique.length - 1])
     }
   }
 
@@ -760,35 +869,31 @@ export default function WrcStudioEditorPage() {
         bgColor: '#dc2626',
       },
     ])
-    setSelectedOverlayId(id)
-    setSelectedClipId(null)
+    setSelected({ kind: 'overlay', id })
     setActiveTab('text')
   }
 
   const startExport = () => {
-    const video = videoRef.current
     const canvas = canvasRef.current
-    if (!video || !canvas || !videoUrl || isExporting) return
+    if (!canvas || (videoClips.length === 0 && audioClips.length === 0) || isExporting) return
 
-    const finalEnd = Math.max(trimStart + 0.25, renderEnd || trimEnd || duration)
-
+    const finalEnd = Math.max(0.25, renderEnd || naturalMediaEnd)
     setShowExportModal(false)
-    ensureAudioGraph()
+    const ctx = ensureAudioGraph()
     const dest = mediaDestRef.current
     if (!dest) return
 
     canvas.width = exportDim.w
     canvas.height = exportDim.h
 
-    video.pause()
+    isPlayingRef.current = false
     stopScheduledAudio()
-    video.currentTime = trimStart
-    setIsPlaying(false)
+    videoRef.current?.pause()
+    setCurrentTime(0)
+    syncVideoElementToTime(0, false)
     setIsExporting(true)
     setExportProgress(0)
-    setStatusMsg(
-      `Rendering ${formatTime(finalEnd - trimStart)} (${exportDim.w}×${exportDim.h} @ ${exportCfg.fps}fps)...`
-    )
+    setStatusMsg(`Rendering ${formatTime(finalEnd)} (${exportDim.w}×${exportDim.h} @ ${exportCfg.fps}fps)...`)
 
     const stream = new MediaStream([
       ...canvas.captureStream(exportCfg.fps).getVideoTracks(),
@@ -834,25 +939,31 @@ export default function WrcStudioEditorPage() {
     rec.start(250)
 
     window.setTimeout(() => {
-      exportStartWallRef.current = performance.now()
-      drawFrameToCanvas(canvas, video, exportCfg.fitMode, overlays, trimStart)
-      void video.play()
-      scheduleAudioFrom(trimStart, finalEnd)
+      playStartTimelineRef.current = 0
+      playStartAudioTimeRef.current = ctx.currentTime
+      isPlayingRef.current = true
       setIsPlaying(true)
+      syncVideoElementToTime(0, true)
+      scheduleAudioFrom(0, finalEnd)
     }, 150)
   }
 
   const finishExport = () => {
+    isPlayingRef.current = false
+    setIsPlaying(false)
     videoRef.current?.pause()
     stopScheduledAudio()
-    setIsPlaying(false)
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       recorderRef.current.stop()
     }
   }
 
-  const selectedClip = audioClips.find((c) => c.id === selectedClipId) ?? null
-  const selectedOverlay = overlays.find((o) => o.id === selectedOverlayId) ?? null
+  const selectedVideoClip =
+    selected?.kind === 'video' ? videoClips.find((c) => c.id === selected.id) ?? null : null
+  const selectedAudioClip =
+    selected?.kind === 'audio' ? audioClips.find((c) => c.id === selected.id) ?? null : null
+  const selectedOverlay =
+    selected?.kind === 'overlay' ? overlays.find((o) => o.id === selected.id) ?? null : null
 
   const railItems: { id: SidebarTab; icon: string; label: string }[] = [
     { id: 'media', icon: '🎞', label: 'Media' },
@@ -862,25 +973,24 @@ export default function WrcStudioEditorPage() {
   ]
 
   return (
-    <div className="fixed inset-0 z-[9999] bg-slate-50 text-slate-900 flex flex-col h-[100dvh] w-screen overflow-hidden font-sans select-none">
+    <div
+      style={{ backgroundColor: '#f8fafc', color: '#0f172a' }}
+      className="fixed inset-0 z-[9999] flex flex-col h-[100dvh] w-screen overflow-hidden font-sans select-none"
+    >
       {/* Offscreen video element so Chrome/Edge always decodes frames */}
       <video
         ref={videoRef}
-        src={videoUrl ?? undefined}
-        onLoadedMetadata={syncVideoMeta}
         onLoadedData={() => {
-          syncVideoMeta()
+          const activeVid = findVideoClipAt(stateRef.current.currentTime, stateRef.current.videoClips)
           if (canvasRef.current) {
-            drawFrameToCanvas(canvasRef.current, videoRef.current, exportCfg.fitMode, overlays, 0)
-          }
-        }}
-        onEnded={() => {
-          // If renderEnd extends beyond video duration, let 60fps wall clock finish at renderEnd
-          if (isExporting && stateRef.current.renderEnd <= stateRef.current.duration + 0.05) {
-            finishExport()
-          } else if (!isExporting) {
-            stopScheduledAudio()
-            setIsPlaying(false)
+            drawFrameToCanvas(
+              canvasRef.current,
+              videoRef.current,
+              Boolean(activeVid),
+              exportCfg.fitMode,
+              overlays,
+              stateRef.current.currentTime
+            )
           }
         }}
         preload="auto"
@@ -889,23 +999,33 @@ export default function WrcStudioEditorPage() {
       />
 
       {/* COMPACT WHITE TOP BAR */}
-      <header className="h-12 px-4 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
+      <header
+        style={{ backgroundColor: '#ffffff', borderBottom: '1px solid #e2e8f0' }}
+        className="h-12 px-4 flex items-center justify-between shrink-0"
+      >
         <div className="flex items-center gap-3">
           <span className="text-xs font-black tracking-widest text-slate-900">WRC STUDIO</span>
           <span className="text-[11px] text-slate-500 hidden sm:inline">{statusMsg}</span>
         </div>
 
         <div className="flex items-center gap-2.5">
-          <span className="px-2.5 py-1 rounded-md bg-rose-50 border border-rose-200 text-[10px] font-mono font-bold text-rose-700">
-            Render: {formatTime(Math.max(0, renderEnd - trimStart))}
+          <span
+            style={{ backgroundColor: '#fff1f2', border: '1px solid #fecdd3', color: '#be123c' }}
+            className="px-2.5 py-1 rounded-md text-[10px] font-mono font-bold"
+          >
+            Final Length: {formatTime(renderEnd)}
           </span>
-          <span className="px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-[10px] font-mono font-semibold text-slate-700">
+          <span
+            style={{ backgroundColor: '#f1f5f9', border: '1px solid #e2e8f0', color: '#334155' }}
+            className="px-2.5 py-1 rounded-md text-[10px] font-mono font-semibold"
+          >
             {exportDim.w}×{exportDim.h} • {exportCfg.fps}fps
           </span>
           <button
-            disabled={!videoUrl || isExporting}
+            disabled={(videoClips.length === 0 && audioClips.length === 0) || isExporting}
             onClick={() => setShowExportModal(true)}
-            className="px-4 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 disabled:opacity-35 text-white text-xs font-bold shadow-sm transition"
+            style={{ backgroundColor: '#0f172a', color: '#ffffff' }}
+            className="px-4 py-1.5 rounded-lg hover:opacity-90 disabled:opacity-35 text-xs font-bold shadow-xs transition"
           >
             {isExporting ? `Exporting ${exportProgress}%` : 'Export'}
           </button>
@@ -915,21 +1035,24 @@ export default function WrcStudioEditorPage() {
       {/* MAIN WORKSPACE */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Far-Left White Icon Rail */}
-        <nav className="w-16 bg-white border-r border-slate-200 flex flex-col items-center py-2.5 gap-1.5 shrink-0">
+        <nav
+          style={{ backgroundColor: '#ffffff', borderRight: '1px solid #e2e8f0' }}
+          className="w-16 flex flex-col items-center py-2.5 gap-1.5 shrink-0"
+        >
           {railItems.map((item) => {
             const active = activeTab === item.id
             return (
               <button
                 key={item.id}
                 onClick={() => setActiveTab(active ? null : item.id)}
-                className={`w-12 py-2 rounded-xl flex flex-col items-center gap-0.5 transition ${
-                  active
-                    ? 'bg-slate-100 text-slate-950 font-bold'
-                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-                }`}
+                style={{
+                  backgroundColor: active ? '#f1f5f9' : 'transparent',
+                  color: active ? '#0f172a' : '#64748b',
+                }}
+                className="w-12 py-2 rounded-xl flex flex-col items-center gap-0.5 hover:bg-slate-50 transition"
               >
                 <span className="text-base leading-none">{item.icon}</span>
-                <span className="text-[10px] font-semibold">{item.label}</span>
+                <span className="text-[10px] font-bold">{item.label}</span>
               </button>
             )
           })}
@@ -939,13 +1062,23 @@ export default function WrcStudioEditorPage() {
         {activeTab && (
           <>
             <aside
-              style={{ width: drawerWidth }}
-              className="bg-white border-r border-slate-200 p-3 flex flex-col gap-3 overflow-y-auto shrink-0"
+              style={{
+                width: drawerWidth,
+                backgroundColor: '#ffffff',
+                borderRight: '1px solid #e2e8f0',
+              }}
+              className="p-3 flex flex-col gap-3 overflow-y-auto shrink-0"
             >
               {/* MEDIA BIN TAB */}
               {activeTab === 'media' && (
                 <>
-                  <label className="cursor-pointer border border-dashed border-slate-300 hover:border-emerald-500 hover:bg-emerald-50/40 rounded-xl p-4 flex flex-col items-center justify-center gap-1 bg-slate-50 transition">
+                  <label
+                    style={{
+                      backgroundColor: '#f8fafc',
+                      border: '1.5px dashed #cbd5e1',
+                    }}
+                    className="cursor-pointer hover:border-emerald-500 rounded-xl p-4 flex flex-col items-center justify-center gap-1 transition"
+                  >
                     <span className="text-xs font-black text-slate-800">+ Upload Media</span>
                     <span className="text-[10px] text-slate-500">Videos & Audio (MP4, MP3, WAV)</span>
                     <input
@@ -964,16 +1097,22 @@ export default function WrcStudioEditorPage() {
                     {assets.map((a) => (
                       <div
                         key={a.id}
-                        className="rounded-lg overflow-hidden bg-white border border-slate-200 shadow-xs flex flex-col"
+                        style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0' }}
+                        className="rounded-lg overflow-hidden shadow-2xs flex flex-col"
                       >
-                        <div className="aspect-video bg-slate-100 relative flex items-center justify-center overflow-hidden">
+                        <div
+                          style={{ backgroundColor: '#f1f5f9' }}
+                          className="aspect-video relative flex items-center justify-center overflow-hidden"
+                        >
                           {a.kind === 'video' && a.thumbnail ? (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img src={a.thumbnail} alt={a.name} className="w-full h-full object-cover" />
                           ) : (
-                            <span className="text-2xl text-emerald-600">♫</span>
+                            <span style={{ color: '#059669' }} className="text-2xl font-black">
+                              ♫
+                            </span>
                           )}
-                          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-mono">
+                          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-white text-[9px] font-mono">
                             {formatTime(a.duration)}
                           </span>
                         </div>
@@ -981,10 +1120,15 @@ export default function WrcStudioEditorPage() {
                           <div className="text-[10px] font-bold text-slate-700 truncate">{a.name}</div>
                           {a.kind === 'video' ? (
                             <button
-                              onClick={() => loadVideoAsset(a)}
-                              className="w-full py-1 rounded bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[9px] font-bold text-sky-700"
+                              onClick={() => appendVideoToTimeline(a)}
+                              style={{
+                                backgroundColor: '#e0f2fe',
+                                color: '#0369a1',
+                                border: '1px solid #bae6fd',
+                              }}
+                              className="w-full py-1 rounded text-[9px] font-bold"
                             >
-                              Load Video
+                              + Add to Video Track
                             </button>
                           ) : (
                             <div className="grid grid-cols-3 gap-1">
@@ -992,7 +1136,12 @@ export default function WrcStudioEditorPage() {
                                 <button
                                   key={tr}
                                   onClick={() => addAudioToTimeline(a, tr)}
-                                  className="py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[8px] font-bold uppercase text-emerald-700"
+                                  style={{
+                                    backgroundColor: '#ecfdf5',
+                                    color: '#047857',
+                                    border: '1px solid #a7f3d0',
+                                  }}
+                                  className="py-0.5 rounded text-[8px] font-black uppercase"
                                 >
                                   +{tr}
                                 </button>
@@ -1009,56 +1158,54 @@ export default function WrcStudioEditorPage() {
               {/* AUDIO & TALKING POINTS INSPECTOR TAB */}
               {activeTab === 'audio' && (
                 <div className="space-y-3">
-                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
-                    <div className="flex justify-between text-[11px] font-bold text-slate-700">
-                      <span>Video Volume</span>
-                      <span>{videoMuted ? 'MUTED' : `${Math.round(videoVol * 100)}%`}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1.5}
-                      step={0.05}
-                      value={videoVol}
-                      onChange={(e) => setVideoVol(parseFloat(e.target.value))}
-                      className="w-full accent-emerald-600"
-                    />
-                  </div>
-
-                  {selectedClip ? (
-                    <div className="bg-emerald-50/50 border border-emerald-200 rounded-xl p-3 space-y-2.5 text-[11px]">
-                      <div className="font-bold text-emerald-900 truncate">{selectedClip.name}</div>
+                  {selectedAudioClip ? (
+                    <div
+                      style={{
+                        backgroundColor: '#f0fdf4',
+                        border: '1px solid #bbf7d0',
+                      }}
+                      className="rounded-xl p-3 space-y-2.5 text-[11px]"
+                    >
+                      <div className="font-bold text-emerald-900 truncate">{selectedAudioClip.name}</div>
 
                       <div className="flex gap-1.5">
                         <button
-                          onClick={() => splitAudioClip(selectedClip.id)}
-                          className="flex-1 py-1.5 rounded-lg bg-white hover:bg-emerald-100 border border-emerald-300 text-[10px] font-bold text-emerald-800"
+                          onClick={splitAtPlayhead}
+                          style={{
+                            backgroundColor: '#ffffff',
+                            border: '1px solid #6ee7b7',
+                            color: '#065f46',
+                          }}
+                          className="flex-1 py-1.5 rounded-lg text-[10px] font-bold"
                         >
-                          ✂ Split at Playhead
+                          ✂ Split (S)
                         </button>
                         <button
-                          onClick={() => autoCutSilence(selectedClip.id)}
-                          className="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold text-white"
+                          onClick={() => autoCutSilence(selectedAudioClip.id)}
+                          style={{ backgroundColor: '#059669', color: '#ffffff' }}
+                          className="flex-1 py-1.5 rounded-lg text-[10px] font-bold"
                         >
-                          ⚡ Cut Dead Air
+                          ⚡ Cut Silence
                         </button>
                       </div>
 
                       <div className="space-y-1">
                         <div className="flex justify-between text-[10px] text-slate-600">
-                          <span>Volume</span>
-                          <span className="font-bold">{Math.round(selectedClip.volume * 100)}%</span>
+                          <span>Clip Volume</span>
+                          <span className="font-bold">{Math.round(selectedAudioClip.volume * 100)}%</span>
                         </div>
                         <input
                           type="range"
                           min={0}
                           max={1.5}
                           step={0.05}
-                          value={selectedClip.volume}
+                          value={selectedAudioClip.volume}
                           onChange={(e) =>
                             setAudioClips((prev) =>
                               prev.map((c) =>
-                                c.id === selectedClip.id ? { ...c, volume: parseFloat(e.target.value) } : c
+                                c.id === selectedAudioClip.id
+                                  ? { ...c, volume: parseFloat(e.target.value) }
+                                  : c
                               )
                             )
                           }
@@ -1074,11 +1221,11 @@ export default function WrcStudioEditorPage() {
                             min={0}
                             max={5}
                             step={0.1}
-                            value={selectedClip.fadeIn}
+                            value={selectedAudioClip.fadeIn}
                             onChange={(e) =>
                               setAudioClips((prev) =>
                                 prev.map((c) =>
-                                  c.id === selectedClip.id
+                                  c.id === selectedAudioClip.id
                                     ? { ...c, fadeIn: parseFloat(e.target.value) || 0 }
                                     : c
                                 )
@@ -1094,11 +1241,11 @@ export default function WrcStudioEditorPage() {
                             min={0}
                             max={5}
                             step={0.1}
-                            value={selectedClip.fadeOut}
+                            value={selectedAudioClip.fadeOut}
                             onChange={(e) =>
                               setAudioClips((prev) =>
                                 prev.map((c) =>
-                                  c.id === selectedClip.id
+                                  c.id === selectedAudioClip.id
                                     ? { ...c, fadeOut: parseFloat(e.target.value) || 0 }
                                     : c
                                 )
@@ -1110,22 +1257,27 @@ export default function WrcStudioEditorPage() {
                       </div>
 
                       {/* Detected Talking Points List */}
-                      <div className="pt-2 border-t border-emerald-200/80 space-y-1.5">
+                      <div className="pt-2 border-t border-emerald-200 space-y-1.5">
                         <div className="text-[10px] font-black uppercase tracking-wider text-emerald-800">
-                          Talking Points ({selectedClip.speechSegments.length})
+                          Talking Points ({selectedAudioClip.speechSegments.length})
                         </div>
-                        <div className="max-h-40 overflow-y-auto space-y-1 pr-0.5">
-                          {selectedClip.speechSegments.length === 0 ? (
+                        <div className="max-h-44 overflow-y-auto space-y-1 pr-0.5">
+                          {selectedAudioClip.speechSegments.length === 0 ? (
                             <div className="text-[10px] text-slate-400">No speech segments found.</div>
                           ) : (
-                            selectedClip.speechSegments.map((seg, idx) => {
+                            selectedAudioClip.speechSegments.map((seg, idx) => {
                               const timelinePos =
-                                selectedClip.timelineStart + Math.max(0, seg.start - selectedClip.trimStart)
+                                selectedAudioClip.timelineStart +
+                                Math.max(0, seg.start - selectedAudioClip.trimStart)
                               return (
                                 <button
                                   key={idx}
                                   onClick={() => seekTo(timelinePos)}
-                                  className="w-full flex items-center justify-between px-2 py-1 rounded bg-white hover:bg-emerald-100 border border-emerald-200/80 text-[10px] font-mono text-slate-700"
+                                  style={{
+                                    backgroundColor: '#ffffff',
+                                    border: '1px solid #a7f3d0',
+                                  }}
+                                  className="w-full flex items-center justify-between px-2 py-1 rounded hover:bg-emerald-100 text-[10px] font-mono text-slate-700"
                                 >
                                   <span className="font-bold text-emerald-700">#{idx + 1}</span>
                                   <span>
@@ -1143,7 +1295,7 @@ export default function WrcStudioEditorPage() {
                     </div>
                   ) : (
                     <div className="text-xs text-slate-400">
-                      Select an audio clip on the timeline to inspect volume, fades, and detected talking points.
+                      Click any green audio clip on the timeline to split, cut dead air, or jump through talking points.
                     </div>
                   )}
                 </div>
@@ -1154,12 +1306,16 @@ export default function WrcStudioEditorPage() {
                 <div className="space-y-3">
                   <button
                     onClick={addOverlay}
-                    className="w-full py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+                    style={{ backgroundColor: '#0f172a', color: '#ffffff' }}
+                    className="w-full py-2 rounded-lg text-xs font-bold"
                   >
                     + Add Text Hook
                   </button>
                   {selectedOverlay && (
-                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5 text-xs">
+                    <div
+                      style={{ backgroundColor: '#f8fafc', border: '1px solid #e2e8f0' }}
+                      className="rounded-xl p-3 space-y-2.5 text-xs"
+                    >
                       <input
                         type="text"
                         value={selectedOverlay.text}
@@ -1215,7 +1371,7 @@ export default function WrcStudioEditorPage() {
                 </div>
               )}
 
-              {/* FRAME & RENDER END TAB */}
+              {/* FRAME & SELECTED VIDEO CLIP INSPECTOR TAB */}
               {activeTab === 'frame' && (
                 <div className="space-y-3 text-xs">
                   <div className="space-y-1.5">
@@ -1225,17 +1381,19 @@ export default function WrcStudioEditorPage() {
                         <button
                           key={a}
                           onClick={() => setExportCfg((c) => ({ ...c, aspect: a }))}
-                          className={`py-1.5 rounded font-bold border uppercase text-[10px] ${
-                            exportCfg.aspect === a
-                              ? 'bg-slate-900 text-white border-slate-900'
-                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                          }`}
+                          style={{
+                            backgroundColor: exportCfg.aspect === a ? '#0f172a' : '#ffffff',
+                            color: exportCfg.aspect === a ? '#ffffff' : '#334155',
+                            border: '1px solid #cbd5e1',
+                          }}
+                          className="py-1.5 rounded font-bold uppercase text-[10px]"
                         >
                           {a}
                         </button>
                       ))}
                     </div>
                   </div>
+
                   <div className="space-y-1.5">
                     <span className="text-[10px] font-bold text-slate-500 uppercase">Framing</span>
                     <div className="grid grid-cols-3 gap-1">
@@ -1243,47 +1401,79 @@ export default function WrcStudioEditorPage() {
                         <button
                           key={m}
                           onClick={() => setExportCfg((c) => ({ ...c, fitMode: m }))}
-                          className={`py-1.5 rounded font-bold border capitalize text-[10px] ${
-                            exportCfg.fitMode === m
-                              ? 'bg-cyan-50 text-cyan-800 border-cyan-400'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                          }`}
+                          style={{
+                            backgroundColor: exportCfg.fitMode === m ? '#ecfeff' : '#ffffff',
+                            color: exportCfg.fitMode === m ? '#0e7490' : '#475569',
+                            border: `1px solid ${exportCfg.fitMode === m ? '#22d3ee' : '#cbd5e1'}`,
+                          }}
+                          className="py-1.5 rounded font-bold capitalize text-[10px]"
                         >
                           {m}
                         </button>
                       ))}
                     </div>
                   </div>
-                  <div className="space-y-1.5">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase">Playback Speed</span>
-                    <div className="grid grid-cols-4 gap-1">
-                      {[0.75, 1, 1.15, 1.25].map((sp) => (
-                        <button
-                          key={sp}
-                          onClick={() => setPlaybackRate(sp)}
-                          className={`py-1.5 rounded font-bold border text-[10px] ${
-                            playbackRate === sp
-                              ? 'bg-slate-900 text-white border-slate-900'
-                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                          }`}
-                        >
-                          {sp}x
-                        </button>
-                      ))}
+
+                  {selectedVideoClip && (
+                    <div
+                      style={{ backgroundColor: '#f0f9ff', border: '1px solid #bae6fd' }}
+                      className="rounded-xl p-3 space-y-2.5"
+                    >
+                      <div className="font-bold text-sky-900 truncate text-[11px]">
+                        Selected Clip: {selectedVideoClip.name}
+                      </div>
+                      <button
+                        onClick={splitAtPlayhead}
+                        style={{
+                          backgroundColor: '#0284c7',
+                          color: '#ffffff',
+                        }}
+                        className="w-full py-1.5 rounded-lg text-[10px] font-bold"
+                      >
+                        ✂ Split Video Clip at Playhead (S)
+                      </button>
+                      <div className="space-y-1">
+                        <span className="text-[10px] font-bold text-slate-500 uppercase block">
+                          Clip Speed ({selectedVideoClip.speed}x)
+                        </span>
+                        <div className="grid grid-cols-4 gap-1">
+                          {[0.75, 1, 1.15, 1.25].map((sp) => (
+                            <button
+                              key={sp}
+                              onClick={() =>
+                                setVideoClips((prev) =>
+                                  prev.map((c) =>
+                                    c.id === selectedVideoClip.id ? { ...c, speed: sp } : c
+                                  )
+                                )
+                              }
+                              style={{
+                                backgroundColor: selectedVideoClip.speed === sp ? '#0f172a' : '#ffffff',
+                                color: selectedVideoClip.speed === sp ? '#ffffff' : '#334155',
+                                border: '1px solid #cbd5e1',
+                              }}
+                              className="py-1 rounded font-bold text-[10px]"
+                            >
+                              {sp}x
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
-                  </div>
+                  )}
+
                   <div className="pt-2 border-t border-slate-200 space-y-1.5">
                     <span className="text-[10px] font-bold text-rose-700 uppercase block">
-                      Master Render End (sec)
+                      Final Video End (sec)
                     </span>
                     <div className="flex gap-1.5">
                       <input
                         type="number"
-                        min={0.5}
+                        min={0.25}
                         step={0.1}
                         value={renderEnd}
                         onChange={(e) => {
-                          const v = Math.max(trimStart + 0.25, parseFloat(e.target.value) || 1)
+                          const v = Math.max(0.25, parseFloat(e.target.value) || 1)
                           setRenderEnd(Number(v.toFixed(2)))
                           setRenderEndLocked(true)
                         }}
@@ -1291,12 +1481,12 @@ export default function WrcStudioEditorPage() {
                       />
                       <button
                         onClick={() => {
-                          setRenderEnd(trimEnd)
                           setRenderEndLocked(false)
+                          if (naturalMediaEnd > 0) setRenderEnd(naturalMediaEnd)
                         }}
                         className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-[10px] font-bold text-slate-700"
                       >
-                        Match Video
+                        Auto End
                       </button>
                     </div>
                   </div>
@@ -1317,8 +1507,14 @@ export default function WrcStudioEditorPage() {
         )}
 
         {/* CENTER LIGHT-GRAY PREVIEW STAGE */}
-        <main className="flex-1 bg-slate-100 flex items-center justify-center p-4 min-h-0 min-w-0 relative overflow-hidden">
-          <div className="absolute top-3 left-3 bg-white border border-slate-200 shadow-xs rounded-lg p-1 text-[10px] font-bold z-10">
+        <main
+          style={{ backgroundColor: '#f1f5f9' }}
+          className="flex-1 flex items-center justify-center p-4 min-h-0 min-w-0 relative overflow-hidden"
+        >
+          <div
+            style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0' }}
+            className="absolute top-3 left-3 shadow-2xs rounded-lg p-1 text-[10px] font-bold z-10"
+          >
             <button
               onClick={() =>
                 setExportCfg((c) => ({
@@ -1337,9 +1533,9 @@ export default function WrcStudioEditorPage() {
             </button>
           </div>
 
-          {!videoUrl ? (
+          {videoClips.length === 0 && audioClips.length === 0 ? (
             <div className="text-center space-y-1.5 text-slate-400">
-              <div className="text-sm font-bold text-slate-700">No Video Loaded</div>
+              <div className="text-sm font-bold text-slate-700">No Media on Timeline</div>
               <div className="text-xs">Upload a vertical or landscape video from the Media panel on the left.</div>
             </div>
           ) : (
@@ -1364,7 +1560,7 @@ export default function WrcStudioEditorPage() {
           resizeRef.current = { kind: 'timeline', startY: e.clientY, origH: timelineHeight }
         }}
         onDoubleClick={() =>
-          setTimelineHeight((h) => (h < 360 ? Math.round(window.innerHeight * 0.52) : 275))
+          setTimelineHeight((h) => (h < 360 ? Math.round(window.innerHeight * 0.52) : 280))
         }
         title="Drag up or down to resize timeline (Double-click to expand/reset)"
         className="h-2.5 bg-white border-t-2 border-cyan-400 hover:border-cyan-500 cursor-row-resize flex items-center justify-center shrink-0 touch-none group transition"
@@ -1375,52 +1571,38 @@ export default function WrcStudioEditorPage() {
       {/* BOTTOM WHITE TIMELINE */}
       <Timeline
         height={timelineHeight}
-        videoName={videoName}
-        duration={duration}
         timelineTotal={timelineTotal}
         currentTime={currentTime}
-        trimStart={trimStart}
-        trimEnd={trimEnd}
         renderEnd={renderEnd}
-        videoPeaks={videoPeaks}
-        videoSpeechSegments={videoSpeechSegments}
         isPlaying={isPlaying}
         isExporting={isExporting}
-        hasVideo={Boolean(videoUrl)}
-        videoMuted={videoMuted}
-        onToggleVideoMute={() => setVideoMuted((m) => !m)}
+        videoClips={videoClips}
         audioClips={audioClips}
         overlays={overlays}
-        selectedClipId={selectedClipId}
-        selectedOverlayId={selectedOverlayId}
+        videoMuted={videoMuted}
+        onToggleVideoMute={() => setVideoMuted((m) => !m)}
+        selected={selected}
+        onSelect={(item) => {
+          setSelected(item)
+          if (item?.kind === 'audio') setActiveTab('audio')
+          else if (item?.kind === 'overlay') setActiveTab('text')
+          else if (item?.kind === 'video') setActiveTab('frame')
+        }}
         timelineZoom={timelineZoom}
         onZoomChange={setTimelineZoom}
         onTogglePlay={togglePlay}
         onSeek={seekTo}
-        onSetTrimIn={() => setTrimStart(Number(currentTime.toFixed(2)))}
-        onSetTrimOut={() => {
-          const next = Number(currentTime.toFixed(2))
-          setTrimEnd(next)
-          if (!renderEndLocked) setRenderEnd(next)
-        }}
-        onSetRenderEnd={() => {
-          const next = Math.max(trimStart + 0.25, Number(currentTime.toFixed(2)))
-          setRenderEnd(next)
-          setRenderEndLocked(true)
-          setStatusMsg(`Render End set to ${formatTime(next)}`)
-        }}
-        onSelectClip={(id) => {
-          setSelectedClipId(id)
-          if (id) setActiveTab('audio')
-        }}
-        onSelectOverlay={(id) => {
-          setSelectedOverlayId(id)
-          if (id) setActiveTab('text')
-        }}
-        onSplitClip={splitAudioClip}
+        onSplitAtPlayhead={splitAtPlayhead}
+        onDuplicateSelected={duplicateSelected}
+        onDeleteSelected={deleteSelected}
         onAutoCutSilence={autoCutSilence}
         onJumpSpeech={jumpSpeech}
-        onDeleteSelected={deleteSelected}
+        onSetRenderEndAtPlayhead={() => {
+          const next = Math.max(0.25, Number(currentTime.toFixed(2)))
+          setRenderEnd(next)
+          setRenderEndLocked(true)
+          setStatusMsg(`Final video end set to ${formatTime(next)}`)
+        }}
         onStartDrag={(a) => {
           dragRef.current = a
         }}
@@ -1430,7 +1612,10 @@ export default function WrcStudioEditorPage() {
       {/* LIGHT-MODE EXPORT QUALITY MODAL */}
       {showExportModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-2xl text-xs text-slate-800">
+          <div
+            style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0' }}
+            className="w-full max-w-md rounded-2xl p-5 space-y-4 shadow-2xl text-xs text-slate-800"
+          >
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-black uppercase tracking-wider text-slate-900">Export Settings</h2>
               <button
@@ -1441,12 +1626,13 @@ export default function WrcStudioEditorPage() {
               </button>
             </div>
 
-            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 flex items-center justify-between font-mono text-[11px]">
-              <span className="font-bold text-rose-800">
-                Render Range: {formatTime(trimStart)} → {formatTime(renderEnd)}
-              </span>
+            <div
+              style={{ backgroundColor: '#fff1f2', border: '1px solid #fecdd3' }}
+              className="rounded-xl px-3 py-2 flex items-center justify-between font-mono text-[11px]"
+            >
+              <span className="font-bold text-rose-800">Final Video Length:</span>
               <span className="font-black text-rose-700">
-                {formatTime(Math.max(0.25, renderEnd - trimStart))}
+                {formatTime(Math.max(0.25, renderEnd || naturalMediaEnd))}
               </span>
             </div>
 
@@ -1458,11 +1644,12 @@ export default function WrcStudioEditorPage() {
                     <button
                       key={r}
                       onClick={() => setExportCfg((c) => ({ ...c, resolution: r }))}
-                      className={`py-1.5 rounded-lg font-bold border ${
-                        exportCfg.resolution === r
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
+                      style={{
+                        backgroundColor: exportCfg.resolution === r ? '#0f172a' : '#f8fafc',
+                        color: exportCfg.resolution === r ? '#ffffff' : '#334155',
+                        border: '1px solid #cbd5e1',
+                      }}
+                      className="py-1.5 rounded-lg font-bold"
                     >
                       {r === 2160 ? '4K' : `${r}p`}
                     </button>
@@ -1478,11 +1665,12 @@ export default function WrcStudioEditorPage() {
                       <button
                         key={f}
                         onClick={() => setExportCfg((c) => ({ ...c, fps: f }))}
-                        className={`py-1.5 rounded-lg font-bold border ${
-                          exportCfg.fps === f
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
+                        style={{
+                          backgroundColor: exportCfg.fps === f ? '#0f172a' : '#f8fafc',
+                          color: exportCfg.fps === f ? '#ffffff' : '#334155',
+                          border: '1px solid #cbd5e1',
+                        }}
+                        className="py-1.5 rounded-lg font-bold"
                       >
                         {f} fps
                       </button>
@@ -1496,11 +1684,12 @@ export default function WrcStudioEditorPage() {
                       <button
                         key={fmt}
                         onClick={() => setExportCfg((c) => ({ ...c, format: fmt }))}
-                        className={`py-1.5 rounded-lg font-bold border uppercase text-[10px] ${
-                          exportCfg.format === fmt
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
+                        style={{
+                          backgroundColor: exportCfg.format === fmt ? '#0f172a' : '#f8fafc',
+                          color: exportCfg.format === fmt ? '#ffffff' : '#334155',
+                          border: '1px solid #cbd5e1',
+                        }}
+                        className="py-1.5 rounded-lg font-bold uppercase text-[10px]"
                       >
                         {fmt}
                       </button>
@@ -1521,11 +1710,12 @@ export default function WrcStudioEditorPage() {
                     <button
                       key={q.mbps}
                       onClick={() => setExportCfg((c) => ({ ...c, mbps: q.mbps }))}
-                      className={`py-1.5 rounded-lg font-bold border flex flex-col items-center ${
-                        exportCfg.mbps === q.mbps
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
+                      style={{
+                        backgroundColor: exportCfg.mbps === q.mbps ? '#0f172a' : '#f8fafc',
+                        color: exportCfg.mbps === q.mbps ? '#ffffff' : '#334155',
+                        border: '1px solid #cbd5e1',
+                      }}
+                      className="py-1.5 rounded-lg font-bold flex flex-col items-center"
                     >
                       <span>{q.label}</span>
                       <span className="text-[9px] opacity-75">{q.mbps} Mbps</span>
@@ -1544,7 +1734,8 @@ export default function WrcStudioEditorPage() {
               </button>
               <button
                 onClick={startExport}
-                className="px-5 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 text-white font-bold"
+                style={{ backgroundColor: '#0f172a', color: '#ffffff' }}
+                className="px-5 py-2 rounded-lg hover:opacity-90 font-bold"
               >
                 Render & Download
               </button>

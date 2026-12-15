@@ -4,6 +4,7 @@ import type {
   ResolutionPreset,
   SpeechSegment,
   TextOverlay,
+  VideoClip,
 } from './types'
 
 export function formatTime(sec: number): string {
@@ -14,7 +15,11 @@ export function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${t}`
 }
 
-export function extractPeaks(buffer: AudioBuffer, buckets = 120): number[] {
+export function getVideoClipDuration(clip: VideoClip): number {
+  return Math.max(0.1, (clip.trimEnd - clip.trimStart) / Math.max(0.25, clip.speed))
+}
+
+export function extractPeaks(buffer: AudioBuffer, buckets = 140): number[] {
   const data = buffer.getChannelData(0)
   const step = Math.max(1, Math.floor(data.length / buckets))
   const peaks: number[] = []
@@ -34,8 +39,8 @@ export function extractPeaks(buffer: AudioBuffer, buckets = 120): number[] {
 }
 
 /**
- * Voice Activity Detection (VAD) using 30ms RMS energy windows and an
- * adaptive noise-floor threshold to isolate speech phrases from dead air.
+ * Voice Activity Detection (VAD) using 30ms RMS loudness windows and an
+ * adaptive noise-floor threshold to isolate spoken phrases from dead air.
  */
 export function detectSpeechSegments(buffer: AudioBuffer): SpeechSegment[] {
   const data = buffer.getChannelData(0)
@@ -70,7 +75,7 @@ export function detectSpeechSegments(buffer: AudioBuffer): SpeechSegment[] {
     if (rmsList[w] >= threshold) active[w] = 1
   }
 
-  // Bridge short intra-sentence pauses (< 240ms)
+  // Bridge short pauses inside a sentence (< 240ms)
   const bridgeWins = 8
   let lastActive = -999
   for (let w = 0; w < totalWins; w++) {
@@ -89,11 +94,9 @@ export function detectSpeechSegments(buffer: AudioBuffer): SpeechSegment[] {
       segStart = w
     } else if (active[w] === 0 && segStart !== -1) {
       if (w - segStart >= 4) {
-        const start = Math.max(0, segStart * winSec - 0.06)
-        const end = Math.min(buffer.duration, w * winSec + 0.06)
         segments.push({
-          start: Number(start.toFixed(2)),
-          end: Number(end.toFixed(2)),
+          start: Number(Math.max(0, segStart * winSec - 0.06).toFixed(2)),
+          end: Number(Math.min(buffer.duration, w * winSec + 0.06).toFixed(2)),
         })
       }
       segStart = -1
@@ -203,6 +206,7 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number)
 export function drawFrameToCanvas(
   canvas: HTMLCanvasElement,
   video: HTMLVideoElement | null,
+  hasActiveVideoClip: boolean,
   fitMode: FitMode,
   overlays: TextOverlay[],
   currentTime: number
@@ -216,7 +220,13 @@ export function drawFrameToCanvas(
   ctx.fillStyle = '#09090b'
   ctx.fillRect(0, 0, W, H)
 
-  if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+  if (
+    hasActiveVideoClip &&
+    video &&
+    video.readyState >= 2 &&
+    video.videoWidth > 0 &&
+    video.videoHeight > 0
+  ) {
     const vw = video.videoWidth
     const vh = video.videoHeight
     const srcRatio = vw / vh
