@@ -1,4 +1,10 @@
-import type { AspectPreset, FitMode, ResolutionPreset, TextOverlay } from './types'
+import type {
+  AspectPreset,
+  FitMode,
+  ResolutionPreset,
+  SpeechSegment,
+  TextOverlay,
+} from './types'
 
 export function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '00:00.0'
@@ -8,7 +14,7 @@ export function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${t}`
 }
 
-export function extractPeaks(buffer: AudioBuffer, buckets = 90): number[] {
+export function extractPeaks(buffer: AudioBuffer, buckets = 120): number[] {
   const data = buffer.getChannelData(0)
   const step = Math.max(1, Math.floor(data.length / buckets))
   const peaks: number[] = []
@@ -25,6 +31,82 @@ export function extractPeaks(buffer: AudioBuffer, buckets = 90): number[] {
     peaks.push(peak)
   }
   return peaks.map((p) => Math.max(0.08, p / maxPeak))
+}
+
+/**
+ * Voice Activity Detection (VAD) using 30ms RMS energy windows and an
+ * adaptive noise-floor threshold to isolate speech phrases from dead air.
+ */
+export function detectSpeechSegments(buffer: AudioBuffer): SpeechSegment[] {
+  const data = buffer.getChannelData(0)
+  const sampleRate = buffer.sampleRate
+  const winSec = 0.03
+  const winSamples = Math.max(1, Math.floor(sampleRate * winSec))
+  const totalWins = Math.floor(data.length / winSamples)
+  if (totalWins === 0) return []
+
+  const rmsList = new Float32Array(totalWins)
+  for (let w = 0; w < totalWins; w++) {
+    const offset = w * winSamples
+    let sumSq = 0
+    for (let i = 0; i < winSamples; i += 2) {
+      const s = data[offset + i]
+      sumSq += s * s
+    }
+    rmsList[w] = Math.sqrt(sumSq / Math.max(1, winSamples / 2))
+  }
+
+  const sorted = Array.from(rmsList).sort((a, b) => a - b)
+  const noiseFloor = sorted[Math.floor(sorted.length * 0.18)] || 0.002
+  const speechHigh = sorted[Math.floor(sorted.length * 0.85)] || 0.05
+  const threshold = Math.max(
+    noiseFloor * 2.1,
+    noiseFloor + (speechHigh - noiseFloor) * 0.2,
+    0.012
+  )
+
+  const active = new Uint8Array(totalWins)
+  for (let w = 0; w < totalWins; w++) {
+    if (rmsList[w] >= threshold) active[w] = 1
+  }
+
+  // Bridge short intra-sentence pauses (< 240ms)
+  const bridgeWins = 8
+  let lastActive = -999
+  for (let w = 0; w < totalWins; w++) {
+    if (active[w] === 1) {
+      if (w - lastActive > 1 && w - lastActive <= bridgeWins) {
+        for (let k = lastActive + 1; k < w; k++) active[k] = 1
+      }
+      lastActive = w
+    }
+  }
+
+  const segments: SpeechSegment[] = []
+  let segStart = -1
+  for (let w = 0; w < totalWins; w++) {
+    if (active[w] === 1 && segStart === -1) {
+      segStart = w
+    } else if (active[w] === 0 && segStart !== -1) {
+      if (w - segStart >= 4) {
+        const start = Math.max(0, segStart * winSec - 0.06)
+        const end = Math.min(buffer.duration, w * winSec + 0.06)
+        segments.push({
+          start: Number(start.toFixed(2)),
+          end: Number(end.toFixed(2)),
+        })
+      }
+      segStart = -1
+    }
+  }
+  if (segStart !== -1 && totalWins - segStart >= 4) {
+    segments.push({
+      start: Number(Math.max(0, segStart * winSec - 0.06).toFixed(2)),
+      end: Number(buffer.duration.toFixed(2)),
+    })
+  }
+
+  return segments
 }
 
 export function computeExportDimensions(
@@ -52,28 +134,52 @@ export function captureVideoThumbnail(
     v.src = fileUrl
     v.muted = true
     v.playsInline = true
-    v.preload = 'metadata'
+    v.preload = 'auto'
 
-    v.onloadedmetadata = () => {
-      v.currentTime = Math.min(0.5, (v.duration || 1) * 0.1)
-    }
-
-    v.onseeked = () => {
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
       const c = document.createElement('canvas')
-      const scale = Math.min(1, 240 / Math.max(1, v.videoWidth))
-      c.width = Math.max(1, Math.round(v.videoWidth * scale))
-      c.height = Math.max(1, Math.round(v.videoHeight * scale))
+      const vw = v.videoWidth || 720
+      const vh = v.videoHeight || 1280
+      const scale = Math.min(1, 240 / Math.max(1, vw))
+      c.width = Math.max(1, Math.round(vw * scale))
+      c.height = Math.max(1, Math.round(vh * scale))
       const ctx = c.getContext('2d')
-      if (ctx) ctx.drawImage(v, 0, 0, c.width, c.height)
+      if (ctx && v.readyState >= 2) ctx.drawImage(v, 0, 0, c.width, c.height)
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0
       resolve({
-        thumbnail: c.toDataURL('image/jpeg', 0.72),
-        duration: Number.isFinite(v.duration) ? v.duration : 0,
-        width: v.videoWidth || 720,
-        height: v.videoHeight || 1280,
+        thumbnail: v.readyState >= 2 ? c.toDataURL('image/jpeg', 0.72) : '',
+        duration: dur,
+        width: vw,
+        height: vh,
       })
     }
 
-    v.onerror = () => resolve({ thumbnail: '', duration: 0, width: 720, height: 1280 })
+    const timer = window.setTimeout(finish, 2500)
+
+    v.onloadeddata = () => {
+      if (v.duration === Infinity) {
+        v.currentTime = 1e101
+      } else {
+        v.currentTime = Math.min(0.2, (v.duration || 1) * 0.05)
+      }
+    }
+
+    v.onseeked = () => {
+      if (v.currentTime > 1e5) {
+        v.currentTime = 0.05
+        return
+      }
+      window.clearTimeout(timer)
+      finish()
+    }
+
+    v.onerror = () => {
+      window.clearTimeout(timer)
+      finish()
+    }
   })
 }
 

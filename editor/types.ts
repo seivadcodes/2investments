@@ -5,6 +5,11 @@ export type AudioTrackType = 'vo' | 'bgm' | 'sfx'
 export type ExportFormat = 'auto' | 'mp4' | 'webm'
 export type SidebarTab = 'media' | 'audio' | 'text' | 'frame'
 
+export interface SpeechSegment {
+  start: number // seconds in source audio
+  end: number // seconds in source audio
+}
+
 export interface MediaAsset {
   id: string
   kind: 'video' | 'audio'
@@ -16,6 +21,7 @@ export interface MediaAsset {
   height?: number
   audioBuffer?: AudioBuffer
   peaks?: number[]
+  speechSegments?: SpeechSegment[]
 }
 
 export interface AudioClip {
@@ -33,6 +39,7 @@ export interface AudioClip {
   fadeIn: number
   fadeOut: number
   peaks: number[]
+  speechSegments: SpeechSegment[]
 }
 
 export interface TextOverlay {
@@ -57,6 +64,7 @@ export interface ExportSettings {
 
 export type DragAction =
   | { kind: 'scrub' }
+  | { kind: 'render-end'; startX: number; origRenderEnd: number }
   | { kind: 'video-trim-start'; startX: number; origStart: number }
   | { kind: 'video-trim-end'; startX: number; origEnd: number }
   | { kind: 'audio-move'; id: string; startX: number; origTimelineStart: number }
