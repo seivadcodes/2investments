@@ -28,6 +28,83 @@ import type {
   VideoClip,
 } from '../../editor/types'
 
+interface EditorSnapshot {
+  videoClips: VideoClip[]
+  audioClips: AudioClip[]
+  overlays: TextOverlay[]
+  renderEnd: number
+  renderEndLocked: boolean
+}
+
+function cloneSnapshot(snap: EditorSnapshot): EditorSnapshot {
+  return {
+    videoClips: snap.videoClips.map((c) => ({ ...c })),
+    audioClips: snap.audioClips.map((c) => ({ ...c })),
+    overlays: snap.overlays.map((o) => ({ ...o })),
+    renderEnd: snap.renderEnd,
+    renderEndLocked: snap.renderEndLocked,
+  }
+}
+
+function snapshotsEqual(a: EditorSnapshot, b: EditorSnapshot): boolean {
+  if (a.renderEnd !== b.renderEnd || a.renderEndLocked !== b.renderEndLocked) return false
+  if (
+    a.videoClips.length !== b.videoClips.length ||
+    a.audioClips.length !== b.audioClips.length ||
+    a.overlays.length !== b.overlays.length
+  ) {
+    return false
+  }
+  for (let i = 0; i < a.videoClips.length; i++) {
+    const x = a.videoClips[i]
+    const y = b.videoClips[i]
+    if (
+      x.id !== y.id ||
+      x.timelineStart !== y.timelineStart ||
+      x.trimStart !== y.trimStart ||
+      x.trimEnd !== y.trimEnd ||
+      x.speed !== y.speed ||
+      x.volume !== y.volume ||
+      x.muted !== y.muted
+    ) {
+      return false
+    }
+  }
+  for (let i = 0; i < a.audioClips.length; i++) {
+    const x = a.audioClips[i]
+    const y = b.audioClips[i]
+    if (
+      x.id !== y.id ||
+      x.timelineStart !== y.timelineStart ||
+      x.trimStart !== y.trimStart ||
+      x.trimEnd !== y.trimEnd ||
+      x.volume !== y.volume ||
+      x.muted !== y.muted ||
+      x.fadeIn !== y.fadeIn ||
+      x.fadeOut !== y.fadeOut
+    ) {
+      return false
+    }
+  }
+  for (let i = 0; i < a.overlays.length; i++) {
+    const x = a.overlays[i]
+    const y = b.overlays[i]
+    if (
+      x.id !== y.id ||
+      x.text !== y.text ||
+      x.startSec !== y.startSec ||
+      x.endSec !== y.endSec ||
+      x.yPercent !== y.yPercent ||
+      x.fontSize !== y.fontSize ||
+      x.color !== y.color ||
+      x.bgColor !== y.bgColor
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 export default function WrcStudioEditorPage() {
   // Adjustable Layout State
   const [activeTab, setActiveTab] = useState<SidebarTab | null>('media')
@@ -42,6 +119,10 @@ export default function WrcStudioEditorPage() {
   const [audioClips, setAudioClips] = useState<AudioClip[]>([])
   const [overlays, setOverlays] = useState<TextOverlay[]>([])
   const [selected, setSelected] = useState<SelectedItem>(null)
+
+  // Undo / Redo UI Flags
+  const [canUndo, setCanUndo] = useState(false)
+  const [canRedo, setCanRedo] = useState(false)
 
   // Master Transport & Render End
   const [sourceDim, setSourceDim] = useState({ w: 720, h: 1280 })
@@ -65,6 +146,18 @@ export default function WrcStudioEditorPage() {
   const [exportProgress, setExportProgress] = useState(0)
   const [timelineZoom, setTimelineZoom] = useState(1)
   const [statusMsg, setStatusMsg] = useState('Ready')
+
+  // Preview Viewport Zoom & Pan (non-destructive inspection)
+  const [previewZoom, setPreviewZoom] = useState(1)
+  const [previewPan, setPreviewPan] = useState({ x: 0, y: 0 })
+  const [isPanningPreview, setIsPanningPreview] = useState(false)
+  const previewStageRef = useRef<HTMLElement>(null)
+  const previewPanRef = useRef<{
+    startX: number
+    startY: number
+    origX: number
+    origY: number
+  } | null>(null)
 
   const exportDim = useMemo(
     () => computeExportDimensions(sourceDim, exportCfg.aspect, exportCfg.resolution),
@@ -99,12 +192,16 @@ export default function WrcStudioEditorPage() {
     return Math.max(naturalMediaEnd, renderEnd, maxAud, maxOv, 10)
   }, [naturalMediaEnd, renderEnd, audioClips, overlays])
 
-  // Refs (single synchronous source of truth for playhead & active state)
+  // Refs (single synchronous source of truth)
   const currentTimeRef = useRef<number>(0)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const loadedVideoSrcRef = useRef<string>('')
   const tracksContainerRef = useRef<HTMLDivElement>(null)
+
+  const undoStackRef = useRef<EditorSnapshot[]>([])
+  const redoStackRef = useRef<EditorSnapshot[]>([])
+  const dragStartSnapshotRef = useRef<EditorSnapshot | null>(null)
 
   const audioCtxRef = useRef<AudioContext | null>(null)
   const videoGainRef = useRef<GainNode | null>(null)
@@ -133,6 +230,7 @@ export default function WrcStudioEditorPage() {
     overlays,
     selected,
     renderEnd,
+    renderEndLocked,
     timelineTotal,
     isExporting,
     fitMode: exportCfg.fitMode,
@@ -144,10 +242,120 @@ export default function WrcStudioEditorPage() {
     overlays,
     selected,
     renderEnd,
+    renderEndLocked,
     timelineTotal,
     isExporting,
     fitMode: exportCfg.fitMode,
     videoMuted,
+  }
+
+  // Non-passive wheel listener on preview stage so browser zoom/scroll never hijacks
+  useEffect(() => {
+    const el = previewStageRef.current
+    if (!el) return
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const rect = el.getBoundingClientRect()
+      const cx = e.clientX - rect.left - rect.width / 2
+      const cy = e.clientY - rect.top - rect.height / 2
+
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15
+      setPreviewZoom((prevZoom) => {
+        const nextZoom = Math.min(5, Math.max(0.25, Number((prevZoom * factor).toFixed(3))))
+        if (Math.abs(nextZoom - 1) < 0.04) {
+          setPreviewPan({ x: 0, y: 0 })
+          return 1
+        }
+        const ratio = nextZoom / prevZoom
+        setPreviewPan((prevPan) => ({
+          x: Number((cx - (cx - prevPan.x) * ratio).toFixed(1)),
+          y: Number((cy - (cy - prevPan.y) * ratio).toFixed(1)),
+        }))
+        return nextZoom
+      })
+    }
+
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
+  // Undo / Redo Helpers
+  const takeSnapshot = (): EditorSnapshot =>
+    cloneSnapshot({
+      videoClips: stateRef.current.videoClips,
+      audioClips: stateRef.current.audioClips,
+      overlays: stateRef.current.overlays,
+      renderEnd: stateRef.current.renderEnd,
+      renderEndLocked: stateRef.current.renderEndLocked,
+    })
+
+  const syncHistoryFlags = () => {
+    setCanUndo(undoStackRef.current.length > 0)
+    setCanRedo(redoStackRef.current.length > 0)
+  }
+
+  const pushUndoSnapshot = (snap?: EditorSnapshot) => {
+    const entry = snap ? cloneSnapshot(snap) : takeSnapshot()
+    const top = undoStackRef.current[undoStackRef.current.length - 1]
+    if (top && snapshotsEqual(top, entry)) return
+    undoStackRef.current.push(entry)
+    if (undoStackRef.current.length > 60) {
+      undoStackRef.current.shift()
+    }
+    redoStackRef.current = []
+    syncHistoryFlags()
+  }
+
+  const applySnapshot = (snap: EditorSnapshot) => {
+    const cloned = cloneSnapshot(snap)
+    setVideoClips(cloned.videoClips)
+    setAudioClips(cloned.audioClips)
+    setOverlays(cloned.overlays)
+    setRenderEnd(cloned.renderEnd)
+    setRenderEndLocked(cloned.renderEndLocked)
+
+    stateRef.current.videoClips = cloned.videoClips
+    stateRef.current.audioClips = cloned.audioClips
+    stateRef.current.overlays = cloned.overlays
+    stateRef.current.renderEnd = cloned.renderEnd
+    stateRef.current.renderEndLocked = cloned.renderEndLocked
+
+    const sel = stateRef.current.selected
+    if (sel) {
+      const exists =
+        (sel.kind === 'video' && cloned.videoClips.some((c) => c.id === sel.id)) ||
+        (sel.kind === 'audio' && cloned.audioClips.some((c) => c.id === sel.id)) ||
+        (sel.kind === 'overlay' && cloned.overlays.some((o) => o.id === sel.id))
+      if (!exists) setSelected(null)
+    }
+
+    const cur = currentTimeRef.current
+    syncVideoElementToTime(cur, isPlayingRef.current)
+    if (isPlayingRef.current && audioCtxRef.current) {
+      playStartTimelineRef.current = cur
+      playStartAudioTimeRef.current = audioCtxRef.current.currentTime
+      const stopAt = cloned.renderEnd > 0 ? cloned.renderEnd : stateRef.current.timelineTotal
+      scheduleAudioFrom(cur, stopAt)
+    }
+  }
+
+  const undo = () => {
+    if (stateRef.current.isExporting || undoStackRef.current.length === 0) return
+    const prev = undoStackRef.current.pop()!
+    redoStackRef.current.push(takeSnapshot())
+    applySnapshot(prev)
+    syncHistoryFlags()
+    setStatusMsg('Undid last action')
+  }
+
+  const redo = () => {
+    if (stateRef.current.isExporting || redoStackRef.current.length === 0) return
+    const next = redoStackRef.current.pop()!
+    undoStackRef.current.push(takeSnapshot())
+    applySnapshot(next)
+    syncHistoryFlags()
+    setStatusMsg('Redid action')
   }
 
   const setPlayheadTime = (t: number) => {
@@ -291,7 +499,6 @@ export default function WrcStudioEditorPage() {
     }
   }
 
-  // Closure-safe seekTo using refs only
   const seekTo = (t: number) => {
     if (stateRef.current.isExporting) return
     const total = stateRef.current.timelineTotal
@@ -306,7 +513,6 @@ export default function WrcStudioEditorPage() {
     }
   }
 
-  // Closure-safe togglePlay using refs only
   const togglePlay = () => {
     const {
       isExporting: exporting,
@@ -410,7 +616,7 @@ export default function WrcStudioEditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Panel Resizing + Timeline Dragging (reads fresh refs only)
+  // Panel Resizing + Timeline Dragging
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       if (resizeRef.current) {
@@ -421,9 +627,9 @@ export default function WrcStudioEditorPage() {
           )
           setDrawerWidth(next)
         } else {
-          const maxH = Math.round(window.innerHeight * 0.75)
+          const maxH = Math.round(window.innerHeight * 0.82)
           const next = Math.max(
-            180,
+            150,
             Math.min(maxH, resizeRef.current.origH - (e.clientY - resizeRef.current.startY))
           )
           setTimelineHeight(next)
@@ -568,6 +774,13 @@ export default function WrcStudioEditorPage() {
       const finishedDrag = dragRef.current
       if (finishedDrag) {
         dragRef.current = null
+        if (finishedDrag.kind !== 'scrub' && dragStartSnapshotRef.current) {
+          const currentSnap = takeSnapshot()
+          if (!snapshotsEqual(dragStartSnapshotRef.current, currentSnap)) {
+            pushUndoSnapshot(dragStartSnapshotRef.current)
+          }
+          dragStartSnapshotRef.current = null
+        }
         if (
           finishedDrag.kind === 'scrub' &&
           isPlayingRef.current &&
@@ -591,11 +804,27 @@ export default function WrcStudioEditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (Space, S, E, Del, Ctrl/Cmd+Z, Ctrl/Cmd+Y, Ctrl/Cmd+Shift+Z)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA') return
+
+      const mod = e.ctrlKey || e.metaKey
+      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault()
+        undo()
+        return
+      }
+      if (
+        (mod && e.key.toLowerCase() === 'y') ||
+        (mod && e.shiftKey && e.key.toLowerCase() === 'z')
+      ) {
+        e.preventDefault()
+        redo()
+        return
+      }
+
       if (e.code === 'Space') {
         e.preventDefault()
         togglePlay()
@@ -604,6 +833,7 @@ export default function WrcStudioEditorPage() {
         splitAtPlayhead()
       } else if (e.key.toLowerCase() === 'e') {
         e.preventDefault()
+        pushUndoSnapshot()
         const nextEnd = Math.max(0.25, Number(currentTimeRef.current.toFixed(2)))
         setRenderEnd(nextEnd)
         setRenderEndLocked(true)
@@ -680,6 +910,7 @@ export default function WrcStudioEditorPage() {
   }
 
   const appendVideoToTimeline = (asset: MediaAsset) => {
+    pushUndoSnapshot()
     const dur = asset.duration > 0 ? asset.duration : 10
     if (stateRef.current.videoClips.length === 0 && asset.width && asset.height) {
       setSourceDim({ w: asset.width, h: asset.height })
@@ -710,6 +941,7 @@ export default function WrcStudioEditorPage() {
 
   const addAudioToTimeline = (asset: MediaAsset, track: AudioTrackType) => {
     if (!asset.audioBuffer || !asset.peaks) return
+    pushUndoSnapshot()
     const clip: AudioClip = {
       id: `${track}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       assetId: asset.id,
@@ -742,6 +974,7 @@ export default function WrcStudioEditorPage() {
         setStatusMsg('Move playhead inside the selected video clip to split it.')
         return
       }
+      pushUndoSnapshot()
       const sourceSplit = Number((clip.trimStart + (t - clip.timelineStart) * clip.speed).toFixed(2))
       const left: VideoClip = { ...clip, trimEnd: sourceSplit }
       const right: VideoClip = {
@@ -764,6 +997,7 @@ export default function WrcStudioEditorPage() {
         setStatusMsg('Move playhead inside the selected audio clip to split it.')
         return
       }
+      pushUndoSnapshot()
       const offset = Number((t - clip.timelineStart).toFixed(2))
       const left: AudioClip = { ...clip, trimEnd: Number((clip.trimStart + offset).toFixed(2)) }
       const right: AudioClip = {
@@ -784,6 +1018,7 @@ export default function WrcStudioEditorPage() {
     if (sel.kind === 'video') {
       const src = stateRef.current.videoClips.find((c) => c.id === sel.id)
       if (!src) return
+      pushUndoSnapshot()
       const copy: VideoClip = {
         ...src,
         id: `vclip_${Date.now()}_copy`,
@@ -794,6 +1029,7 @@ export default function WrcStudioEditorPage() {
     } else if (sel.kind === 'audio') {
       const src = stateRef.current.audioClips.find((c) => c.id === sel.id)
       if (!src) return
+      pushUndoSnapshot()
       const copy: AudioClip = {
         ...src,
         id: `${src.track}_${Date.now()}_copy`,
@@ -806,6 +1042,7 @@ export default function WrcStudioEditorPage() {
     } else if (sel.kind === 'overlay') {
       const src = stateRef.current.overlays.find((o) => o.id === sel.id)
       if (!src) return
+      pushUndoSnapshot()
       const span = src.endSec - src.startSec
       const copy: TextOverlay = {
         ...src,
@@ -821,6 +1058,7 @@ export default function WrcStudioEditorPage() {
   const deleteSelected = () => {
     const sel = stateRef.current.selected
     if (!sel) return
+    pushUndoSnapshot()
     if (sel.kind === 'video') {
       setVideoClips((prev) => prev.filter((c) => c.id !== sel.id))
     } else if (sel.kind === 'audio') {
@@ -846,6 +1084,7 @@ export default function WrcStudioEditorPage() {
       return
     }
 
+    pushUndoSnapshot()
     let cursor = clip.timelineStart
     const newClips: AudioClip[] = visibleSpeech.map((seg, idx) => {
       const piece: AudioClip = {
@@ -898,6 +1137,7 @@ export default function WrcStudioEditorPage() {
   }
 
   const addOverlay = () => {
+    pushUndoSnapshot()
     const id = `txt_${Date.now()}`
     const cur = currentTimeRef.current
     setOverlays((prev) => [
@@ -1247,6 +1487,7 @@ export default function WrcStudioEditorPage() {
                           max={1.5}
                           step={0.05}
                           value={selectedAudioClip.volume}
+                          onPointerDown={() => pushUndoSnapshot()}
                           onChange={(e) =>
                             setAudioClips((prev) =>
                               prev.map((c) =>
@@ -1269,6 +1510,7 @@ export default function WrcStudioEditorPage() {
                             max={5}
                             step={0.1}
                             value={selectedAudioClip.fadeIn}
+                            onFocus={() => pushUndoSnapshot()}
                             onChange={(e) =>
                               setAudioClips((prev) =>
                                 prev.map((c) =>
@@ -1289,6 +1531,7 @@ export default function WrcStudioEditorPage() {
                             max={5}
                             step={0.1}
                             value={selectedAudioClip.fadeOut}
+                            onFocus={() => pushUndoSnapshot()}
                             onChange={(e) =>
                               setAudioClips((prev) =>
                                 prev.map((c) =>
@@ -1365,6 +1608,7 @@ export default function WrcStudioEditorPage() {
                       <input
                         type="text"
                         value={selectedOverlay.text}
+                        onFocus={() => pushUndoSnapshot()}
                         onChange={(e) =>
                           setOverlays((prev) =>
                             prev.map((o) =>
@@ -1381,6 +1625,7 @@ export default function WrcStudioEditorPage() {
                           min={8}
                           max={92}
                           value={selectedOverlay.yPercent}
+                          onPointerDown={() => pushUndoSnapshot()}
                           onChange={(e) =>
                             setOverlays((prev) =>
                               prev.map((o) =>
@@ -1400,6 +1645,7 @@ export default function WrcStudioEditorPage() {
                           min={18}
                           max={72}
                           value={selectedOverlay.fontSize}
+                          onPointerDown={() => pushUndoSnapshot()}
                           onChange={(e) =>
                             setOverlays((prev) =>
                               prev.map((o) =>
@@ -1486,13 +1732,14 @@ export default function WrcStudioEditorPage() {
                           {[0.75, 1, 1.15, 1.25].map((sp) => (
                             <button
                               key={sp}
-                              onClick={() =>
+                              onClick={() => {
+                                pushUndoSnapshot()
                                 setVideoClips((prev) =>
                                   prev.map((c) =>
                                     c.id === selectedVideoClip.id ? { ...c, speed: sp } : c
                                   )
                                 )
-                              }
+                              }}
                               style={{
                                 backgroundColor: selectedVideoClip.speed === sp ? '#0f172a' : '#ffffff',
                                 color: selectedVideoClip.speed === sp ? '#ffffff' : '#334155',
@@ -1518,6 +1765,7 @@ export default function WrcStudioEditorPage() {
                         min={0.25}
                         step={0.1}
                         value={renderEnd}
+                        onFocus={() => pushUndoSnapshot()}
                         onChange={(e) => {
                           const v = Math.max(0.25, parseFloat(e.target.value) || 1)
                           setRenderEnd(Number(v.toFixed(2)))
@@ -1527,6 +1775,7 @@ export default function WrcStudioEditorPage() {
                       />
                       <button
                         onClick={() => {
+                          pushUndoSnapshot()
                           setRenderEndLocked(false)
                           if (naturalMediaEnd > 0) setRenderEnd(naturalMediaEnd)
                         }}
@@ -1552,12 +1801,48 @@ export default function WrcStudioEditorPage() {
           </>
         )}
 
-        {/* CENTER LIGHT-GRAY PREVIEW STAGE */}
+        {/* CENTER LIGHT-GRAY PREVIEW STAGE (Scroll Wheel Zoom + Drag Pan) */}
         <main
-          style={{ backgroundColor: '#f1f5f9' }}
+          ref={previewStageRef}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return
+            e.currentTarget.setPointerCapture(e.pointerId)
+            setIsPanningPreview(true)
+            previewPanRef.current = {
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: previewPan.x,
+              origY: previewPan.y,
+            }
+          }}
+          onPointerMove={(e) => {
+            if (!previewPanRef.current) return
+            setPreviewPan({
+              x: previewPanRef.current.origX + (e.clientX - previewPanRef.current.startX),
+              y: previewPanRef.current.origY + (e.clientY - previewPanRef.current.startY),
+            })
+          }}
+          onPointerUp={() => {
+            previewPanRef.current = null
+            setIsPanningPreview(false)
+          }}
+          onPointerCancel={() => {
+            previewPanRef.current = null
+            setIsPanningPreview(false)
+          }}
+          onDoubleClick={() => {
+            setPreviewZoom(1)
+            setPreviewPan({ x: 0, y: 0 })
+          }}
+          style={{
+            backgroundColor: '#f1f5f9',
+            cursor: isPanningPreview ? 'grabbing' : previewZoom > 1 ? 'grab' : 'default',
+          }}
           className="flex-1 flex items-center justify-center p-4 min-h-0 min-w-0 relative overflow-hidden"
         >
+          {/* Top-Left Aspect Ratio Pill */}
           <div
+            onPointerDown={(e) => e.stopPropagation()}
             style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0' }}
             className="absolute top-3 left-3 shadow-2xs rounded-lg p-1 text-[10px] font-bold z-10"
           >
@@ -1579,13 +1864,56 @@ export default function WrcStudioEditorPage() {
             </button>
           </div>
 
+          {/* Top-Right Preview Zoom Indicator & Fit Reset Pill */}
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0' }}
+            className="absolute top-3 right-3 shadow-2xs rounded-lg p-1 flex items-center gap-1 text-[10px] font-bold z-10"
+          >
+            <button
+              onClick={() => setPreviewZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}
+              className="px-1.5 py-0.5 rounded hover:bg-slate-100 text-slate-700"
+              title="Zoom Out"
+            >
+              −
+            </button>
+            <span className="px-1.5 font-mono text-slate-800">
+              {Math.round(previewZoom * 100)}%
+            </span>
+            <button
+              onClick={() => setPreviewZoom((z) => Math.min(5, Number((z + 0.25).toFixed(2))))}
+              className="px-1.5 py-0.5 rounded hover:bg-slate-100 text-slate-700"
+              title="Zoom In"
+            >
+              +
+            </button>
+            {(previewZoom !== 1 || previewPan.x !== 0 || previewPan.y !== 0) && (
+              <button
+                onClick={() => {
+                  setPreviewZoom(1)
+                  setPreviewPan({ x: 0, y: 0 })
+                }}
+                className="ml-0.5 px-2 py-0.5 rounded bg-slate-900 text-white hover:bg-slate-700"
+                title="Reset View (Double-click stage)"
+              >
+                Fit
+              </button>
+            )}
+          </div>
+
           {videoClips.length === 0 && audioClips.length === 0 ? (
-            <div className="text-center space-y-1.5 text-slate-400">
+            <div className="text-center space-y-1.5 text-slate-400 pointer-events-none">
               <div className="text-sm font-bold text-slate-700">No Media on Timeline</div>
               <div className="text-xs">Upload a vertical or landscape video from the Media panel on the left.</div>
             </div>
           ) : (
-            <div className="w-full h-full flex items-center justify-center min-h-0 min-w-0">
+            <div
+              style={{
+                transform: `translate(${previewPan.x}px, ${previewPan.y}px) scale(${previewZoom})`,
+                transformOrigin: 'center center',
+              }}
+              className="w-full h-full flex items-center justify-center min-h-0 min-w-0 pointer-events-none"
+            >
               <canvas
                 ref={canvasRef}
                 width={exportDim.w}
@@ -1598,7 +1926,7 @@ export default function WrcStudioEditorPage() {
         </main>
       </div>
 
-      {/* CapCut-Style Cyan Resizable Timeline Divider */}
+      {/* CapCut-Style Magnetic Timeline Resizer (24px invisible hit-zone + hover indicator) */}
       <div
         onPointerDown={(e) => {
           e.preventDefault()
@@ -1606,12 +1934,51 @@ export default function WrcStudioEditorPage() {
           resizeRef.current = { kind: 'timeline', startY: e.clientY, origH: timelineHeight }
         }}
         onDoubleClick={() =>
-          setTimelineHeight((h) => (h < 360 ? Math.round(window.innerHeight * 0.52) : 280))
+          setTimelineHeight((h) => (h < 380 ? Math.round(window.innerHeight * 0.55) : 280))
         }
-        title="Drag up or down to resize timeline (Double-click to expand/reset)"
-        className="h-2.5 bg-white border-t-2 border-cyan-400 hover:border-cyan-500 cursor-row-resize flex items-center justify-center shrink-0 touch-none group transition"
+        title="Drag up/down to resize timeline • Double-click to expand/collapse"
+        style={{
+          position: 'relative',
+          height: 6,
+          backgroundColor: '#f1f5f9',
+          borderTop: '2px solid #22d3ee',
+          cursor: 'ns-resize',
+          flexShrink: 0,
+          zIndex: 45,
+          touchAction: 'none',
+        }}
+        className="group hover:border-cyan-500 transition-colors"
       >
-        <div className="w-12 h-1 rounded-full bg-slate-300 group-hover:bg-cyan-500 transition" />
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            top: -10,
+            bottom: -10,
+            cursor: 'ns-resize',
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            left: '50%',
+            top: '50%',
+            transform: 'translate(-50%, -50%)',
+            backgroundColor: '#ffffff',
+            border: '1px solid #cbd5e1',
+            borderRadius: 9999,
+            padding: '1px 10px',
+            fontSize: 9,
+            fontWeight: 800,
+            color: '#475569',
+            boxShadow: '0 1px 3px rgba(0,0,0,0.12)',
+            pointerEvents: 'none',
+          }}
+          className="opacity-75 group-hover:opacity-100 group-hover:border-cyan-500 group-hover:text-cyan-700 transition"
+        >
+          ⬍ Resize
+        </div>
       </div>
 
       {/* BOTTOM WHITE TIMELINE */}
@@ -1622,6 +1989,10 @@ export default function WrcStudioEditorPage() {
         renderEnd={renderEnd}
         isPlaying={isPlaying}
         isExporting={isExporting}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={undo}
+        onRedo={redo}
         videoClips={videoClips}
         audioClips={audioClips}
         overlays={overlays}
@@ -1644,12 +2015,16 @@ export default function WrcStudioEditorPage() {
         onAutoCutSilence={autoCutSilence}
         onJumpSpeech={jumpSpeech}
         onSetRenderEndAtPlayhead={() => {
+          pushUndoSnapshot()
           const next = Math.max(0.25, Number(currentTimeRef.current.toFixed(2)))
           setRenderEnd(next)
           setRenderEndLocked(true)
           setStatusMsg(`Final video end set to ${formatTime(next)}`)
         }}
         onStartDrag={(a) => {
+          if (a.kind !== 'scrub') {
+            dragStartSnapshotRef.current = takeSnapshot()
+          }
           dragRef.current = a
         }}
         tracksContainerRef={tracksContainerRef}

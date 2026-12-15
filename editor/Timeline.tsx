@@ -18,6 +18,10 @@ interface TimelineProps {
   renderEnd: number
   isPlaying: boolean
   isExporting: boolean
+  canUndo: boolean
+  canRedo: boolean
+  onUndo: () => void
+  onRedo: () => void
   videoClips: VideoClip[]
   audioClips: AudioClip[]
   overlays: TextOverlay[]
@@ -85,6 +89,10 @@ export function Timeline(props: TimelineProps) {
     renderEnd,
     isPlaying,
     isExporting,
+    canUndo,
+    canRedo,
+    onUndo,
+    onRedo,
     videoClips,
     audioClips,
     overlays,
@@ -152,6 +160,44 @@ export function Timeline(props: TimelineProps) {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {/* Undo / Redo Buttons */}
+          <button
+            disabled={!canUndo || isExporting}
+            onClick={onUndo}
+            title="Undo (Ctrl+Z)"
+            style={{
+              padding: '4px 8px',
+              borderRadius: 6,
+              backgroundColor: '#f8fafc',
+              color: canUndo ? '#0f172a' : '#cbd5e1',
+              border: '1px solid #e2e8f0',
+              fontSize: 11,
+              fontWeight: 800,
+              cursor: canUndo && !isExporting ? 'pointer' : 'not-allowed',
+            }}
+          >
+            ↶ Undo
+          </button>
+          <button
+            disabled={!canRedo || isExporting}
+            onClick={onRedo}
+            title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
+            style={{
+              padding: '4px 8px',
+              borderRadius: 6,
+              backgroundColor: '#f8fafc',
+              color: canRedo ? '#0f172a' : '#cbd5e1',
+              border: '1px solid #e2e8f0',
+              fontSize: 11,
+              fontWeight: 800,
+              cursor: canRedo && !isExporting ? 'pointer' : 'not-allowed',
+            }}
+          >
+            ↷ Redo
+          </button>
+
+          <div style={{ width: 1, height: 16, backgroundColor: '#e2e8f0', margin: '0 2px' }} />
+
           <button
             disabled={!canSplit || isExporting}
             onClick={onSplitAtPlayhead}
