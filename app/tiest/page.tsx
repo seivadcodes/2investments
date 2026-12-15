@@ -4,22 +4,15 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { BoxerRig, AnimState } from '../../boxing/types'
-import { PARTICIPANTS, Participant } from '../../boxing/characters'
+import { PARTICIPANTS } from '../../boxing/characters'
 import { buildBoxer } from '../../boxing/buildBoxer'
 import {
   createFootPinState,
   enforceFloorContact,
   FootPinState,
   pinStanceFootAndGround,
-  solveArmPoleIK,
 } from '../../boxing/ik'
-import {
-  applyBoxerPose,
-  applyKnockdownFallPose,
-  ballisticPunchCurve,
-  coilCurve,
-  kineticPhase,
-} from '../../boxing/animations'
+import { applyBoxerPose, applyKnockdownFallPose } from '../../boxing/animations'
 import {
   CAMERA_OPTIONS,
   CameraMode,
@@ -33,10 +26,12 @@ const CANVAS_Y = 0.25
 const FLOOR_SURFACE_Y = CANVAS_Y + 0.02
 const ARENA_RADIUS = 4.5
 const RING_WALK_LIMIT = 3.1
-const STORAGE_CHARS_KEY = 'wrc_mixamo_saved_characters_v1'
 
-type StrikeLimb = 'leftFist' | 'rightFist' | 'leftFoot' | 'rightFoot'
+const IDB_DB_NAME = 'wrc_mixamo_arena_db_v1'
+const IDB_STORE_NAME = 'fbx_characters'
+
 type StanceFoot = 'left' | 'right' | 'none'
+type StrikeLimb = 'leftFist' | 'rightFist' | 'leftFoot' | 'rightFoot'
 
 interface Vec3 {
   x: number
@@ -62,20 +57,31 @@ interface PoseData {
   rightAnkleX: number
 }
 
-interface Keyframe {
+interface SavedKeyframe {
   u: number
   stanceFoot: StanceFoot
   pose: PoseData
 }
 
-interface CustomMoveClip {
-  id: string
-  name: string
+export interface SavedAnimationClip {
+  moveName: string
+  category?: string
+  tags?: string[]
   durationSec: number
   impactU: number
   strikeLimb: StrikeLimb
-  damage: number
-  keyframes: Keyframe[]
+  targetDistanceM?: number
+  dummyDown?: boolean
+  keyframes: SavedKeyframe[]
+}
+
+interface StoredCharacterRecord {
+  id: string
+  name: string
+  fileName: string
+  heightM: number
+  savedAt: number
+  buffer: ArrayBuffer
 }
 
 interface SavedCharacterMeta {
@@ -83,81 +89,14 @@ interface SavedCharacterMeta {
   name: string
   fileName: string
   heightM: number
-  matchedBones: string[]
-  missingBones: string[]
-  hasEmbeddedClip: boolean
   savedAt: number
 }
 
 interface LoadedCharacterRuntime extends SavedCharacterMeta {
   object: THREE.Object3D
-  mixer: THREE.AnimationMixer | null
-  bones: Partial<Record<MixamoBoneKey, THREE.Object3D>>
-  restQuats: Partial<Record<MixamoBoneKey, THREE.Quaternion>>
-  restHipsPos: THREE.Vector3
-  hipsScale: number
 }
-
-type MixamoBoneKey =
-  | 'hips'
-  | 'spine'
-  | 'chest'
-  | 'neck'
-  | 'head'
-  | 'leftShoulder'
-  | 'leftArm'
-  | 'leftForeArm'
-  | 'leftHand'
-  | 'rightShoulder'
-  | 'rightArm'
-  | 'rightForeArm'
-  | 'rightHand'
-  | 'leftUpLeg'
-  | 'leftLeg'
-  | 'leftFoot'
-  | 'rightUpLeg'
-  | 'rightLeg'
-  | 'rightFoot'
-
-const MIXAMO_BONE_SUFFIXES: Record<MixamoBoneKey, string> = {
-  hips: 'Hips',
-  spine: 'Spine',
-  chest: 'Spine2',
-  neck: 'Neck',
-  head: 'Head',
-  leftShoulder: 'LeftShoulder',
-  leftArm: 'LeftArm',
-  leftForeArm: 'LeftForeArm',
-  leftHand: 'LeftHand',
-  rightShoulder: 'RightShoulder',
-  rightArm: 'RightArm',
-  rightForeArm: 'RightForeArm',
-  rightHand: 'RightHand',
-  leftUpLeg: 'LeftUpLeg',
-  leftLeg: 'LeftLeg',
-  leftFoot: 'LeftFoot',
-  rightUpLeg: 'RightUpLeg',
-  rightLeg: 'RightLeg',
-  rightFoot: 'RightFoot',
-}
-
-const REQUIRED_TEST_BONES: MixamoBoneKey[] = [
-  'hips',
-  'spine',
-  'chest',
-  'neck',
-  'leftArm',
-  'leftForeArm',
-  'rightArm',
-  'rightForeArm',
-  'leftUpLeg',
-  'leftLeg',
-  'rightUpLeg',
-  'rightLeg',
-]
 
 interface FighterRuntime {
-  id: string
   name: string
   rig: BoxerRig
   customChar: LoadedCharacterRuntime | null
@@ -169,106 +108,115 @@ interface FighterRuntime {
   posZ: number
   facingYaw: number
   animState: AnimState
-  activeCustomMove: CustomMoveClip | null
+  activeSavedMove: SavedAnimationClip | null
   moveElapsed: number
   hasDealtImpact: boolean
   knockedDown: boolean
   koProgress: number
   aiCooldown: number
-  lastPose: PoseData
 }
-
-const DEFAULT_BUILT_IN_MOVES: AnimState[] = [
-  'power_jab',
-  'jab_cross',
-  'combo_123',
-  'combo_body_head',
-  'overhand_right',
-  'body_hook',
-  'uppercut',
-  'roundhouse_kick',
-  'front_kick',
-  'low_sweep',
-  'gut_punch',
-  'slip_hook',
-  'check_hook',
-]
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 
-function defaultIdlePose(): PoseData {
-  return {
-    hipPos: { x: 0, y: 0.94, z: 0 },
-    hips: { x: 0.04, y: -0.36, z: 0 },
-    lowerSpine: { x: 0.04, y: 0.05, z: 0 },
-    chest: { x: 0.06, y: 0.09, z: 0 },
-    neck: { x: -0.14, y: 0.22, z: 0 },
-    leftShoulder: { x: -0.92, y: 0.14, z: 0.11 },
-    leftElbowX: -1.52,
-    rightShoulder: { x: -0.76, y: -0.06, z: -0.11 },
-    rightElbowX: -2.16,
-    leftHip: { x: -0.32, y: -0.1, z: -0.09 },
-    leftKneeX: 0.36,
-    leftAnkleX: -0.08,
-    rightHip: { x: 0.28, y: 0.22, z: 0.09 },
-    rightKneeX: 0.44,
-    rightAnkleX: -0.66,
-  }
+function openCharacterDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !('indexedDB' in window)) {
+      reject(new Error('IndexedDB unavailable'))
+      return
+    }
+    const req = window.indexedDB.open(IDB_DB_NAME, 1)
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+        db.createObjectStore(IDB_STORE_NAME, { keyPath: 'id' })
+      }
+    }
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
 }
 
-function samplePoseFromRig(rig: BoxerRig): PoseData {
+async function idbPutCharacter(record: StoredCharacterRecord): Promise<void> {
+  const db = await openCharacterDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE_NAME, 'readwrite')
+    tx.objectStore(IDB_STORE_NAME).put(record)
+    tx.oncomplete = () => {
+      db.close()
+      resolve()
+    }
+    tx.onerror = () => {
+      db.close()
+      reject(tx.error)
+    }
+  })
+}
+
+async function idbGetAllCharacters(): Promise<StoredCharacterRecord[]> {
+  const db = await openCharacterDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE_NAME, 'readonly')
+    const req = tx.objectStore(IDB_STORE_NAME).getAll()
+    req.onsuccess = () => {
+      const rows = Array.isArray(req.result) ? (req.result as StoredCharacterRecord[]) : []
+      rows.sort((a, b) => b.savedAt - a.savedAt)
+      db.close()
+      resolve(rows)
+    }
+    req.onerror = () => {
+      db.close()
+      reject(req.error)
+    }
+  })
+}
+
+async function idbDeleteCharacter(id: string): Promise<void> {
+  const db = await openCharacterDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE_NAME, 'readwrite')
+    tx.objectStore(IDB_STORE_NAME).delete(id)
+    tx.oncomplete = () => {
+      db.close()
+      resolve()
+    }
+    tx.onerror = () => {
+      db.close()
+      reject(tx.error)
+    }
+  })
+}
+
+function normalizeClip(raw: unknown, fallbackName = 'saved_move'): SavedAnimationClip | null {
+  if (!raw || typeof raw !== 'object') return null
+  const obj = raw as Record<string, unknown>
+  const keyframes = Array.isArray(obj.keyframes) ? (obj.keyframes as SavedKeyframe[]) : []
+  const moveName =
+    typeof obj.moveName === 'string' && obj.moveName.trim()
+      ? obj.moveName.trim()
+      : fallbackName
+
+  const strikeLimb: StrikeLimb =
+    obj.strikeLimb === 'leftFist' ||
+    obj.strikeLimb === 'rightFist' ||
+    obj.strikeLimb === 'leftFoot' ||
+    obj.strikeLimb === 'rightFoot'
+      ? obj.strikeLimb
+      : 'leftFist'
+
   return {
-    hipPos: {
-      x: round3(rig.hips.position.x),
-      y: round3(rig.hips.position.y),
-      z: round3(rig.hips.position.z),
-    },
-    hips: {
-      x: round3(rig.hips.rotation.x),
-      y: round3(rig.hips.rotation.y),
-      z: round3(rig.hips.rotation.z),
-    },
-    lowerSpine: {
-      x: round3(rig.lowerSpine.rotation.x),
-      y: round3(rig.lowerSpine.rotation.y),
-      z: round3(rig.lowerSpine.rotation.z),
-    },
-    chest: {
-      x: round3(rig.chest.rotation.x),
-      y: round3(rig.chest.rotation.y),
-      z: round3(rig.chest.rotation.z),
-    },
-    neck: {
-      x: round3(rig.neck.rotation.x),
-      y: round3(rig.neck.rotation.y),
-      z: round3(rig.neck.rotation.z),
-    },
-    leftShoulder: {
-      x: round3(rig.leftShoulder.rotation.x),
-      y: round3(rig.leftShoulder.rotation.y),
-      z: round3(rig.leftShoulder.rotation.z),
-    },
-    leftElbowX: round3(rig.leftElbow.rotation.x),
-    rightShoulder: {
-      x: round3(rig.rightShoulder.rotation.x),
-      y: round3(rig.rightShoulder.rotation.y),
-      z: round3(rig.rightShoulder.rotation.z),
-    },
-    rightElbowX: round3(rig.rightElbow.rotation.x),
-    leftHip: {
-      x: round3(rig.leftHip.rotation.x),
-      y: round3(rig.leftHip.rotation.y),
-      z: round3(rig.leftHip.rotation.z),
-    },
-    leftKneeX: round3(rig.leftKnee.rotation.x),
-    leftAnkleX: round3(rig.leftAnkle.rotation.x),
-    rightHip: {
-      x: round3(rig.rightHip.rotation.x),
-      y: round3(rig.rightHip.rotation.y),
-      z: round3(rig.rightHip.rotation.z),
-    },
-    rightKneeX: round3(rig.rightKnee.rotation.x),
-    rightAnkleX: round3(rig.rightAnkle.rotation.x),
+    moveName,
+    category: typeof obj.category === 'string' ? obj.category : 'strike',
+    tags: Array.isArray(obj.tags) ? (obj.tags as string[]) : [],
+    durationSec: Number(obj.durationSec) > 0 ? Number(obj.durationSec) : 0.8,
+    impactU:
+      typeof obj.impactU === 'number' && !Number.isNaN(obj.impactU)
+        ? Math.max(0, Math.min(1, obj.impactU))
+        : 0.5,
+    strikeLimb,
+    targetDistanceM:
+      typeof obj.targetDistanceM === 'number' ? obj.targetDistanceM : 1.2,
+    dummyDown: Boolean(obj.dummyDown),
+    keyframes,
   }
 }
 
@@ -298,572 +246,110 @@ function applyPoseDataToRig(rig: BoxerRig, p: PoseData) {
   rig.rightAnkle.rotation.set(p.rightAnkleX, 0, 0)
 }
 
-/**
- * Mirrors retargeted PoseData onto a Mixamo humanoid character's bones so you can test
- * compatibility and motion fidelity directly on your uploaded Mixamo character.
- */
-const _tmpEuler = new THREE.Euler()
-const _tmpQuat = new THREE.Quaternion()
-
-function applyPoseToCustomMixamoCharacter(
-  custom: LoadedCharacterRuntime,
-  pose: PoseData,
-  mirrorX = false
-) {
-  const sx = mirrorX ? -1 : 1
-  const applyLocalEuler = (
-    key: MixamoBoneKey,
-    rx: number,
-    ry: number,
-    rz: number,
-    weight = 0.85
-  ) => {
-    const bone = custom.bones[key]
-    const rest = custom.restQuats[key]
-    if (!bone || !rest) return
-    _tmpEuler.set(rx * sx, ry * sx, rz * sx, 'XYZ')
-    _tmpQuat.setFromEuler(_tmpEuler)
-    bone.quaternion.copy(rest).multiply(_tmpQuat)
-    if (weight < 1) {
-      bone.quaternion.slerp(rest, 1 - weight)
-    }
-  }
-
-  const hipsBone = custom.bones.hips
-  if (hipsBone) {
-    hipsBone.position.set(
-      custom.restHipsPos.x + pose.hipPos.x * custom.hipsScale * sx,
-      custom.restHipsPos.y + (pose.hipPos.y - 0.94) * custom.hipsScale,
-      custom.restHipsPos.z + pose.hipPos.z * custom.hipsScale
-    )
-    applyLocalEuler('hips', pose.hips.x, pose.hips.y, pose.hips.z, 0.9)
-  }
-
-  applyLocalEuler('spine', pose.lowerSpine.x, pose.lowerSpine.y, pose.lowerSpine.z, 0.85)
-  applyLocalEuler('chest', pose.chest.x, pose.chest.y, pose.chest.z, 0.85)
-  applyLocalEuler('neck', pose.neck.x, pose.neck.y, pose.neck.z, 0.8)
-
-  // Mixamo arm bones hang down (-Y in T-pose/A-pose), so map rig rotations into Mixamo local space
-  applyLocalEuler('leftArm', -pose.leftShoulder.z, pose.leftShoulder.y, -pose.leftShoulder.x, 0.75)
-  applyLocalEuler('leftForeArm', 0, Math.abs(pose.leftElbowX) * 0.75, 0, 0.8)
-
-  applyLocalEuler('rightArm', -pose.rightShoulder.z, pose.rightShoulder.y, -pose.rightShoulder.x, 0.75)
-  applyLocalEuler('rightForeArm', 0, -Math.abs(pose.rightElbowX) * 0.75, 0, 0.8)
-
-  applyLocalEuler('leftUpLeg', -pose.leftHip.x, pose.leftHip.y, -pose.leftHip.z, 0.75)
-  applyLocalEuler('leftLeg', -Math.abs(pose.leftKneeX) * 0.8, 0, 0, 0.8)
-  applyLocalEuler('leftFoot', -pose.leftAnkleX * 0.6, 0, 0, 0.7)
-
-  applyLocalEuler('rightUpLeg', -pose.rightHip.x, pose.rightHip.y, -pose.rightHip.z, 0.75)
-  applyLocalEuler('rightLeg', -Math.abs(pose.rightKneeX) * 0.8, 0, 0, 0.8)
-  applyLocalEuler('rightFoot', -pose.rightAnkleX * 0.6, 0, 0, 0.7)
-}
-
-function solveLegPoleIK(
-  hip: THREE.Object3D,
-  knee: THREE.Object3D,
-  worldAnkleTarget: THREE.Vector3,
-  worldKneePoleTarget: THREE.Vector3,
-  len1: number,
-  len2: number
-) {
-  if (!hip.parent) return
-  hip.parent.updateMatrixWorld(true)
-
-  const localTarget = hip.parent.worldToLocal(worldAnkleTarget.clone())
-  const localPole = hip.parent.worldToLocal(worldKneePoleTarget.clone())
-
-  const rootPos = hip.position
-  const toTarget = localTarget.sub(rootPos)
-  const rawDist = toTarget.length()
-  if (rawDist < 0.0001) return
-
-  const maxReach = (len1 + len2) * 0.992
-  const minReach = Math.abs(len1 - len2) + 0.02
-  const d = THREE.MathUtils.clamp(rawDist, minReach, maxReach)
-  const targetDir = toTarget.divideScalar(rawDist)
-
-  const cosAlpha = THREE.MathUtils.clamp(
-    (len1 * len1 + d * d - len2 * len2) / (2 * len1 * d),
-    -1,
-    1
-  )
-  const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha))
-
-  const cosBeta = THREE.MathUtils.clamp(
-    (len1 * len1 + len2 * len2 - d * d) / (2 * len1 * len2),
-    -1,
-    1
-  )
-  const beta = Math.acos(cosBeta)
-
-  const toPole = localPole.sub(rootPos)
-  const bendDir = toPole.addScaledVector(targetDir, -toPole.dot(targetDir))
-  if (bendDir.lengthSq() < 1e-4) {
-    bendDir.set(0, 0, 1)
-    bendDir.addScaledVector(targetDir, -bendDir.dot(targetDir))
-  }
-  bendDir.normalize()
-
-  const upperDir = targetDir
-    .clone()
-    .multiplyScalar(cosAlpha)
-    .addScaledVector(bendDir, sinAlpha)
-    .normalize()
-
-  const yAxis = upperDir.clone().negate()
-  const xAxis = new THREE.Vector3().crossVectors(bendDir, upperDir)
-  if (xAxis.lengthSq() < 1e-6) xAxis.set(1, 0, 0)
-  else xAxis.normalize()
-  const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize()
-
-  const rotMat = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis)
-  hip.quaternion.setFromRotationMatrix(rotMat)
-  knee.rotation.set(Math.PI - beta, 0, 0)
-}
-
-function solveExactAnkleX(knee: THREE.Object3D, targetWorldPitch = 0): number {
-  knee.updateMatrixWorld(true)
-  const q = new THREE.Quaternion()
-  knee.getWorldQuaternion(q)
-  const kneeYWorld = new THREE.Vector3(0, 1, 0).applyQuaternion(q)
-  const kneeZWorld = new THREE.Vector3(0, 0, 1).applyQuaternion(q)
-  const A = kneeZWorld.y
-  const B = -kneeYWorld.y
-  const R = Math.hypot(A, B)
-  if (R < 1e-5) return 0
-  const sinTarget = THREE.MathUtils.clamp(Math.sin(targetWorldPitch), -R * 0.99, R * 0.99)
-  const phi = Math.atan2(B, A)
-  const ax = phi + Math.acos(sinTarget / R)
-  const wrapped = Math.atan2(Math.sin(ax), Math.cos(ax))
-  return round3(THREE.MathUtils.clamp(wrapped, -1.1, 0.9))
-}
-
-function solveLocalEulerToward(
-  bone: THREE.Object3D,
-  restChildPos: THREE.Vector3,
-  targetWorldDir: THREE.Vector3
-): Vec3 {
-  const parent = bone.parent
-  if (!parent || restChildPos.lengthSq() < 1e-6 || targetWorldDir.lengthSq() < 1e-6) {
-    return { x: 0, y: 0, z: 0 }
-  }
-  const parentWorldQuat = new THREE.Quaternion()
-  parent.getWorldQuaternion(parentWorldQuat)
-  const localRestDir = restChildPos.clone().normalize()
-  const localTargetDir = targetWorldDir
-    .clone()
-    .normalize()
-    .applyQuaternion(parentWorldQuat.clone().invert())
-    .normalize()
-  const q = new THREE.Quaternion().setFromUnitVectors(localRestDir, localTargetDir)
-  const e = new THREE.Euler().setFromQuaternion(q, 'XYZ')
-  return { x: round3(e.x), y: round3(e.y), z: round3(e.z) }
-}
-
-async function parseMixamoMoveFbx(
-  file: File,
-  rig: BoxerRig,
-  maxTravelM = 1.65
-): Promise<CustomMoveClip> {
-  const buffer = await file.arrayBuffer()
-  const fbx = new FBXLoader().parse(buffer, '')
-  const clip = fbx.animations[0]
-  if (!clip) {
-    throw new Error('No animation clip inside FBX.')
-  }
-
-  const allNodes: THREE.Object3D[] = []
-  fbx.traverse((obj) => allNodes.push(obj))
-
-  const getWorldPos = (boneName: string): THREE.Vector3 | null => {
-    const pattern = new RegExp(`(?:^|:|mixamorig\\d*)${boneName}$`)
-    const node = allNodes.find((o) => pattern.test(o.name))
-    if (!node) return null
-    const v = new THREE.Vector3()
-    node.getWorldPosition(v)
-    return v
-  }
-
-  const prevPos = rig.root.position.clone()
-  const prevRot = rig.root.rotation.clone()
-  rig.root.position.set(0, 0, 0)
-  rig.root.rotation.set(0, 0, 0)
-
-  const mixer = new THREE.AnimationMixer(fbx)
-  const action = mixer.clipAction(clip)
-  action.setLoop(THREE.LoopOnce, 1)
-  action.clampWhenFinished = true
-  action.play()
-  mixer.setTime(0)
-  fbx.updateMatrixWorld(true)
-
-  const mHips0 = getWorldPos('Hips') ?? new THREE.Vector3(0, 94, 0)
-  const mLUpleg0 = getWorldPos('LeftUpLeg') ?? new THREE.Vector3(10, 90, 0)
-  const mRUpleg0 = getWorldPos('RightUpLeg') ?? new THREE.Vector3(-10, 90, 0)
-  const mLFoot0 = getWorldPos('LeftFoot') ?? new THREE.Vector3(10, 5, 0)
-  const mRFoot0 = getWorldPos('RightFoot') ?? new THREE.Vector3(-10, 5, 0)
-  const mLToe0 = getWorldPos('LeftToeBase')
-  const mRToe0 = getWorldPos('RightToeBase')
-
-  const mFloorY = Math.min(
-    mLFoot0.y,
-    mRFoot0.y,
-    mLToe0 ? mLToe0.y : Infinity,
-    mRToe0 ? mRToe0.y : Infinity
-  )
-  const scale =
-    (rig.archetype.thighLen + rig.archetype.shinLen) / Math.max(0.01, mHips0.y - mFloorY)
-
-  const right0 = mRUpleg0.clone().sub(mLUpleg0)
-  right0.y = 0
-  if (right0.lengthSq() < 1e-6) right0.set(-1, 0, 0)
-  right0.normalize()
-  const fwd0 = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), right0).normalize()
-  const yaw0 = Math.atan2(fwd0.x, fwd0.z)
-  const cosY = Math.cos(-yaw0)
-  const sinY = Math.sin(-yaw0)
-
-  const toRigSpace = (v: THREE.Vector3): THREE.Vector3 => {
-    const dx = v.x - mHips0.x
-    const dy = v.y - mFloorY
-    const dz = v.z - mHips0.z
-    const ax = dx * cosY + dz * sinY
-    const az = -dx * sinY + dz * cosY
-    return new THREE.Vector3(-ax * scale, dy * scale, az * scale)
-  }
-
-  const calcFootSlope = (ankle: THREE.Vector3 | null, toe: THREE.Vector3 | null) => {
-    if (!ankle || !toe) return -0.45
-    const a = toRigSpace(ankle)
-    const t = toRigSpace(toe)
-    const d = t.sub(a)
-    return Math.atan2(d.y, Math.max(0.02, Math.hypot(d.x, d.z)))
-  }
-
-  const restLeftAnkleY = toRigSpace(mLFoot0).y
-  const restRightAnkleY = toRigSpace(mRFoot0).y
-  const restLeftFootSlope = calcFootSlope(mLFoot0, mLToe0)
-  const restRightFootSlope = calcFootSlope(mRFoot0, mRToe0)
-
-  const boxerUpperArm = rig.archetype.upperArmLen
-  const boxerForeArm = Math.max(0.05, rig.archetype.forearmLen - 0.04)
-  const boxerArmReach = boxerUpperArm + boxerForeArm
-  const boxerThigh = rig.archetype.thighLen
-  const boxerShin = Math.max(0.05, rig.archetype.shinLen - 0.032)
-  const boxerLegReach = boxerThigh + boxerShin
-
-  const sampleCount = Math.min(44, Math.max(12, Math.round(clip.duration * 16)))
-  const keyframes: Keyframe[] = []
-  const limbScores: Record<StrikeLimb, number[]> = {
-    leftFist: [],
-    rightFist: [],
-    leftFoot: [],
-    rightFoot: [],
-  }
-
-  for (let i = 0; i < sampleCount; i++) {
-    const u = round3(i / (sampleCount - 1))
-    mixer.setTime(Math.min(clip.duration * 0.9999, u * clip.duration))
-    fbx.updateMatrixWorld(true)
-
-    const p = defaultIdlePose()
-    const rHips = getWorldPos('Hips')
-    const rSpine = getWorldPos('Spine')
-    const rChest = getWorldPos('Spine2') ?? getWorldPos('Spine1') ?? rSpine
-    const rNeck = getWorldPos('Neck')
-    const rHead = getWorldPos('Head')
-    const rHeadTop = getWorldPos('HeadTop_End')
-    const rLArm = getWorldPos('LeftArm')
-    const rLFore = getWorldPos('LeftForeArm')
-    const rLHand = getWorldPos('LeftHand')
-    const rRArm = getWorldPos('RightArm')
-    const rRFore = getWorldPos('RightForeArm')
-    const rRHand = getWorldPos('RightHand')
-    const rLUpLeg = getWorldPos('LeftUpLeg')
-    const rLLeg = getWorldPos('LeftLeg')
-    const rLFoot = getWorldPos('LeftFoot')
-    const rLToe = getWorldPos('LeftToeBase')
-    const rRUpLeg = getWorldPos('RightUpLeg')
-    const rRLeg = getWorldPos('RightLeg')
-    const rRFoot = getWorldPos('RightFoot')
-    const rRToe = getWorldPos('RightToeBase')
-
-    const hips = rHips ? toRigSpace(rHips) : new THREE.Vector3(0, 0.88, 0)
-    const spine = rSpine ? toRigSpace(rSpine) : hips.clone().add(new THREE.Vector3(0, 0.1, 0))
-    const chest = rChest ? toRigSpace(rChest) : spine.clone().add(new THREE.Vector3(0, 0.18, 0))
-    const neck = rNeck ? toRigSpace(rNeck) : chest.clone().add(new THREE.Vector3(0, 0.28, 0))
-    const head = rHead ? toRigSpace(rHead) : neck.clone().add(new THREE.Vector3(0, 0.1, 0.04))
-    const headTop = rHeadTop
-      ? toRigSpace(rHeadTop)
-      : head.clone().add(new THREE.Vector3(0, 0.22, -0.02))
-
-    p.hipPos = { x: round3(hips.x), y: round3(Math.max(0.24, hips.y)), z: round3(hips.z) }
-
-    let pelvisRight = new THREE.Vector3(1, 0, 0)
-    if (rLUpLeg && rRUpLeg) {
-      const lHipPos = toRigSpace(rLUpLeg)
-      const rHipPos = toRigSpace(rRUpLeg)
-      pelvisRight = rHipPos.clone().sub(lHipPos).normalize()
-      const torsoUp = chest.clone().sub(hips).normalize()
-      const pelvisFwd = new THREE.Vector3().crossVectors(pelvisRight, torsoUp).normalize()
-      const pelvisUp = new THREE.Vector3().crossVectors(pelvisFwd, pelvisRight).normalize()
-      const hipEuler = new THREE.Euler().setFromRotationMatrix(
-        new THREE.Matrix4().makeBasis(pelvisRight, pelvisUp, pelvisFwd),
-        'XYZ'
-      )
-      p.hips = { x: round3(hipEuler.x), y: round3(hipEuler.y), z: round3(hipEuler.z) }
-    }
-
-    applyPoseDataToRig(rig, {
-      ...p,
-      lowerSpine: { x: 0, y: 0, z: 0 },
-      chest: { x: 0, y: 0, z: 0 },
-      neck: { x: 0, y: 0, z: 0 },
-      leftShoulder: { x: 0, y: 0, z: 0 },
-      leftElbowX: 0,
-      rightShoulder: { x: 0, y: 0, z: 0 },
-      rightElbowX: 0,
-      leftHip: { x: 0, y: 0, z: 0 },
-      leftKneeX: 0,
-      leftAnkleX: 0,
-      rightHip: { x: 0, y: 0, z: 0 },
-      rightKneeX: 0,
-      rightAnkleX: 0,
-    })
-    rig.root.updateMatrixWorld(true)
-
-    const upperBend = solveLocalEulerToward(
-      rig.lowerSpine,
-      rig.chest.position,
-      neck.clone().sub(chest)
-    )
-    let twistY = 0
-    if (rLArm && rRArm) {
-      const shRight = toRigSpace(rRArm).sub(toRigSpace(rLArm))
-      shRight.y = 0
-      const pFlat = pelvisRight.clone()
-      pFlat.y = 0
-      if (shRight.lengthSq() > 1e-5 && pFlat.lengthSq() > 1e-5) {
-        shRight.normalize()
-        pFlat.normalize()
-        twistY = Math.atan2(
-          new THREE.Vector3().crossVectors(pFlat, shRight).y,
-          THREE.MathUtils.clamp(pFlat.dot(shRight), -1, 1)
-        )
-      }
-    }
-
-    p.lowerSpine = {
-      x: round3(upperBend.x * 0.45),
-      y: round3(twistY * 0.35),
-      z: round3(upperBend.z * 0.45),
-    }
-    rig.lowerSpine.rotation.set(p.lowerSpine.x, p.lowerSpine.y, p.lowerSpine.z)
-    rig.root.updateMatrixWorld(true)
-
-    p.chest = {
-      x: round3(upperBend.x * 0.55),
-      y: round3(twistY * 0.65),
-      z: round3(upperBend.z * 0.55),
-    }
-    rig.chest.rotation.set(p.chest.x, p.chest.y, p.chest.z)
-    rig.root.updateMatrixWorld(true)
-
-    const headUp = headTop.clone().sub(head)
-    p.neck = solveLocalEulerToward(
-      rig.neck,
-      new THREE.Vector3(0, 0.305, 0),
-      headUp.lengthSq() > 1e-5 ? headUp : new THREE.Vector3(0, 1, 0)
-    )
-    rig.neck.rotation.set(p.neck.x, p.neck.y, p.neck.z)
-    rig.root.updateMatrixWorld(true)
-
-    if (rLArm && rLFore && rLHand) {
-      const mSh = toRigSpace(rLArm)
-      const mEl = toRigSpace(rLFore)
-      const mWr = toRigSpace(rLHand)
-      const armScale = boxerArmReach / Math.max(0.01, mEl.distanceTo(mSh) + mWr.distanceTo(mEl))
-      const shW = new THREE.Vector3()
-      rig.leftShoulder.getWorldPosition(shW)
-      solveArmPoleIK(
-        rig.leftShoulder,
-        rig.leftElbow,
-        shW.clone().add(mWr.clone().sub(mSh).multiplyScalar(armScale)),
-        shW.clone().add(mEl.clone().sub(mSh).multiplyScalar(armScale)),
-        boxerUpperArm,
-        boxerForeArm,
-        1
-      )
-      p.leftShoulder = {
-        x: round3(rig.leftShoulder.rotation.x),
-        y: round3(rig.leftShoulder.rotation.y),
-        z: round3(rig.leftShoulder.rotation.z),
-      }
-      p.leftElbowX = round3(rig.leftElbow.rotation.x)
-      limbScores.leftFist.push(mWr.distanceTo(chest))
-    } else limbScores.leftFist.push(0)
-
-    if (rRArm && rRFore && rRHand) {
-      const mSh = toRigSpace(rRArm)
-      const mEl = toRigSpace(rRFore)
-      const mWr = toRigSpace(rRHand)
-      const armScale = boxerArmReach / Math.max(0.01, mEl.distanceTo(mSh) + mWr.distanceTo(mEl))
-      const shW = new THREE.Vector3()
-      rig.rightShoulder.getWorldPosition(shW)
-      solveArmPoleIK(
-        rig.rightShoulder,
-        rig.rightElbow,
-        shW.clone().add(mWr.clone().sub(mSh).multiplyScalar(armScale)),
-        shW.clone().add(mEl.clone().sub(mSh).multiplyScalar(armScale)),
-        boxerUpperArm,
-        boxerForeArm,
-        1
-      )
-      p.rightShoulder = {
-        x: round3(rig.rightShoulder.rotation.x),
-        y: round3(rig.rightShoulder.rotation.y),
-        z: round3(rig.rightShoulder.rotation.z),
-      }
-      p.rightElbowX = round3(rig.rightElbow.rotation.x)
-      limbScores.rightFist.push(mWr.distanceTo(chest))
-    } else limbScores.rightFist.push(0)
-
-    let lAnkleY = restLeftAnkleY
-    if (rLUpLeg && rLLeg && rLFoot) {
-      const mHp = toRigSpace(rLUpLeg)
-      const mKn = toRigSpace(rLLeg)
-      const mAn = toRigSpace(rLFoot)
-      lAnkleY = mAn.y
-      limbScores.leftFoot.push(mAn.distanceTo(hips) + Math.max(0, mAn.y - 0.35) * 0.6)
-      const legScale = boxerLegReach / Math.max(0.01, mKn.distanceTo(mHp) + mAn.distanceTo(mKn))
-      const hpW = new THREE.Vector3()
-      rig.leftHip.getWorldPosition(hpW)
-      solveLegPoleIK(
-        rig.leftHip,
-        rig.leftKnee,
-        hpW.clone().add(mAn.clone().sub(mHp).multiplyScalar(legScale)),
-        hpW.clone().add(mKn.clone().sub(mHp).multiplyScalar(legScale)),
-        boxerThigh,
-        boxerShin
-      )
-      rig.root.updateMatrixWorld(true)
-      p.leftHip = {
-        x: round3(rig.leftHip.rotation.x),
-        y: round3(rig.leftHip.rotation.y),
-        z: round3(rig.leftHip.rotation.z),
-      }
-      p.leftKneeX = round3(rig.leftKnee.rotation.x)
-      const liftBlend = THREE.MathUtils.smoothstep(
-        Math.max(0, mAn.y - restLeftAnkleY),
-        0.025,
-        0.12
-      )
-      p.leftAnkleX = solveExactAnkleX(
-        rig.leftKnee,
-        (calcFootSlope(rLFoot, rLToe) - restLeftFootSlope) * liftBlend
-      )
-    } else limbScores.leftFoot.push(0)
-
-    let rAnkleY = restRightAnkleY
-    if (rRUpLeg && rRLeg && rRFoot) {
-      const mHp = toRigSpace(rRUpLeg)
-      const mKn = toRigSpace(rRLeg)
-      const mAn = toRigSpace(rRFoot)
-      rAnkleY = mAn.y
-      limbScores.rightFoot.push(mAn.distanceTo(hips) + Math.max(0, mAn.y - 0.35) * 0.6)
-      const legScale = boxerLegReach / Math.max(0.01, mKn.distanceTo(mHp) + mAn.distanceTo(mKn))
-      const hpW = new THREE.Vector3()
-      rig.rightHip.getWorldPosition(hpW)
-      solveLegPoleIK(
-        rig.rightHip,
-        rig.rightKnee,
-        hpW.clone().add(mAn.clone().sub(mHp).multiplyScalar(legScale)),
-        hpW.clone().add(mKn.clone().sub(mHp).multiplyScalar(legScale)),
-        boxerThigh,
-        boxerShin
-      )
-      rig.root.updateMatrixWorld(true)
-      p.rightHip = {
-        x: round3(rig.rightHip.rotation.x),
-        y: round3(rig.rightHip.rotation.y),
-        z: round3(rig.rightHip.rotation.z),
-      }
-      p.rightKneeX = round3(rig.rightKnee.rotation.x)
-      const liftBlend = THREE.MathUtils.smoothstep(
-        Math.max(0, mAn.y - restRightAnkleY),
-        0.025,
-        0.12
-      )
-      p.rightAnkleX = solveExactAnkleX(
-        rig.rightKnee,
-        (calcFootSlope(rRFoot, rRToe) - restRightFootSlope) * liftBlend
-      )
-    } else limbScores.rightFoot.push(0)
-
-    const stanceFoot: StanceFoot = lAnkleY <= rAnkleY ? 'left' : 'right'
-    keyframes.push({ u, stanceFoot, pose: p })
-  }
-
-  if (maxTravelM > 0 && keyframes.length > 1) {
-    let maxHoriz = 0
-    for (const kf of keyframes) {
-      maxHoriz = Math.max(maxHoriz, Math.hypot(kf.pose.hipPos.x, kf.pose.hipPos.z))
-    }
-    if (maxHoriz > maxTravelM) {
-      const sXZ = maxTravelM / maxHoriz
-      for (const kf of keyframes) {
-        kf.pose.hipPos.x = round3(kf.pose.hipPos.x * sXZ)
-        kf.pose.hipPos.z = round3(kf.pose.hipPos.z * sXZ)
-      }
-    }
-  }
-
-  let bestLimb: StrikeLimb = 'rightFist'
-  let bestScore = -1
-  let bestIdx = Math.floor(sampleCount * 0.5)
-  ;(['leftFist', 'rightFist', 'leftFoot', 'rightFoot'] as StrikeLimb[]).forEach((limb) => {
-    const arr = limbScores[limb]
-    for (let i = 1; i < arr.length - 1; i++) {
-      if (arr[i] > bestScore) {
-        bestScore = arr[i]
-        bestLimb = limb
-        bestIdx = i
-      }
-    }
-  })
-
-  rig.root.position.copy(prevPos)
-  rig.root.rotation.copy(prevRot)
-  rig.root.updateMatrixWorld(true)
-
-  const cleanName =
-    file.name.replace(/\.fbx$/i, '').replace(/[_-]+/g, ' ').trim() || 'Mixamo Move'
+function lerpVec3(a: Vec3, b: Vec3, t: number): Vec3 {
   return {
-    id: `move_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    name: cleanName,
-    durationSec: round3(Math.max(0.2, clip.duration)),
-    impactU: keyframes[bestIdx]?.u ?? 0.5,
-    strikeLimb: bestLimb,
-    damage: bestLimb.includes('Foot') ? 22 : 16,
-    keyframes,
+    x: THREE.MathUtils.lerp(a.x, b.x, t),
+    y: THREE.MathUtils.lerp(a.y, b.y, t),
+    z: THREE.MathUtils.lerp(a.z, b.z, t),
   }
 }
 
-async function parseMixamoCharacterFbx(
-  file: File,
-  targetHeightM = 1.78
-): Promise<LoadedCharacterRuntime> {
-  const buffer = await file.arrayBuffer()
-  const object = new FBXLoader().parse(buffer, '')
-  const allNodes: THREE.Object3D[] = []
+const _ea = new THREE.Euler()
+const _eb = new THREE.Euler()
+const _qa = new THREE.Quaternion()
+const _qb = new THREE.Quaternion()
 
+function slerpEulerVec3(a: Vec3, b: Vec3, t: number): Vec3 {
+  _ea.set(a.x, a.y, a.z, 'XYZ')
+  _eb.set(b.x, b.y, b.z, 'XYZ')
+  _qa.setFromEuler(_ea)
+  _qb.setFromEuler(_eb)
+  _qa.slerp(_qb, t)
+  _ea.setFromQuaternion(_qa, 'XYZ')
+  return { x: _ea.x, y: _ea.y, z: _ea.z }
+}
+
+function sampleSavedAnimation(
+  clip: SavedAnimationClip,
+  u: number
+): { pose: PoseData; stanceFoot: StanceFoot } {
+  const kfs = Array.isArray(clip.keyframes) ? clip.keyframes : []
+  const sorted = [...kfs].sort((a, b) => a.u - b.u)
+  if (sorted.length === 0) {
+    return {
+      stanceFoot: 'left',
+      pose: {
+        hipPos: { x: 0, y: 0.94, z: 0 },
+        hips: { x: 0, y: 0, z: 0 },
+        lowerSpine: { x: 0, y: 0, z: 0 },
+        chest: { x: 0, y: 0, z: 0 },
+        neck: { x: 0, y: 0, z: 0 },
+        leftShoulder: { x: -0.9, y: 0, z: 0.1 },
+        leftElbowX: -1.5,
+        rightShoulder: { x: -0.9, y: 0, z: -0.1 },
+        rightElbowX: -1.5,
+        leftHip: { x: -0.25, y: 0, z: -0.08 },
+        leftKneeX: 0.35,
+        leftAnkleX: -0.1,
+        rightHip: { x: 0.25, y: 0, z: 0.08 },
+        rightKneeX: 0.35,
+        rightAnkleX: -0.1,
+      },
+    }
+  }
+
+  if (u <= sorted[0].u) {
+    return { pose: sorted[0].pose, stanceFoot: sorted[0].stanceFoot }
+  }
+  if (u >= sorted[sorted.length - 1].u) {
+    const last = sorted[sorted.length - 1]
+    return { pose: last.pose, stanceFoot: last.stanceFoot }
+  }
+
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i]
+    const b = sorted[i + 1]
+    if (u >= a.u && u <= b.u) {
+      const span = Math.max(0.0001, b.u - a.u)
+      const rawT = (u - a.u) / span
+      const t = rawT * rawT * (3 - 2 * rawT)
+      return {
+        stanceFoot: rawT < 0.5 ? a.stanceFoot : b.stanceFoot,
+        pose: {
+          hipPos: lerpVec3(a.pose.hipPos, b.pose.hipPos, t),
+          hips: slerpEulerVec3(a.pose.hips, b.pose.hips, t),
+          lowerSpine: slerpEulerVec3(a.pose.lowerSpine, b.pose.lowerSpine, t),
+          chest: slerpEulerVec3(a.pose.chest, b.pose.chest, t),
+          neck: slerpEulerVec3(a.pose.neck, b.pose.neck, t),
+          leftShoulder: slerpEulerVec3(a.pose.leftShoulder, b.pose.leftShoulder, t),
+          leftElbowX: THREE.MathUtils.lerp(a.pose.leftElbowX, b.pose.leftElbowX, t),
+          rightShoulder: slerpEulerVec3(a.pose.rightShoulder, b.pose.rightShoulder, t),
+          rightElbowX: THREE.MathUtils.lerp(a.pose.rightElbowX, b.pose.rightElbowX, t),
+          leftHip: slerpEulerVec3(a.pose.leftHip, b.pose.leftHip, t),
+          leftKneeX: THREE.MathUtils.lerp(a.pose.leftKneeX, b.pose.leftKneeX, t),
+          leftAnkleX: THREE.MathUtils.lerp(a.pose.leftAnkleX, b.pose.leftAnkleX, t),
+          rightHip: slerpEulerVec3(a.pose.rightHip, b.pose.rightHip, t),
+          rightKneeX: THREE.MathUtils.lerp(a.pose.rightKneeX, b.pose.rightKneeX, t),
+          rightAnkleX: THREE.MathUtils.lerp(a.pose.rightAnkleX, b.pose.rightAnkleX, t),
+        },
+      }
+    }
+  }
+
+  return { pose: sorted[0].pose, stanceFoot: sorted[0].stanceFoot }
+}
+
+function buildCharacterRuntimeFromBuffer(
+  buffer: ArrayBuffer,
+  meta: SavedCharacterMeta,
+  targetHeightM = 1.78
+): LoadedCharacterRuntime {
+  const object = new FBXLoader().parse(buffer.slice(0), '')
   object.traverse((child) => {
-    allNodes.push(child)
     if ((child as THREE.Mesh).isMesh) {
-      const mesh = child as THREE.Mesh
-      mesh.castShadow = true
-      mesh.receiveShadow = true
+      const m = child as THREE.Mesh
+      m.castShadow = true
+      m.receiveShadow = true
     }
   })
 
@@ -874,123 +360,17 @@ async function parseMixamoCharacterFbx(
 
   const box = new THREE.Box3().setFromObject(object)
   const height = Math.max(0.2, box.max.y - box.min.y)
-  const scale = targetHeightM / height
-  object.scale.setScalar(scale)
+  object.scale.setScalar(targetHeightM / height)
   object.updateMatrixWorld(true)
 
   const scaledBox = new THREE.Box3().setFromObject(object)
   object.position.y = -scaledBox.min.y
 
-  const bones: Partial<Record<MixamoBoneKey, THREE.Object3D>> = {}
-  const restQuats: Partial<Record<MixamoBoneKey, THREE.Quaternion>> = {}
-  const matchedBones: string[] = []
-  const missingBones: string[] = []
-
-  ;(Object.keys(MIXAMO_BONE_SUFFIXES) as MixamoBoneKey[]).forEach((key) => {
-    const suffix = MIXAMO_BONE_SUFFIXES[key]
-    const found = allNodes.find((o) => new RegExp(`(?:^|:|mixamorig\\d*)${suffix}$`).test(o.name))
-    if (found) {
-      bones[key] = found
-      restQuats[key] = found.quaternion.clone()
-      if (REQUIRED_TEST_BONES.includes(key)) matchedBones.push(suffix)
-    } else if (REQUIRED_TEST_BONES.includes(key)) {
-      missingBones.push(suffix)
-    }
-  })
-
-  const restHipsPos = bones.hips ? bones.hips.position.clone() : new THREE.Vector3(0, 0.94, 0)
-  const hipsScale = Math.max(0.01, restHipsPos.y / 0.94)
-
-  const clip = object.animations?.[0] ?? null
-  let mixer: THREE.AnimationMixer | null = null
-  if (clip) {
-    mixer = new THREE.AnimationMixer(object)
-    const action = mixer.clipAction(clip)
-    action.setLoop(THREE.LoopRepeat, Infinity)
-    action.play()
-  }
-
-  const cleanName =
-    file.name.replace(/\.fbx$/i, '').replace(/[_-]+/g, ' ').trim() || 'Mixamo Human'
-
   return {
-    id: `char_${file.name.toLowerCase()}_${Math.round(height * 100)}`,
-    name: cleanName,
-    fileName: file.name,
+    ...meta,
     heightM: round3(height),
-    matchedBones,
-    missingBones,
-    hasEmbeddedClip: Boolean(clip),
-    savedAt: Date.now(),
     object,
-    mixer,
-    bones,
-    restQuats,
-    restHipsPos,
-    hipsScale,
   }
-}
-
-const _ea = new THREE.Euler()
-const _eb = new THREE.Euler()
-const _qa = new THREE.Quaternion()
-const _qb = new THREE.Quaternion()
-
-function slerpVec3(a: Vec3, b: Vec3, t: number): Vec3 {
-  _ea.set(a.x, a.y, a.z, 'XYZ')
-  _eb.set(b.x, b.y, b.z, 'XYZ')
-  _qa.setFromEuler(_ea)
-  _qb.setFromEuler(_eb)
-  _qa.slerp(_qb, t)
-  _ea.setFromQuaternion(_qa, 'XYZ')
-  return { x: _ea.x, y: _ea.y, z: _ea.z }
-}
-
-function sampleCustomMove(
-  move: CustomMoveClip,
-  u: number
-): { pose: PoseData; stanceFoot: StanceFoot } {
-  const kfs = move.keyframes
-  if (!kfs.length) return { pose: defaultIdlePose(), stanceFoot: 'left' }
-  if (u <= kfs[0].u) return { pose: kfs[0].pose, stanceFoot: kfs[0].stanceFoot }
-  if (u >= kfs[kfs.length - 1].u) {
-    const last = kfs[kfs.length - 1]
-    return { pose: last.pose, stanceFoot: last.stanceFoot }
-  }
-  for (let i = 0; i < kfs.length - 1; i++) {
-    const a = kfs[i]
-    const b = kfs[i + 1]
-    if (u >= a.u && u <= b.u) {
-      const span = Math.max(0.0001, b.u - a.u)
-      const rawT = (u - a.u) / span
-      const t = rawT * rawT * (3 - 2 * rawT)
-      return {
-        stanceFoot: rawT < 0.5 ? a.stanceFoot : b.stanceFoot,
-        pose: {
-          hipPos: {
-            x: THREE.MathUtils.lerp(a.pose.hipPos.x, b.pose.hipPos.x, t),
-            y: THREE.MathUtils.lerp(a.pose.hipPos.y, b.pose.hipPos.y, t),
-            z: THREE.MathUtils.lerp(a.pose.hipPos.z, b.pose.hipPos.z, t),
-          },
-          hips: slerpVec3(a.pose.hips, b.pose.hips, t),
-          lowerSpine: slerpVec3(a.pose.lowerSpine, b.pose.lowerSpine, t),
-          chest: slerpVec3(a.pose.chest, b.pose.chest, t),
-          neck: slerpVec3(a.pose.neck, b.pose.neck, t),
-          leftShoulder: slerpVec3(a.pose.leftShoulder, b.pose.leftShoulder, t),
-          leftElbowX: THREE.MathUtils.lerp(a.pose.leftElbowX, b.pose.leftElbowX, t),
-          rightShoulder: slerpVec3(a.pose.rightShoulder, b.pose.rightShoulder, t),
-          rightElbowX: THREE.MathUtils.lerp(a.pose.rightElbowX, b.pose.rightElbowX, t),
-          leftHip: slerpVec3(a.pose.leftHip, b.pose.leftHip, t),
-          leftKneeX: THREE.MathUtils.lerp(a.pose.leftKneeX, b.pose.leftKneeX, t),
-          leftAnkleX: THREE.MathUtils.lerp(a.pose.leftAnkleX, b.pose.leftAnkleX, t),
-          rightHip: slerpVec3(a.pose.rightHip, b.pose.rightHip, t),
-          rightKneeX: THREE.MathUtils.lerp(a.pose.rightKneeX, b.pose.rightKneeX, t),
-          rightAnkleX: THREE.MathUtils.lerp(a.pose.rightAnkleX, b.pose.rightAnkleX, t),
-        },
-      }
-    }
-  }
-  return { pose: kfs[0].pose, stanceFoot: kfs[0].stanceFoot }
 }
 
 function getLimbWorldPos(fighter: FighterRuntime, limb: StrikeLimb): THREE.Vector3 {
@@ -1010,61 +390,34 @@ function getTorsoCenterWorld(fighter: FighterRuntime): THREE.Vector3 {
   return out
 }
 
-function loadSavedCharacterMetas(): SavedCharacterMeta[] {
-  if (typeof window === 'undefined') return []
-  try {
-    const raw = window.localStorage.getItem(STORAGE_CHARS_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
-}
-
-function persistSavedCharacterMetas(list: SavedCharacterMeta[]) {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(STORAGE_CHARS_KEY, JSON.stringify(list))
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-export default function MixamoCharacterAnimTrialPage() {
+export default function SavedAnimationsFightPage() {
   const mountRef = useRef<HTMLDivElement>(null)
-  const charLeftInputRef = useRef<HTMLInputElement>(null)
-  const charRightInputRef = useRef<HTMLInputElement>(null)
-  const moveInputRef = useRef<HTMLInputElement>(null)
+  const charInputRef = useRef<HTMLInputElement>(null)
+  const jsonInputRef = useRef<HTMLInputElement>(null)
 
-  const [playing, setPlaying] = useState(true)
+  const [lobbyOpen, setLobbyOpen] = useState(true)
+  const [playing, setPlaying] = useState(false)
   const [envKey, setEnvKey] = useState<EnvPresetKey>('underground')
   const [cameraMode, setCameraMode] = useState<CameraMode>('auto')
-  const [mirrorCustomRig, setMirrorCustomRig] = useState(false)
   const [statusBanner, setStatusBanner] = useState(
-    'Upload & save Mixamo human characters, then test how they play your Mixamo animations.'
+    'Restoring saved characters & animations...'
   )
-
-  const [leftPreset] = useState<Participant>(() => PARTICIPANTS[0])
-  const [rightPreset] = useState<Participant>(() => PARTICIPANTS[1] ?? PARTICIPANTS[0])
 
   const [savedMetas, setSavedMetas] = useState<SavedCharacterMeta[]>([])
   const [loadedCharacters, setLoadedCharacters] = useState<Record<string, LoadedCharacterRuntime>>({})
-  const [leftCharId, setLeftCharId] = useState<string>('builtin')
-  const [rightCharId, setRightCharId] = useState<string>('builtin')
+  const [leftCharId, setLeftCharId] = useState<string>('')
+  const [rightCharId, setRightCharId] = useState<string>('')
 
-  const [customMoves, setCustomMoves] = useState<CustomMoveClip[]>([])
-  const [enabledBuiltInMoves, setEnabledBuiltInMoves] = useState<AnimState[]>(DEFAULT_BUILT_IN_MOVES)
-  const [enabledCustomMoveIds, setEnabledCustomMoveIds] = useState<string[]>([])
-  const [useOnlyUploadedMoves, setUseOnlyUploadedMoves] = useState(false)
+  const [savedAnimations, setSavedAnimations] = useState<SavedAnimationClip[]>([])
+  const [enabledMoveNames, setEnabledMoveNames] = useState<string[]>([])
 
   const [hudState, setHudState] = useState({
-    leftName: PARTICIPANTS[0].archetype.name,
+    leftName: 'Left Fighter',
     leftHp: 100,
     leftMaxHp: 100,
     leftStamina: 100,
     leftAction: 'idle_guard',
-    rightName: (PARTICIPANTS[1] ?? PARTICIPANTS[0]).archetype.name,
+    rightName: 'Right Fighter',
     rightHp: 100,
     rightMaxHp: 100,
     rightStamina: 100,
@@ -1073,34 +426,27 @@ export default function MixamoCharacterAnimTrialPage() {
     roundSec: 0,
   })
 
-  useEffect(() => {
-    setSavedMetas(loadSavedCharacterMetas())
-  }, [])
-
+  const lobbyOpenRef = useRef(lobbyOpen)
+  lobbyOpenRef.current = lobbyOpen
   const playingRef = useRef(playing)
   playingRef.current = playing
   const envRef = useRef(envKey)
   envRef.current = envKey
   const camModeRef = useRef(cameraMode)
   camModeRef.current = cameraMode
-  const mirrorRef = useRef(mirrorCustomRig)
-  mirrorRef.current = mirrorCustomRig
 
-  const customMovesRef = useRef(customMoves)
-  customMovesRef.current = customMoves
-  const enabledBuiltInRef = useRef(enabledBuiltInMoves)
-  enabledBuiltInRef.current = enabledBuiltInMoves
-  const enabledCustomIdsRef = useRef(enabledCustomMoveIds)
-  enabledCustomIdsRef.current = enabledCustomMoveIds
-  const onlyUploadedRef = useRef(useOnlyUploadedMoves)
-  onlyUploadedRef.current = useOnlyUploadedMoves
+  const savedAnimationsRef = useRef(savedAnimations)
+  savedAnimationsRef.current = savedAnimations
+  const enabledMoveNamesRef = useRef(enabledMoveNames)
+  enabledMoveNamesRef.current = enabledMoveNames
 
   const fightersRef = useRef<{ left: FighterRuntime; right: FighterRuntime } | null>(null)
   const winnerRef = useRef<string | null>(null)
   const roundSecRef = useRef(0)
 
-  const activeLeftCustom = leftCharId !== 'builtin' ? loadedCharacters[leftCharId] ?? null : null
-  const activeRightCustom = rightCharId !== 'builtin' ? loadedCharacters[rightCharId] ?? null : null
+  const activeLeftChar = leftCharId ? loadedCharacters[leftCharId] ?? null : null
+  const activeRightChar = rightCharId ? loadedCharacters[rightCharId] ?? null : null
+  const readyCharacterList = Object.values(loadedCharacters)
 
   const attachCharacterToSide = (
     side: 'left' | 'right',
@@ -1117,164 +463,287 @@ export default function MixamoCharacterAnimTrialPage() {
     f.customChar = entry
     if (entry) {
       f.name = entry.name
+      f.rig.root.visible = true
       f.rig.root.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          obj.visible = false
-        }
+        if ((obj as THREE.Mesh).isMesh) obj.visible = false
       })
       f.rig.root.add(entry.object)
-      const compatMsg =
-        entry.missingBones.length === 0
-          ? `12/12 core Mixamo bones matched (${entry.name})`
-          : `Matched ${entry.matchedBones.length}/12 bones; missing: ${entry.missingBones.join(', ')}`
-      setStatusBanner(compatMsg)
+      entry.object.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) obj.visible = true
+      })
     } else {
-      const preset = side === 'left' ? leftPreset : rightPreset
-      f.name = preset.archetype.name
-      f.rig.root.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          obj.visible = true
+      f.rig.root.visible = false
+    }
+  }
+
+  // Restore saved characters from IndexedDB and saved moves from /api/animations on mount
+  useEffect(() => {
+    let active = true
+
+    ;(async () => {
+      try {
+        const records = await idbGetAllCharacters()
+        if (!active) return
+
+        const metas: SavedCharacterMeta[] = []
+        const runtimeMap: Record<string, LoadedCharacterRuntime> = {}
+
+        for (const rec of records) {
+          const meta: SavedCharacterMeta = {
+            id: rec.id,
+            name: rec.name,
+            fileName: rec.fileName,
+            heightM: rec.heightM,
+            savedAt: rec.savedAt,
+          }
+          metas.push(meta)
+          try {
+            runtimeMap[rec.id] = buildCharacterRuntimeFromBuffer(rec.buffer, meta, 1.78)
+          } catch (err) {
+            console.error(`Failed to reconstruct cached character ${rec.name}:`, err)
+          }
+        }
+
+        setSavedMetas(metas)
+        setLoadedCharacters(runtimeMap)
+
+        const readyList = Object.values(runtimeMap)
+        if (readyList.length >= 1) {
+          setLeftCharId(readyList[0].id)
+          attachCharacterToSide('left', readyList[0])
+        }
+        if (readyList.length >= 2) {
+          setRightCharId(readyList[1].id)
+          attachCharacterToSide('right', readyList[1])
+        }
+
+        setStatusBanner(
+          readyList.length > 0
+            ? `Restored ${readyList.length} saved character(s) from storage.`
+            : 'Upload characters, load saved animation JSONs, pair two fighters, and launch.'
+        )
+      } catch {
+        if (active) {
+          setStatusBanner('Upload characters, load saved animation JSONs, pair two fighters, and launch.')
+        }
+      }
+    })()
+
+    fetch('/api/animations')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return
+        const rawList: unknown[] = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.animations)
+            ? data.animations
+            : []
+        const normalized = rawList
+          .map((item, i) => normalizeClip(item, `saved_move_${i + 1}`))
+          .filter((item): item is SavedAnimationClip => Boolean(item))
+
+        if (normalized.length > 0) {
+          setSavedAnimations((prev) => {
+            const map = new Map<string, SavedAnimationClip>()
+            for (const m of prev) map.set(m.moveName, m)
+            for (const m of normalized) map.set(m.moveName, m)
+            const merged = Array.from(map.values())
+            setEnabledMoveNames((en) =>
+              Array.from(new Set([...en, ...merged.map((x) => x.moveName)]))
+            )
+            return merged
+          })
         }
       })
-    }
-  }
+      .catch(() => {})
 
-  const handleCharacterUpload = async (
-    side: 'left' | 'right',
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0]
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const handleCharacterUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? [])
     e.target.value = ''
-    if (!file) return
+    if (!files.length) return
 
-    setStatusBanner(`Parsing & saving Mixamo character ${file.name}...`)
-    try {
-      const loaded = await parseMixamoCharacterFbx(file, 1.78)
-      setLoadedCharacters((prev) => ({ ...prev, [loaded.id]: loaded }))
+    setStatusBanner(`Uploading & saving ${files.length} character .FBX file(s)...`)
+    const newlyLoaded: LoadedCharacterRuntime[] = []
 
-      const meta: SavedCharacterMeta = {
-        id: loaded.id,
-        name: loaded.name,
-        fileName: loaded.fileName,
-        heightM: loaded.heightM,
-        matchedBones: loaded.matchedBones,
-        missingBones: loaded.missingBones,
-        hasEmbeddedClip: loaded.hasEmbeddedClip,
-        savedAt: loaded.savedAt,
+    for (const file of files) {
+      try {
+        const buffer = await file.arrayBuffer()
+        const cleanName =
+          file.name.replace(/\.fbx$/i, '').replace(/[_-]+/g, ' ').trim() || 'Uploaded Fighter'
+        const id = `char_${file.name.toLowerCase()}`
+        const meta: SavedCharacterMeta = {
+          id,
+          name: cleanName,
+          fileName: file.name,
+          heightM: 1.78,
+          savedAt: Date.now(),
+        }
+        const runtime = buildCharacterRuntimeFromBuffer(buffer, meta, 1.78)
+        newlyLoaded.push(runtime)
+
+        await idbPutCharacter({
+          ...meta,
+          heightM: runtime.heightM,
+          buffer,
+        })
+      } catch (err) {
+        console.error(err)
       }
-
-      setSavedMetas((prev) => {
-        const filtered = prev.filter((item) => item.id !== meta.id)
-        const next = [meta, ...filtered]
-        persistSavedCharacterMetas(next)
-        return next
-      })
-
-      if (side === 'left') {
-        setLeftCharId(loaded.id)
-        attachCharacterToSide('left', loaded)
-      } else {
-        setRightCharId(loaded.id)
-        attachCharacterToSide('right', loaded)
-      }
-    } catch (err) {
-      console.error(err)
-      setStatusBanner(`Failed to parse character FBX: ${file.name}`)
     }
-  }
 
-  const handleSelectCharacter = (side: 'left' | 'right', id: string) => {
-    if (side === 'left') setLeftCharId(id)
-    else setRightCharId(id)
-
-    if (id === 'builtin') {
-      attachCharacterToSide(side, null)
+    if (!newlyLoaded.length) {
+      setStatusBanner('Could not parse uploaded .FBX character files.')
       return
     }
 
-    const found = loadedCharacters[id]
-    if (found) {
-      attachCharacterToSide(side, found)
+    setLoadedCharacters((prev) => {
+      const next = { ...prev }
+      for (const item of newlyLoaded) next[item.id] = item
+      return next
+    })
+
+    setSavedMetas((prev) => {
+      let merged = [...prev]
+      for (const item of newlyLoaded) {
+        const meta: SavedCharacterMeta = {
+          id: item.id,
+          name: item.name,
+          fileName: item.fileName,
+          heightM: item.heightM,
+          savedAt: item.savedAt,
+        }
+        merged = [meta, ...merged.filter((m) => m.id !== meta.id)]
+      }
+      return merged
+    })
+
+    let nextLeft = leftCharId
+    let nextRight = rightCharId
+    for (const item of newlyLoaded) {
+      if (!nextLeft || !loadedCharacters[nextLeft]) {
+        nextLeft = item.id
+        setLeftCharId(item.id)
+        attachCharacterToSide('left', item)
+      } else if ((!nextRight || !loadedCharacters[nextRight]) && item.id !== nextLeft) {
+        nextRight = item.id
+        setRightCharId(item.id)
+        attachCharacterToSide('right', item)
+      }
+    }
+
+    setStatusBanner(`Saved ${newlyLoaded.length} character(s) to IndexedDB.`)
+  }
+
+  const assignCharacterToCorner = (side: 'left' | 'right', id: string) => {
+    const found = loadedCharacters[id] ?? null
+    if (!found) {
+      setStatusBanner('Character mesh is still loading or missing.')
+      return
+    }
+    if (side === 'left') {
+      setLeftCharId(id)
+      attachCharacterToSide('left', found)
     } else {
-      const meta = savedMetas.find((m) => m.id === id)
-      setStatusBanner(
-        meta
-          ? `"${meta.name}" is saved in roster — click Upload .FBX (${meta.fileName}) to bind its mesh & skeleton in this session.`
-          : 'Character not loaded in session.'
-      )
-      attachCharacterToSide(side, null)
+      setRightCharId(id)
+      attachCharacterToSide('right', found)
     }
   }
 
-  const handleDeleteSavedCharacter = (id: string) => {
-    setSavedMetas((prev) => {
-      const next = prev.filter((m) => m.id !== id)
-      persistSavedCharacterMetas(next)
-      return next
+  const handleDeleteSavedCharacter = async (id: string) => {
+    try {
+      await idbDeleteCharacter(id)
+    } catch {
+      // Ignore delete error
+    }
+    setSavedMetas((prev) => prev.filter((m) => m.id !== id))
+    setLoadedCharacters((prev) => {
+      const copy = { ...prev }
+      delete copy[id]
+      return copy
     })
     if (leftCharId === id) {
-      setLeftCharId('builtin')
+      setLeftCharId('')
       attachCharacterToSide('left', null)
     }
     if (rightCharId === id) {
-      setRightCharId('builtin')
+      setRightCharId('')
       attachCharacterToSide('right', null)
     }
   }
 
-  const handleMoveUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAnimationJsonUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? [])
     e.target.value = ''
-    const rig = fightersRef.current?.left.rig
-    if (!files.length || !rig) return
+    if (!files.length) return
 
-    setStatusBanner(`Importing ${files.length} Mixamo animation clip(s)...`)
-    const added: CustomMoveClip[] = []
+    const imported: SavedAnimationClip[] = []
     for (const file of files) {
       try {
-        const move = await parseMixamoMoveFbx(file, rig, 1.65)
-        added.push(move)
+        const text = await file.text()
+        const parsed = JSON.parse(text) as unknown
+        const fallback = file.name.replace(/\.json$/i, '')
+
+        if (Array.isArray(parsed)) {
+          parsed.forEach((item, idx) => {
+            const norm = normalizeClip(item, `${fallback}_${idx + 1}`)
+            if (norm) imported.push(norm)
+          })
+        } else if (parsed && typeof parsed === 'object') {
+          const rec = parsed as Record<string, unknown>
+          if (Array.isArray(rec.animations)) {
+            rec.animations.forEach((item, idx) => {
+              const norm = normalizeClip(item, `${fallback}_${idx + 1}`)
+              if (norm) imported.push(norm)
+            })
+          } else {
+            const norm = normalizeClip(rec, fallback)
+            if (norm) imported.push(norm)
+          }
+        }
       } catch (err) {
-        console.error(`Move import failed for ${file.name}:`, err)
+        console.error(`Failed to parse JSON ${file.name}:`, err)
       }
     }
 
-    if (added.length > 0) {
-      setCustomMoves((prev) => [...prev, ...added])
-      setEnabledCustomMoveIds((prev) => [...prev, ...added.map((m) => m.id)])
-      setStatusBanner(`Imported ${added.length} move(s): ${added.map((m) => m.name).join(', ')}`)
+    if (imported.length > 0) {
+      setSavedAnimations((prev) => {
+        const map = new Map<string, SavedAnimationClip>()
+        for (const m of prev) map.set(m.moveName, m)
+        for (const m of imported) map.set(m.moveName, m)
+        const merged = Array.from(map.values())
+        setEnabledMoveNames((en) =>
+          Array.from(new Set([...en, ...imported.map((x) => x.moveName)]))
+        )
+        return merged
+      })
+      setStatusBanner(
+        `Loaded ${imported.length} saved animation(s): ${imported.map((m) => m.moveName).join(', ')}`
+      )
     } else {
-      setStatusBanner('No valid animation clips found in uploaded FBX.')
+      setStatusBanner('No valid saved animation JSON found.')
     }
   }
 
-  const triggerMoveOnFighter = (
-    side: 'left' | 'right',
-    kind: 'builtin' | 'custom',
-    idOrState: string
-  ) => {
+  const triggerSavedMoveOnFighter = (side: 'left' | 'right', moveName: string) => {
     const pair = fightersRef.current
     if (!pair || winnerRef.current) return
     const actor = side === 'left' ? pair.left : pair.right
-    if (actor.knockedDown) return
+    if (!actor.customChar || actor.knockedDown) return
+    const mv = savedAnimationsRef.current.find((m) => m.moveName === moveName)
+    if (!mv) return
 
+    actor.activeSavedMove = mv
     actor.moveElapsed = 0
     actor.hasDealtImpact = false
-    if (kind === 'custom') {
-      const mv = customMovesRef.current.find((m) => m.id === idOrState)
-      if (mv) {
-        actor.activeCustomMove = mv
-        actor.animState = 'power_jab'
-        actor.stamina = Math.max(0, actor.stamina - 10)
-      }
-    } else {
-      actor.activeCustomMove = null
-      actor.animState = idOrState as AnimState
-      actor.stamina = Math.max(0, actor.stamina - 8)
-    }
+    actor.stamina = Math.max(0, actor.stamina - 10)
   }
 
-  const resetMatch = () => {
+  const resetMatchState = () => {
     const pair = fightersRef.current
     if (!pair) return
     winnerRef.current = null
@@ -1287,19 +756,31 @@ export default function MixamoCharacterAnimTrialPage() {
       f.posZ = 0
       f.facingYaw = yaw
       f.animState = 'idle_guard'
-      f.activeCustomMove = null
+      f.activeSavedMove = null
       f.moveElapsed = 0
       f.hasDealtImpact = false
       f.knockedDown = false
       f.koProgress = 0
-      f.aiCooldown = 0.6
+      f.aiCooldown = 0.5
       f.pin.worldPos.set(x, FLOOR_SURFACE_Y, 0)
       f.pin.hasLockedFoot = false
     }
 
     resetOne(pair.left, -0.85, Math.PI * 0.5)
     resetOne(pair.right, 0.85, -Math.PI * 0.5)
-    setStatusBanner('Bout reset — testing character & animation compatibility.')
+  }
+
+  const launchFight = () => {
+    if (!activeLeftChar || !activeRightChar) {
+      setStatusBanner('Select a saved character for BOTH Left and Right corners to fight.')
+      return
+    }
+    attachCharacterToSide('left', activeLeftChar)
+    attachCharacterToSide('right', activeRightChar)
+    resetMatchState()
+    setLobbyOpen(false)
+    setPlaying(true)
+    setStatusBanner(`${activeLeftChar.name} vs ${activeRightChar.name}`)
   }
 
   useEffect(() => {
@@ -1343,14 +824,15 @@ export default function MixamoCharacterAnimTrialPage() {
       initialEnv: envRef.current,
     })
 
-    const rigA = buildBoxer(scene, leftPreset.archetype)
-    const rigB = buildBoxer(scene, rightPreset.archetype)
-    director.registerFighter(rigA)
-    director.registerFighter(rigB)
+    const archA = PARTICIPANTS[0].archetype
+    const archB = (PARTICIPANTS[1] ?? PARTICIPANTS[0]).archetype
+    const rigA = buildBoxer(scene, archA)
+    const rigB = buildBoxer(scene, archB)
+    rigA.root.visible = false
+    rigB.root.visible = false
 
     const leftFighter: FighterRuntime = {
-      id: leftPreset.id,
-      name: leftPreset.archetype.name,
+      name: 'Left Fighter',
       rig: rigA,
       customChar: null,
       pin: createFootPinState(FLOOR_SURFACE_Y, -0.85, 0, Math.PI * 0.5),
@@ -1361,18 +843,16 @@ export default function MixamoCharacterAnimTrialPage() {
       posZ: 0,
       facingYaw: Math.PI * 0.5,
       animState: 'idle_guard',
-      activeCustomMove: null,
+      activeSavedMove: null,
       moveElapsed: 0,
       hasDealtImpact: false,
       knockedDown: false,
       koProgress: 0,
-      aiCooldown: 0.7,
-      lastPose: defaultIdlePose(),
+      aiCooldown: 0.6,
     }
 
     const rightFighter: FighterRuntime = {
-      id: rightPreset.id,
-      name: rightPreset.archetype.name,
+      name: 'Right Fighter',
       rig: rigB,
       customChar: null,
       pin: createFootPinState(FLOOR_SURFACE_Y, 0.85, 0, -Math.PI * 0.5),
@@ -1383,13 +863,12 @@ export default function MixamoCharacterAnimTrialPage() {
       posZ: 0,
       facingYaw: -Math.PI * 0.5,
       animState: 'idle_guard',
-      activeCustomMove: null,
+      activeSavedMove: null,
       moveElapsed: 0,
       hasDealtImpact: false,
       knockedDown: false,
       koProgress: 0,
-      aiCooldown: 0.9,
-      lastPose: defaultIdlePose(),
+      aiCooldown: 0.8,
     }
 
     fightersRef.current = { left: leftFighter, right: rightFighter }
@@ -1399,39 +878,20 @@ export default function MixamoCharacterAnimTrialPage() {
     let lastFrame = performance.now()
     let lastUiSync = 0
 
-    const chooseNextMove = (actor: FighterRuntime) => {
-      const customPool = customMovesRef.current.filter((m) =>
-        enabledCustomIdsRef.current.includes(m.id)
+    const pickSavedMove = (actor: FighterRuntime) => {
+      const pool = savedAnimationsRef.current.filter((m) =>
+        enabledMoveNamesRef.current.includes(m.moveName)
       )
-      const builtInPool = enabledBuiltInRef.current
-
-      if (onlyUploadedRef.current && customPool.length > 0) {
-        const picked = customPool[Math.floor(Math.random() * customPool.length)]
-        actor.activeCustomMove = picked
-        actor.animState = 'power_jab'
-        actor.moveElapsed = 0
-        actor.hasDealtImpact = false
-        actor.stamina = Math.max(0, actor.stamina - 10)
-        return
-      }
-
-      const combinedCount = customPool.length + builtInPool.length
-      if (combinedCount === 0) return
-
-      const idx = Math.floor(Math.random() * combinedCount)
-      if (idx < customPool.length) {
-        actor.activeCustomMove = customPool[idx]
-        actor.animState = 'power_jab'
-      } else {
-        actor.activeCustomMove = null
-        actor.animState = builtInPool[idx - customPool.length]
-      }
+      if (!pool.length) return
+      const chosen = pool[Math.floor(Math.random() * pool.length)]
+      actor.activeSavedMove = chosen
       actor.moveElapsed = 0
       actor.hasDealtImpact = false
-      actor.stamina = Math.max(0, actor.stamina - 8)
+      actor.stamina = Math.max(0, actor.stamina - 10)
     }
 
     const stepFighter = (actor: FighterRuntime, opponent: FighterRuntime, dt: number) => {
+      if (!actor.customChar) return
       actor.stamina = Math.min(100, actor.stamina + dt * 14)
 
       if (actor.knockedDown) {
@@ -1440,10 +900,6 @@ export default function MixamoCharacterAnimTrialPage() {
         actor.rig.root.position.set(actor.posX, FLOOR_SURFACE_Y, actor.posZ)
         actor.rig.root.rotation.set(0, actor.facingYaw, 0)
         enforceFloorContact(actor.rig, FLOOR_SURFACE_Y, true)
-        actor.lastPose = samplePoseFromRig(actor.rig)
-        if (actor.customChar) {
-          applyPoseToCustomMixamoCharacter(actor.customChar, actor.lastPose, mirrorRef.current)
-        }
         return
       }
 
@@ -1454,17 +910,16 @@ export default function MixamoCharacterAnimTrialPage() {
 
       let stanceFoot: StanceFoot = 'left'
 
-      if (actor.activeCustomMove) {
+      if (actor.activeSavedMove) {
         actor.moveElapsed += dt
-        const mv = actor.activeCustomMove
+        const mv = actor.activeSavedMove
         const u = Math.min(1, actor.moveElapsed / Math.max(0.15, mv.durationSec))
-        const sampled = sampleCustomMove(mv, u)
+        const sampled = sampleSavedAnimation(mv, u)
         stanceFoot = sampled.stanceFoot
         applyPoseDataToRig(actor.rig, sampled.pose)
-        actor.lastPose = sampled.pose
 
-        if (u > 0.15 && u < 0.7 && dist > 0.78) {
-          const stepSpeed = 1.65 * dt
+        if (u > 0.1 && u < 0.75 && dist > 0.78) {
+          const stepSpeed = 1.6 * dt
           actor.posX = THREE.MathUtils.clamp(
             actor.posX + (dx / Math.max(0.01, dist)) * stepSpeed,
             -RING_WALK_LIMIT,
@@ -1481,63 +936,15 @@ export default function MixamoCharacterAnimTrialPage() {
           actor.hasDealtImpact = true
           const limbW = getLimbWorldPos(actor, mv.strikeLimb)
           const torsoW = getTorsoCenterWorld(opponent)
-          if (limbW.distanceTo(torsoW) <= 1.25 || dist <= 1.35) {
-            opponent.hp = Math.max(0, opponent.hp - mv.damage)
-            const hitDir = new THREE.Vector3(dx, 0.25, dz).normalize()
-            director.onImpact({
-              pos: torsoW,
-              dir: hitDir,
-              severity: mv.damage >= 20 ? 'crushing' : 'heavy',
-            })
-            if (opponent.hp <= 0 && !opponent.knockedDown) {
-              opponent.knockedDown = true
-              opponent.koProgress = 0
-              winnerRef.current = actor.name
-              director.onMatSlam(new THREE.Vector3(opponent.posX, FLOOR_SURFACE_Y, opponent.posZ))
-              setStatusBanner(`${actor.name} wins by KO!`)
-            }
-          }
-        }
-
-        if (u >= 1) {
-          actor.activeCustomMove = null
-          actor.animState = 'idle_guard'
-          actor.moveElapsed = 0
-          actor.aiCooldown = 0.45 + Math.random() * 0.45
-        }
-      } else if (actor.animState !== 'idle_guard' && actor.animState !== 'walk_natural') {
-        actor.moveElapsed += dt
-        const dur = 0.48
-        const u = Math.min(1, actor.moveElapsed / dur)
-        const targetVec = new THREE.Vector3(opponent.posX, FLOOR_SURFACE_Y + 1.15, opponent.posZ)
-        stanceFoot = applyBoxerPose(
-          actor.rig,
-          actor.moveElapsed,
-          actor.animState,
-          0.45,
-          undefined,
-          targetVec,
-          { animDuration: dur }
-        )
-        actor.lastPose = samplePoseFromRig(actor.rig)
-
-        const pulse = Math.max(
-          ballisticPunchCurve(u),
-          coilCurve(u, 0.2, 0.35),
-          kineticPhase(u, 0.15, 1.3)
-        )
-        if (!actor.hasDealtImpact && pulse > 0.78 && !winnerRef.current) {
-          actor.hasDealtImpact = true
-          if (dist <= 1.35) {
-            const dmg =
-              actor.animState.includes('kick') || actor.animState.includes('overhand') ? 18 : 11
+          if (limbW.distanceTo(torsoW) <= 1.35 || dist <= 1.4) {
+            const isHeavy =
+              mv.tags?.includes('heavy') || mv.tags?.includes('power') || mv.category === 'elbow'
+            const dmg = isHeavy ? 20 : 14
             opponent.hp = Math.max(0, opponent.hp - dmg)
-            const torsoW = getTorsoCenterWorld(opponent)
-            const hitDir = new THREE.Vector3(dx, 0.2, dz).normalize()
             director.onImpact({
               pos: torsoW,
-              dir: hitDir,
-              severity: dmg >= 18 ? 'heavy' : 'light',
+              dir: new THREE.Vector3(dx, 0.25, dz).normalize(),
+              severity: isHeavy ? 'heavy' : 'light',
             })
             if (opponent.hp <= 0 && !opponent.knockedDown) {
               opponent.knockedDown = true
@@ -1550,7 +957,7 @@ export default function MixamoCharacterAnimTrialPage() {
         }
 
         if (u >= 1) {
-          actor.animState = 'idle_guard'
+          actor.activeSavedMove = null
           actor.moveElapsed = 0
           actor.aiCooldown = 0.4 + Math.random() * 0.45
         }
@@ -1574,13 +981,11 @@ export default function MixamoCharacterAnimTrialPage() {
           actor.animState = 'idle_guard'
           stanceFoot = applyBoxerPose(actor.rig, simTime, 'idle_guard', 0.35)
           if (actor.aiCooldown <= 0) {
-            chooseNextMove(actor)
+            pickSavedMove(actor)
           }
         }
-        actor.lastPose = samplePoseFromRig(actor.rig)
       } else {
         stanceFoot = applyBoxerPose(actor.rig, simTime, 'idle_guard', 0.3)
-        actor.lastPose = samplePoseFromRig(actor.rig)
       }
 
       actor.pin.worldPos.set(actor.posX, FLOOR_SURFACE_Y, actor.posZ)
@@ -1593,10 +998,6 @@ export default function MixamoCharacterAnimTrialPage() {
         actor.facingYaw,
         0.55
       )
-
-      if (actor.customChar) {
-        applyPoseToCustomMixamoCharacter(actor.customChar, actor.lastPose, mirrorRef.current)
-      }
     }
 
     const animate = (now: number) => {
@@ -1611,7 +1012,7 @@ export default function MixamoCharacterAnimTrialPage() {
         director.setEnvironment(appliedEnv)
       }
 
-      if (playingRef.current) {
+      if (!lobbyOpenRef.current && playingRef.current) {
         simTime += rawDt
         if (!winnerRef.current) {
           roundSecRef.current += rawDt
@@ -1637,15 +1038,15 @@ export default function MixamoCharacterAnimTrialPage() {
           leftHp: leftFighter.hp,
           leftMaxHp: leftFighter.maxHp,
           leftStamina: leftFighter.stamina,
-          leftAction: leftFighter.activeCustomMove
-            ? `FBX: ${leftFighter.activeCustomMove.name}`
+          leftAction: leftFighter.activeSavedMove
+            ? leftFighter.activeSavedMove.moveName
             : leftFighter.animState,
           rightName: rightFighter.name,
           rightHp: rightFighter.hp,
           rightMaxHp: rightFighter.maxHp,
           rightStamina: rightFighter.stamina,
-          rightAction: rightFighter.activeCustomMove
-            ? `FBX: ${rightFighter.activeCustomMove.name}`
+          rightAction: rightFighter.activeSavedMove
+            ? rightFighter.activeSavedMove.moveName
             : rightFighter.animState,
           winner: winnerRef.current,
           roundSec: roundSecRef.current,
@@ -1670,380 +1071,401 @@ export default function MixamoCharacterAnimTrialPage() {
       renderer.dispose()
       mount.innerHTML = ''
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const toggleBuiltInMove = (m: AnimState) => {
-    setEnabledBuiltInMoves((prev) =>
-      prev.includes(m) ? prev.filter((item) => item !== m) : [...prev, m]
+  const toggleMove = (moveName: string) => {
+    setEnabledMoveNames((prev) =>
+      prev.includes(moveName) ? prev.filter((m) => m !== moveName) : [...prev, moveName]
     )
   }
 
-  const toggleCustomMove = (id: string) => {
-    setEnabledCustomMoveIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    )
-  }
-
-  const inspectedChar = activeLeftCustom ?? activeRightCustom
+  const canLaunch = Boolean(activeLeftChar && activeRightChar)
 
   return (
     <div className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-black overflow-hidden font-sans select-none text-white">
       <div ref={mountRef} className="w-full h-full" />
 
-      {/* Hidden File Inputs */}
       <input
-        ref={charLeftInputRef}
-        type="file"
-        accept=".fbx"
-        onChange={(e) => handleCharacterUpload('left', e)}
-        className="hidden"
-      />
-      <input
-        ref={charRightInputRef}
-        type="file"
-        accept=".fbx"
-        onChange={(e) => handleCharacterUpload('right', e)}
-        className="hidden"
-      />
-      <input
-        ref={moveInputRef}
+        ref={charInputRef}
         type="file"
         accept=".fbx"
         multiple
-        onChange={handleMoveUpload}
+        onChange={handleCharacterUpload}
+        className="hidden"
+      />
+      <input
+        ref={jsonInputRef}
+        type="file"
+        accept=".json"
+        multiple
+        onChange={handleAnimationJsonUpload}
         className="hidden"
       />
 
-      {/* Top HUD */}
-      <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-start justify-between gap-2 z-10">
-        <div className="w-72 bg-slate-950/85 backdrop-blur border border-sky-400/40 rounded-xl p-2.5">
-          <div className="flex items-center justify-between text-xs font-black">
-            <span className="text-sky-300 truncate">{hudState.leftName}</span>
-            <span className="font-mono text-slate-300">{Math.ceil(hudState.leftHp)} HP</span>
-          </div>
-          <div className="w-full h-2 bg-slate-800 rounded overflow-hidden mt-1">
-            <div
-              className="h-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-all duration-100"
-              style={{ width: `${(hudState.leftHp / hudState.leftMaxHp) * 100}%` }}
-            />
-          </div>
-          <div className="w-full h-1 bg-slate-900 rounded overflow-hidden mt-1">
-            <div
-              className="h-full bg-amber-400 transition-all duration-75"
-              style={{ width: `${hudState.leftStamina}%` }}
-            />
-          </div>
-          <div className="text-[10px] font-mono text-amber-300 mt-1 truncate">
-            {hudState.leftAction}
-          </div>
-        </div>
-
-        <div className="bg-slate-950/90 backdrop-blur border border-amber-400/50 rounded-xl px-4 py-2 text-center max-w-md">
-          <div className="text-[10px] font-black tracking-widest text-amber-400 uppercase">
-            MIXAMO CHARACTER + ANIMATION LAB
-          </div>
-          <div className="text-xl font-mono font-black">
-            {Math.floor(hudState.roundSec / 60)}:
-            {String(Math.floor(hudState.roundSec % 60)).padStart(2, '0')}
-          </div>
-          <div className="text-[11px] text-slate-200 truncate">{statusBanner}</div>
-        </div>
-
-        <div className="w-72 bg-slate-950/85 backdrop-blur border border-orange-500/40 rounded-xl p-2.5">
-          <div className="flex items-center justify-between text-xs font-black">
-            <span className="font-mono text-slate-300">{Math.ceil(hudState.rightHp)} HP</span>
-            <span className="text-orange-400 truncate">{hudState.rightName}</span>
-          </div>
-          <div className="w-full h-2 bg-slate-800 rounded overflow-hidden mt-1">
-            <div
-              className="h-full bg-gradient-to-l from-red-600 to-orange-400 transition-all duration-100 ml-auto"
-              style={{ width: `${(hudState.rightHp / hudState.rightMaxHp) * 100}%` }}
-            />
-          </div>
-          <div className="w-full h-1 bg-slate-900 rounded overflow-hidden mt-1">
-            <div
-              className="h-full bg-amber-400 transition-all duration-75 ml-auto"
-              style={{ width: `${hudState.rightStamina}%` }}
-            />
-          </div>
-          <div className="text-[10px] font-mono text-amber-300 mt-1 text-right truncate">
-            {hudState.rightAction}
-          </div>
-        </div>
-      </div>
-
-      {/* Left Panel: Upload, Save & Test Mixamo Human Characters */}
-      <div className="absolute left-3 top-28 bottom-16 w-80 bg-slate-950/88 backdrop-blur border border-white/15 rounded-xl p-3 z-10 flex flex-col gap-2.5 overflow-y-auto">
-        <div className="text-[10px] font-black uppercase tracking-widest text-amber-400">
-          1. MIXAMO HUMANS ({savedMetas.length} SAVED)
-        </div>
-
-        <div className="space-y-1.5 bg-sky-950/25 border border-sky-400/30 rounded-lg p-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-black text-sky-300">Left Fighter</span>
-            <button
-              onClick={() => charLeftInputRef.current?.click()}
-              className="px-2 py-0.5 rounded bg-sky-500 hover:bg-sky-400 text-black text-[10px] font-black"
-            >
-              Upload & Save .FBX
-            </button>
-          </div>
-          <select
-            value={leftCharId}
-            onChange={(e) => handleSelectCharacter('left', e.target.value)}
-            className="w-full bg-slate-900 border border-white/15 rounded px-2 py-1 text-xs text-white"
-          >
-            <option value="builtin">Default Rig: {leftPreset.archetype.name}</option>
-            {savedMetas.map((m) => (
-              <option key={m.id} value={m.id}>
-                {loadedCharacters[m.id] ? '● ' : '○ '}
-                {m.name} ({m.matchedBones.length}/12 bones)
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="space-y-1.5 bg-orange-950/25 border border-orange-500/30 rounded-lg p-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-black text-orange-300">Right Fighter</span>
-            <button
-              onClick={() => charRightInputRef.current?.click()}
-              className="px-2 py-0.5 rounded bg-orange-500 hover:bg-orange-400 text-black text-[10px] font-black"
-            >
-              Upload & Save .FBX
-            </button>
-          </div>
-          <select
-            value={rightCharId}
-            onChange={(e) => handleSelectCharacter('right', e.target.value)}
-            className="w-full bg-slate-900 border border-white/15 rounded px-2 py-1 text-xs text-white"
-          >
-            <option value="builtin">Default Rig: {rightPreset.archetype.name}</option>
-            {savedMetas.map((m) => (
-              <option key={m.id} value={m.id}>
-                {loadedCharacters[m.id] ? '● ' : '○ '}
-                {m.name} ({m.matchedBones.length}/12 bones)
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Saved Roster List */}
-        {savedMetas.length > 0 && (
-          <div className="space-y-1 bg-black/40 border border-white/10 rounded-lg p-2">
-            <div className="text-[9px] font-black uppercase tracking-wider text-slate-400">
-              Saved Roster (● Ready · ○ Re-pick .FBX)
-            </div>
-            {savedMetas.map((m) => {
-              const isReady = Boolean(loadedCharacters[m.id])
-              return (
-                <div
-                  key={m.id}
-                  className="flex items-center justify-between gap-1 text-[10px] bg-slate-900/80 rounded px-2 py-1"
-                >
-                  <button
-                    onClick={() => handleSelectCharacter('left', m.id)}
-                    className="truncate text-left flex-1 font-bold text-slate-200 hover:text-sky-300"
-                    title={m.fileName}
-                  >
-                    {isReady ? '● ' : '○ '}
-                    {m.name}
-                  </button>
-                  <span className="font-mono text-[9px] text-emerald-300 shrink-0">
-                    {m.matchedBones.length}/12
-                  </span>
-                  <button
-                    onClick={() => handleDeleteSavedCharacter(m.id)}
-                    className="text-slate-500 hover:text-red-400 px-1"
-                    title="Remove from saved roster"
-                  >
-                    ×
-                  </button>
-                </div>
-              )
-            })}
-          </div>
-        )}
-
-        {/* Bone Compatibility & Retargeting Diagnostic */}
-        <div className="bg-black/50 border border-amber-500/30 rounded-lg p-2 space-y-1.5">
-          <div className="text-[9px] font-black uppercase tracking-wider text-amber-300">
-            Mixamo Compatibility Check
-          </div>
-          {inspectedChar ? (
-            <>
-              <div className="text-[10px] text-slate-200 font-mono">
-                {inspectedChar.name} · {inspectedChar.heightM}m ·{' '}
-                {inspectedChar.matchedBones.length}/12 bones
+      {/* DEFAULT ENTRY LOBBY */}
+      {lobbyOpen && (
+        <div className="absolute inset-0 z-30 bg-slate-950/95 p-4 md:p-6 flex flex-col gap-4 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/15 shrink-0">
+            <div>
+              <div className="text-xs font-black tracking-[0.22em] text-amber-400 uppercase">
+                SAVED ANIMATIONS FIGHT LAB
               </div>
-              {inspectedChar.missingBones.length > 0 ? (
-                <div className="text-[10px] text-amber-400 font-mono">
-                  Missing: {inspectedChar.missingBones.join(', ')}
+              <div className="text-xs text-slate-300 mt-0.5">{statusBanner}</div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => charInputRef.current?.click()}
+                className="px-4 py-2 rounded-lg text-xs font-black bg-amber-500 hover:bg-amber-400 text-black uppercase tracking-wider"
+              >
+                + Upload Characters (.FBX)
+              </button>
+              <button
+                onClick={() => jsonInputRef.current?.click()}
+                className="px-4 py-2 rounded-lg text-xs font-black bg-sky-500 hover:bg-sky-400 text-black uppercase tracking-wider"
+              >
+                + Load Saved Moves (.JSON)
+              </button>
+              <button
+                onClick={launchFight}
+                disabled={!canLaunch}
+                className="px-5 py-2 rounded-lg text-xs font-black bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-black uppercase tracking-wider"
+              >
+                Launch Fight
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-[1.1fr_1fr_1.1fr] gap-4 flex-1 min-h-0">
+            {/* Column 1: Characters (Persisted in IndexedDB) */}
+            <div className="bg-slate-900/80 border border-white/15 rounded-xl p-4 flex flex-col gap-3 min-h-0">
+              <div className="flex items-center justify-between shrink-0">
+                <span className="text-xs font-black uppercase tracking-wider text-amber-400">
+                  1. Characters ({readyCharacterList.length} Ready)
+                </span>
+                <button
+                  onClick={() => charInputRef.current?.click()}
+                  className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-[11px] font-bold"
+                >
+                  + Add .FBX
+                </button>
+              </div>
+
+              {savedMetas.length === 0 ? (
+                <div
+                  onClick={() => charInputRef.current?.click()}
+                  className="flex-1 border-2 border-dashed border-amber-400/40 hover:border-amber-400 rounded-xl flex flex-col items-center justify-center p-6 text-center cursor-pointer bg-black/30"
+                >
+                  <div className="text-sm font-black text-amber-300 uppercase">
+                    Upload Character .FBX Files
+                  </div>
+                  <div className="text-xs text-slate-400 mt-1">
+                    Uploaded characters are saved in IndexedDB and stay selectable across refreshes.
+                  </div>
                 </div>
               ) : (
-                <div className="text-[10px] text-emerald-300">
-                  All core Mixamo limb & spine bones detected.
+                <div className="space-y-2 overflow-y-auto pr-1 flex-1 min-h-0">
+                  {savedMetas.map((m) => {
+                    const loaded = loadedCharacters[m.id]
+                    const isLeft = leftCharId === m.id && Boolean(loaded)
+                    const isRight = rightCharId === m.id && Boolean(loaded)
+
+                    return (
+                      <div
+                        key={m.id}
+                        className={`rounded-xl border p-3 flex items-center justify-between gap-2 ${
+                          isLeft
+                            ? 'bg-sky-950/40 border-sky-400'
+                            : isRight
+                              ? 'bg-orange-950/40 border-orange-400'
+                              : 'bg-black/45 border-white/10'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                loaded ? 'bg-emerald-400' : 'bg-slate-600'
+                              }`}
+                            />
+                            <span className="text-sm font-black text-white truncate">{m.name}</span>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                            {m.heightM}m{!loaded ? ' · Loading from cache...' : ''}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            disabled={!loaded}
+                            onClick={() => assignCharacterToCorner('left', m.id)}
+                            className={`px-2.5 py-1 rounded text-[11px] font-black border disabled:opacity-40 ${
+                              isLeft
+                                ? 'bg-sky-500 text-black border-sky-300'
+                                : 'bg-sky-500/20 text-sky-300 border-sky-400/40'
+                            }`}
+                          >
+                            Left
+                          </button>
+                          <button
+                            disabled={!loaded}
+                            onClick={() => assignCharacterToCorner('right', m.id)}
+                            className={`px-2.5 py-1 rounded text-[11px] font-black border disabled:opacity-40 ${
+                              isRight
+                                ? 'bg-orange-500 text-black border-orange-300'
+                                : 'bg-orange-500/20 text-orange-300 border-orange-400/40'
+                            }`}
+                          >
+                            Right
+                          </button>
+                          <button
+                            onClick={() => handleDeleteSavedCharacter(m.id)}
+                            className="px-1.5 py-1 text-slate-500 hover:text-red-400 text-xs font-bold"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
                 </div>
               )}
-              <label className="flex items-center justify-between text-[10px] text-slate-300 pt-1 border-t border-white/10 cursor-pointer">
-                <span>Mirror X axis on custom rig</span>
-                <input
-                  type="checkbox"
-                  checked={mirrorCustomRig}
-                  onChange={(e) => setMirrorCustomRig(e.target.checked)}
-                  className="accent-amber-400"
-                />
-              </label>
-            </>
-          ) : (
-            <div className="text-[10px] text-slate-400">
-              Upload a Mixamo character .FBX to verify bone mapping and test how your Mixamo animations drive its skeleton.
             </div>
-          )}
-        </div>
 
-        <div className="flex gap-1.5 mt-auto">
-          <button
-            onClick={() => setPlaying((p) => !p)}
-            className={`flex-1 py-1.5 rounded-lg text-xs font-black ${
-              playing ? 'bg-amber-500 text-black' : 'bg-emerald-600 text-white'
-            }`}
-          >
-            {playing ? 'Pause' : 'Play'}
-          </button>
-          <button
-            onClick={resetMatch}
-            className="flex-1 py-1.5 rounded-lg text-xs font-black bg-red-600 hover:bg-red-500 text-white"
-          >
-            Reset Fight
-          </button>
-        </div>
-      </div>
-
-      {/* Right Panel: Upload & Test Mixamo Animations */}
-      <div className="absolute right-3 top-28 bottom-16 w-80 bg-slate-950/88 backdrop-blur border border-white/15 rounded-xl p-3 z-10 flex flex-col gap-2.5">
-        <div className="flex items-center justify-between">
-          <span className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
-            2. MIXAMO MOVES ({customMoves.length})
-          </span>
-          <button
-            onClick={() => moveInputRef.current?.click()}
-            className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-black text-[10px] font-black"
-          >
-            + Upload FBX Moves
-          </button>
-        </div>
-
-        <label className="flex items-center justify-between text-[11px] bg-white/5 border border-white/10 rounded-lg px-2.5 py-1.5 cursor-pointer">
-          <span className="text-slate-200 font-bold">Fight using ONLY uploaded moves</span>
-          <input
-            type="checkbox"
-            checked={useOnlyUploadedMoves}
-            onChange={(e) => setUseOnlyUploadedMoves(e.target.checked)}
-            className="accent-emerald-400"
-          />
-        </label>
-
-        <div className="space-y-1.5 overflow-y-auto pr-1 flex-1">
-          {customMoves.length === 0 ? (
-            <div className="text-[11px] text-slate-400 bg-black/40 border border-dashed border-white/15 rounded-lg p-3 text-center">
-              Upload Mixamo animation `.fbx` files and press <span className="text-sky-300 font-bold">L</span> or{' '}
-              <span className="text-orange-300 font-bold">R</span> to test them on your uploaded character.
-            </div>
-          ) : (
-            customMoves.map((mv) => {
-              const active = enabledCustomMoveIds.includes(mv.id)
-              return (
-                <div
-                  key={mv.id}
-                  className="bg-slate-900/90 border border-white/10 rounded-lg p-2 flex items-center justify-between gap-1.5"
-                >
-                  <button
-                    onClick={() => toggleCustomMove(mv.id)}
-                    className="flex items-center gap-1.5 min-w-0 text-left"
-                  >
-                    <span
-                      className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                        active ? 'bg-emerald-400' : 'bg-slate-600'
-                      }`}
-                    />
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-bold text-white truncate">{mv.name}</div>
-                      <div className="text-[9px] text-slate-400 font-mono">
-                        {mv.durationSec}s · {mv.strikeLimb} · {mv.damage} DMG
-                      </div>
+            {/* Column 2: Pair & Launch */}
+            <div className="bg-slate-900/80 border border-amber-400/35 rounded-xl p-4 flex flex-col justify-between gap-4 min-h-0">
+              <div>
+                <div className="text-xs font-black uppercase tracking-wider text-amber-400 mb-3">
+                  2. Matchup Pair
+                </div>
+                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+                  <div className="bg-sky-950/35 border border-sky-400/40 rounded-xl p-3 text-center">
+                    <div className="text-[10px] font-black uppercase text-sky-400 mb-1">LEFT</div>
+                    <div className="text-sm font-black text-white truncate">
+                      {activeLeftChar ? activeLeftChar.name : 'Not Selected'}
                     </div>
-                  </button>
+                  </div>
+                  <div className="text-xl font-black italic text-amber-400">VS</div>
+                  <div className="bg-orange-950/35 border border-orange-500/40 rounded-xl p-3 text-center">
+                    <div className="text-[10px] font-black uppercase text-orange-400 mb-1">
+                      RIGHT
+                    </div>
+                    <div className="text-sm font-black text-white truncate">
+                      {activeRightChar ? activeRightChar.name : 'Not Selected'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs bg-black/40 border border-white/10 rounded-xl p-3">
+                <span className="text-slate-300">Environment:</span>
+                <button
+                  onClick={() =>
+                    setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
+                  }
+                  className="px-2.5 py-1 rounded bg-slate-800 text-sky-300 border border-sky-500/40 font-bold"
+                >
+                  {ENV_PRESETS[envKey].label}
+                </button>
+              </div>
+
+              <button
+                onClick={launchFight}
+                disabled={!canLaunch}
+                className="w-full py-3 rounded-xl text-sm font-black bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-black uppercase tracking-widest"
+              >
+                {canLaunch ? 'Launch Fight' : 'Select Left & Right Characters'}
+              </button>
+            </div>
+
+            {/* Column 3: Saved Animations (JSON) */}
+            <div className="bg-slate-900/80 border border-white/15 rounded-xl p-4 flex flex-col gap-3 min-h-0">
+              <div className="flex items-center justify-between shrink-0">
+                <span className="text-xs font-black uppercase tracking-wider text-emerald-400">
+                  3. Saved Animations ({savedAnimations.length})
+                </span>
+                <button
+                  onClick={() => jsonInputRef.current?.click()}
+                  className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-black text-[11px] font-black"
+                >
+                  + Load .JSON
+                </button>
+              </div>
+
+              {savedAnimations.length === 0 ? (
+                <div
+                  onClick={() => jsonInputRef.current?.click()}
+                  className="flex-1 border-2 border-dashed border-emerald-400/40 hover:border-emerald-400 rounded-xl flex flex-col items-center justify-center p-6 text-center cursor-pointer bg-black/30"
+                >
+                  <div className="text-sm font-black text-emerald-300 uppercase">
+                    Load Saved Animation JSONs
+                  </div>
+                  <div className="text-xs text-slate-400 mt-1">
+                    Upload saved JSON clips (such as `elbow_punching`) with `durationSec`,
+                    `impactU`, `strikeLimb`, and `keyframes`.
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2 overflow-y-auto pr-1 flex-1 min-h-0">
+                  {savedAnimations.map((mv) => {
+                    const active = enabledMoveNames.includes(mv.moveName)
+                    const kfCount = Array.isArray(mv.keyframes) ? mv.keyframes.length : 0
+                    return (
+                      <button
+                        key={mv.moveName}
+                        onClick={() => toggleMove(mv.moveName)}
+                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl border text-left ${
+                          active
+                            ? 'bg-emerald-950/35 border-emerald-400/50 text-white'
+                            : 'bg-black/40 border-white/10 text-slate-400'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-black truncate">{mv.moveName}</div>
+                          <div className="text-[10px] font-mono text-slate-400">
+                            {mv.durationSec}s · hit u={mv.impactU} · {mv.strikeLimb} · {kfCount} KFs
+                          </div>
+                        </div>
+                        <span className="text-[10px] font-black uppercase">
+                          {active ? 'ACTIVE' : 'OFF'}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LIVE BOUT HUD */}
+      {!lobbyOpen && (
+        <>
+          <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-start justify-between gap-2 z-10">
+            <div className="w-72 bg-slate-950/85 backdrop-blur border border-sky-400/40 rounded-xl p-2.5">
+              <div className="flex items-center justify-between text-xs font-black">
+                <span className="text-sky-300 truncate">{hudState.leftName}</span>
+                <span className="font-mono text-slate-300">{Math.ceil(hudState.leftHp)} HP</span>
+              </div>
+              <div className="w-full h-2 bg-slate-800 rounded overflow-hidden mt-1">
+                <div
+                  className="h-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-all duration-100"
+                  style={{ width: `${(hudState.leftHp / hudState.leftMaxHp) * 100}%` }}
+                />
+              </div>
+              <div className="text-[10px] font-mono text-amber-300 mt-1 truncate">
+                {hudState.leftAction}
+              </div>
+            </div>
+
+            <div className="bg-slate-950/90 backdrop-blur border border-amber-400/50 rounded-xl px-4 py-2 text-center max-w-md">
+              <div className="text-[10px] font-black tracking-widest text-amber-400 uppercase">
+                SAVED ANIMATION BOUT
+              </div>
+              <div className="text-xl font-mono font-black">
+                {Math.floor(hudState.roundSec / 60)}:
+                {String(Math.floor(hudState.roundSec % 60)).padStart(2, '0')}
+              </div>
+              <div className="text-[11px] text-slate-200 truncate">{statusBanner}</div>
+            </div>
+
+            <div className="w-72 bg-slate-950/85 backdrop-blur border border-orange-500/40 rounded-xl p-2.5">
+              <div className="flex items-center justify-between text-xs font-black">
+                <span className="font-mono text-slate-300">{Math.ceil(hudState.rightHp)} HP</span>
+                <span className="text-orange-400 truncate">{hudState.rightName}</span>
+              </div>
+              <div className="w-full h-2 bg-slate-800 rounded overflow-hidden mt-1">
+                <div
+                  className="h-full bg-gradient-to-l from-red-600 to-orange-400 transition-all duration-100 ml-auto"
+                  style={{ width: `${(hudState.rightHp / hudState.rightMaxHp) * 100}%` }}
+                />
+              </div>
+              <div className="text-[10px] font-mono text-amber-300 mt-1 text-right truncate">
+                {hudState.rightAction}
+              </div>
+            </div>
+          </div>
+
+          {savedAnimations.length > 0 && (
+            <div className="absolute right-3 top-24 w-64 max-h-[60vh] overflow-y-auto bg-slate-950/85 backdrop-blur border border-white/15 rounded-xl p-2.5 z-10 space-y-1.5">
+              <div className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
+                Fire Saved Move
+              </div>
+              {savedAnimations.map((mv) => (
+                <div
+                  key={mv.moveName}
+                  className="flex items-center justify-between gap-1 bg-slate-900/90 border border-white/10 rounded px-2 py-1"
+                >
+                  <span className="text-[11px] font-bold truncate">{mv.moveName}</span>
                   <div className="flex gap-1 shrink-0">
                     <button
-                      onClick={() => triggerMoveOnFighter('left', 'custom', mv.id)}
-                      className="px-1.5 py-0.5 rounded bg-sky-500/25 hover:bg-sky-500/40 text-sky-200 border border-sky-400/40 text-[9px] font-black"
-                      title="Test move on Left fighter"
+                      onClick={() => triggerSavedMoveOnFighter('left', mv.moveName)}
+                      className="px-1.5 py-0.5 rounded bg-sky-500/30 text-sky-200 text-[9px] font-black"
                     >
                       L
                     </button>
                     <button
-                      onClick={() => triggerMoveOnFighter('right', 'custom', mv.id)}
-                      className="px-1.5 py-0.5 rounded bg-orange-500/25 hover:bg-orange-500/40 text-orange-200 border border-orange-500/40 text-[9px] font-black"
-                      title="Test move on Right fighter"
+                      onClick={() => triggerSavedMoveOnFighter('right', mv.moveName)}
+                      className="px-1.5 py-0.5 rounded bg-orange-500/30 text-orange-200 text-[9px] font-black"
                     >
                       R
                     </button>
                   </div>
                 </div>
-              )
-            })
+              ))}
+            </div>
           )}
 
-          <div className="pt-2 border-t border-white/10">
-            <div className="text-[9px] font-black uppercase tracking-wider text-slate-400 mb-1">
-              Built-in Moves (Test on L / R)
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {DEFAULT_BUILT_IN_MOVES.map((m) => {
-                const on = enabledBuiltInMoves.includes(m)
-                return (
-                  <button
-                    key={m}
-                    onClick={() => toggleBuiltInMove(m)}
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-mono border ${
-                      on
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-400/40'
-                        : 'bg-slate-900 text-slate-500 border-white/10'
-                    }`}
-                  >
-                    {m.replace(/_/g, ' ')}
-                  </button>
-                )
-              })}
-            </div>
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/88 backdrop-blur border border-white/15 rounded-xl px-3 py-1.5 z-10">
+            <button
+              onClick={() => {
+                setPlaying(false)
+                setLobbyOpen(true)
+              }}
+              className="px-3 py-1 rounded text-xs font-black bg-amber-500 text-black"
+            >
+              Setup Lobby
+            </button>
+            <button
+              onClick={() => setPlaying((p) => !p)}
+              className={`px-3 py-1 rounded text-xs font-bold ${
+                playing ? 'bg-red-600' : 'bg-emerald-600'
+              }`}
+            >
+              {playing ? 'Pause' : 'Play'}
+            </button>
+            <button
+              onClick={() => {
+                resetMatchState()
+                setPlaying(true)
+              }}
+              className="px-2.5 py-1 rounded text-xs font-bold bg-slate-800 text-white"
+            >
+              Rematch
+            </button>
+            {CAMERA_OPTIONS.map((cam) => (
+              <button
+                key={cam.id}
+                onClick={() => setCameraMode(cam.id)}
+                className={`px-2 py-1 rounded text-[11px] font-bold ${
+                  cameraMode === cam.id ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                {cam.label}
+              </button>
+            ))}
+            <button
+              onClick={() =>
+                setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
+              }
+              className="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-sky-400 border border-sky-600/40"
+            >
+              Env: {ENV_PRESETS[envKey].label}
+            </button>
           </div>
-        </div>
-      </div>
-
-      {/* Bottom Camera & Environment Bar */}
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/88 backdrop-blur border border-white/15 rounded-xl px-3 py-1.5 z-10">
-        {CAMERA_OPTIONS.map((cam) => (
-          <button
-            key={cam.id}
-            onClick={() => setCameraMode(cam.id)}
-            className={`px-2 py-1 rounded text-[11px] font-bold ${
-              cameraMode === cam.id ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-300'
-            }`}
-          >
-            {cam.label}
-          </button>
-        ))}
-        <button
-          onClick={() =>
-            setEnvKey((prev) => ENV_ORDER[(ENV_ORDER.indexOf(prev) + 1) % ENV_ORDER.length])
-          }
-          className="px-2.5 py-1 rounded text-[11px] font-bold bg-slate-800 text-sky-400 border border-sky-600/40"
-        >
-          Env: {ENV_PRESETS[envKey].label}
-        </button>
-      </div>
+        </>
+      )}
     </div>
   )
 }

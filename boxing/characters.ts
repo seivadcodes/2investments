@@ -1068,7 +1068,7 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     rig.neck.add(earDrum)
   })
 
-  // E. ARMS, PAULDRONS & REAL SVG FLAG PATCH
+  // E. ARMS, PAULDRONS, ARTICULATED HANDS & REAL SVG FLAG PATCH
   const pScale = pauldronStyle === 'heavy_bulk' ? 1.28 : pauldronStyle === 'sleek' ? 0.78 : 1.0
 
   ;([-1, 1] as const).forEach((side) => {
@@ -1197,21 +1197,88 @@ export function attachMechMeshes(rig: BoxerRig, c: MechPalette) {
     wristCuff.position.y = -0.015
     wri.add(wristCuff)
 
+    // Hand palm block + knuckle bar + 4 curled fingers + thumb on fistAnchor
+    const palmCore = new THREE.Mesh(
+      new THREE.BoxGeometry(0.092 * lt, 0.072 * lt, 0.054 * lt),
+      chassisMat
+    )
+    palmCore.position.set(0, 0.012 * lt, 0)
+    palmCore.castShadow = true
+    fistAnchor.add(palmCore)
+
     const handBack = new THREE.Mesh(
       createBeveledPlate(
         [
-          [-0.048 * lt, 0.054 * lt],
-          [0.048 * lt, 0.054 * lt],
-          [0.054 * lt, -0.044 * lt],
-          [-0.054 * lt, -0.044 * lt],
+          [-0.046 * lt, 0.034 * lt],
+          [0.046 * lt, 0.034 * lt],
+          [0.052 * lt, -0.024 * lt],
+          [-0.052 * lt, -0.024 * lt],
         ],
-        0.072 * lt,
-        0.012
+        0.03 * lt,
+        0.007
       ),
       armorMat
     )
+    handBack.position.set(0, 0.01 * lt, 0.024 * lt)
     handBack.castShadow = true
     fistAnchor.add(handBack)
+
+    const knuckleBar = new THREE.Mesh(
+      createBeveledPlate(
+        [
+          [-0.05 * lt, 0.016 * lt],
+          [0.05 * lt, 0.016 * lt],
+          [0.046 * lt, -0.016 * lt],
+          [-0.046 * lt, -0.016 * lt],
+        ],
+        0.024 * lt,
+        0.006
+      ),
+      secondaryMat
+    )
+    knuckleBar.position.set(0, -0.018 * lt, 0.028 * lt)
+    knuckleBar.castShadow = true
+    fistAnchor.add(knuckleBar)
+
+    for (let f = 0; f < 4; f++) {
+      const fx = (-0.034 + f * 0.0226) * lt
+      const fingerDrop = (f === 1 || f === 2 ? 0.004 : -0.002) * lt
+
+      const proximal = new THREE.Mesh(
+        new THREE.BoxGeometry(0.018 * lt, 0.024 * lt, 0.034 * lt),
+        armorMat
+      )
+      proximal.position.set(fx, -0.032 * lt + fingerDrop, 0.03 * lt)
+      proximal.rotation.set(0.45, 0, 0)
+      proximal.castShadow = true
+      fistAnchor.add(proximal)
+
+      const distal = new THREE.Mesh(
+        new THREE.BoxGeometry(0.017 * lt, 0.028 * lt, 0.022 * lt),
+        trimMat
+      )
+      distal.position.set(fx, -0.046 * lt + fingerDrop, 0.012 * lt)
+      distal.rotation.set(1.12, 0, 0)
+      distal.castShadow = true
+      fistAnchor.add(distal)
+    }
+
+    const thumbProximal = new THREE.Mesh(
+      new THREE.BoxGeometry(0.022 * lt, 0.034 * lt, 0.024 * lt),
+      secondaryMat
+    )
+    thumbProximal.position.set(-side * 0.052 * lt, 0.002 * lt, 0.026 * lt)
+    thumbProximal.rotation.set(0.25, 0, side * -0.45)
+    thumbProximal.castShadow = true
+    fistAnchor.add(thumbProximal)
+
+    const thumbTip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.02 * lt, 0.026 * lt, 0.022 * lt),
+      trimMat
+    )
+    thumbTip.position.set(-side * 0.038 * lt, -0.024 * lt, 0.036 * lt)
+    thumbTip.rotation.set(0.75, 0, side * -0.95)
+    fistAnchor.add(thumbTip)
   })
 
   // F. LEGS & BOOTS

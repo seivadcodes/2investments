@@ -75,7 +75,6 @@ function optimizeRigDrawCalls(rig: BoxerRig) {
     for (const [mat, meshes] of buckets) {
       if (meshes.length < 2) continue
 
-      // Check if all geometries in this bucket have UVs
       const allHaveUv = meshes.every((m) => Boolean(m.geometry.attributes.uv))
       const geos: THREE.BufferGeometry[] = []
       let anyCastShadow = false
@@ -93,7 +92,11 @@ function optimizeRigDrawCalls(rig: BoxerRig) {
 
         // Normalize attributes so mergeGeometries never fails
         for (const attrName of Object.keys(g.attributes)) {
-          if (attrName !== 'position' && attrName !== 'normal' && !(allHaveUv && attrName === 'uv')) {
+          if (
+            attrName !== 'position' &&
+            attrName !== 'normal' &&
+            !(allHaveUv && attrName === 'uv')
+          ) {
             g.deleteAttribute(attrName)
           }
         }
@@ -109,7 +112,6 @@ function optimizeRigDrawCalls(rig: BoxerRig) {
       mergedMesh.receiveShadow = anyReceiveShadow
       joint.add(mergedMesh)
 
-      // Remove original unmerged meshes
       for (const m of meshes) {
         m.parent?.remove(m)
       }
@@ -255,7 +257,7 @@ export function buildBoxer(scene: THREE.Scene, arch: BoxerArchetype): BoxerRig {
     bodyTarget,
   }
 
-  // Attach this character's custom 3D body meshes onto the skeleton
+  // Attach this character's 3D meshes onto the skeleton without modifying joint transforms
   arch.buildBody(rig)
 
   // Merge static sub-meshes per joint to slash GPU draw calls
