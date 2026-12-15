@@ -25,12 +25,13 @@ import {
   upsertTeamPreset,
 } from '../../boxing/sandboxStorage'
 
+const QUICK_COUNTRIES = ['ALL', 'US', 'RU', 'KE', 'JP', 'BR', 'GB', 'NG', 'CN']
+
 const CASUAL_ROUND_PRESETS = [
   'ROUND 1',
   'NATIONAL #1 TRIAL',
   'GRUDGE MATCH',
   'TITLE EXHIBITION',
-  'CHAMPIONSHIP SPAR',
 ]
 
 const FORMAT_CYCLE: TournamentFormat[] = [
@@ -49,50 +50,19 @@ const FORMAT_CHOICES: {
   id: TournamentFormat
   shortLabel: string
   fightersCount: string
-  description: string
 }[] = [
-  {
-    id: 'bracket_8',
-    shortLabel: '8-Bot Quarterfinals',
-    fightersCount: '8 Bots',
-    description: 'Fast international clash: Quarterfinals, Semifinals, and Grand Final.',
-  },
-  {
-    id: 'world_premier_64',
-    shortLabel: 'Premier World Stage',
-    fightersCount: '64 Premier',
-    description: 'Top-tier global championship across selected or all 193 nations.',
-  },
-  {
-    id: 'continental_qualifiers_32',
-    shortLabel: 'Continental Qualifiers',
-    fightersCount: '32 Qualifiers',
-    description: 'Mid-tier nations battling for 2-win streaks to earn promotion.',
-  },
-  {
-    id: 'junior_stage_32',
-    shortLabel: 'Junior / Challenger',
-    fightersCount: '32 Juniors',
-    description: 'Rookie & relegated bots fighting to climb back into Qualifiers.',
-  },
-  {
-    id: 'bracket_16',
-    shortLabel: '16-Bot Sweet 16',
-    fightersCount: '16 Bots',
-    description: 'Four knockout rounds from Round of 16 to the WRC title.',
-  },
-  {
-    id: 'gauntlet_100',
-    shortLabel: '100-Nation Gauntlet',
-    fightersCount: '100 Bots',
-    description: 'Winner stays in the cage as challengers step up one by one.',
-  },
+  { id: 'bracket_8', shortLabel: '8-Bot Quarters', fightersCount: '8' },
+  { id: 'world_premier_64', shortLabel: 'Premier Stage', fightersCount: '64' },
+  { id: 'continental_qualifiers_32', shortLabel: 'Qualifiers', fightersCount: '32' },
+  { id: 'junior_stage_32', shortLabel: 'Junior Stage', fightersCount: '32' },
+  { id: 'bracket_16', shortLabel: 'Sweet 16', fightersCount: '16' },
+  { id: 'gauntlet_100', shortLabel: '100 Gauntlet', fightersCount: '100' },
 ]
 
 const TIER_STYLES: Record<LeagueTier, { cls: string; label: string }> = {
-  premier: { cls: 'bg-amber-500/25 text-amber-300 border-amber-400/50', label: 'PREMIER' },
-  qualifier: { cls: 'bg-sky-500/25 text-sky-300 border-sky-400/50', label: 'QUALIFIER' },
-  junior: { cls: 'bg-emerald-500/25 text-emerald-300 border-emerald-400/50', label: 'JUNIOR' },
+  premier: { cls: 'bg-amber-500/25 text-amber-300 border-amber-400/50', label: 'PREM' },
+  qualifier: { cls: 'bg-sky-500/25 text-sky-300 border-sky-400/50', label: 'QUAL' },
+  junior: { cls: 'bg-emerald-500/25 text-emerald-300 border-emerald-400/50', label: 'JNR' },
 }
 
 function getFighterStyle(p: Participant): string {
@@ -170,12 +140,10 @@ function BotAvatar({
 
 function BracketMatchBox({
   slot,
-  mounted,
   highlightHeroId,
   highlightRivalId,
 }: {
   slot: BracketSlot
-  mounted: boolean
   highlightHeroId: string
   highlightRivalId: string
 }) {
@@ -187,7 +155,7 @@ function BracketMatchBox({
 
     return (
       <div
-        className={`flex items-center justify-between gap-2 px-2 py-1 rounded text-[11px] ${
+        className={`flex items-center justify-between gap-1.5 px-1.5 py-0.5 rounded text-[10px] ${
           isWon
             ? 'bg-emerald-950/70 border border-emerald-400/50 text-emerald-200 font-bold'
             : isLost
@@ -197,26 +165,22 @@ function BracketMatchBox({
                 : 'bg-white/5 text-slate-200'
         }`}
       >
-        <div className="flex items-center gap-1.5 min-w-0">
-          <BotAvatar p={p} mounted={mounted} sizeClass="w-5 h-5" />
-          <FlagIcon url={p.flagUrl} code={p.countryCode} sizeClass="w-4 h-3" />
+        <div className="flex items-center gap-1 min-w-0">
+          <FlagIcon url={p.flagUrl} code={p.countryCode} sizeClass="w-3.5 h-2.5" />
           <span className="truncate">{p.archetype.name}</span>
         </div>
-        <div className="flex items-center gap-1 shrink-0">
-          <TierBadge tier={p.tier} compact />
-          <span className="text-[9px] font-black uppercase">
-            {isWon ? 'ADV' : isLost ? 'KO' : side === 'A' ? 'L' : 'R'}
-          </span>
-        </div>
+        <span className="text-[8px] font-black uppercase shrink-0">
+          {isWon ? 'ADV' : isLost ? 'KO' : side === 'A' ? 'L' : 'R'}
+        </span>
       </div>
     )
   }
 
   return (
     <div
-      className={`rounded-lg p-1.5 border space-y-1 ${
+      className={`rounded-md p-1 border space-y-0.5 ${
         slot.isActive
-          ? 'bg-amber-950/35 border-amber-400 shadow-md shadow-amber-500/10'
+          ? 'bg-amber-950/35 border-amber-400'
           : 'bg-slate-900/80 border-white/10'
       }`}
     >
@@ -235,7 +199,7 @@ export default function WrcSandboxPage() {
   const [setupOpen, setSetupOpen] = useState(true)
   const [sandboxMode, setSandboxMode] = useState<SandboxMode>('exhibition')
 
-  // Country & Player Selection State
+  // Streamlined Country & Fighter Search State
   const [leftCountry, setLeftCountry] = useState<string>('ALL')
   const [rightCountry, setRightCountry] = useState<string>('ALL')
   const [leftSearch, setLeftSearch] = useState('')
@@ -244,7 +208,7 @@ export default function WrcSandboxPage() {
 
   // Tournament Team Pool Filter (empty = all 193 nations)
   const [allowedCountries, setAllowedCountries] = useState<string[]>([])
-  const [teamPickerCountry, setTeamPickerCountry] = useState<string>('US')
+  const [teamQuery, setTeamQuery] = useState('')
 
   const [selectedLeft, setSelectedLeft] = useState<Participant>(() => PARTICIPANTS[0])
   const [selectedRight, setSelectedRight] = useState<Participant>(
@@ -350,7 +314,7 @@ export default function WrcSandboxPage() {
       seriesScore: score,
       winnerScript: script,
       finishIntensity: intensity,
-      tournament: engineRef.current?.exportTournamentState() ?? null,
+      tournament: engineRef.current?.exportTournamentState?.() ?? null,
     })
   }
 
@@ -377,35 +341,48 @@ export default function WrcSandboxPage() {
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name))
   }, [])
 
-  const filteredLeftPool = useMemo(() => {
-    const q = leftSearch.trim().toLowerCase()
+  const filterPool = (countryFilter: string, searchText: string) => {
+    const q = searchText.trim().toLowerCase()
     return PARTICIPANTS.filter((p) => {
-      if (leftCountry !== 'ALL' && p.countryCode !== leftCountry) return false
+      if (countryFilter !== 'ALL' && p.countryCode !== countryFilter) return false
       if (tierFilter !== 'ALL' && p.tier !== tierFilter) return false
       if (!q) return true
       return (
-        p.archetype.name.toLowerCase().includes(q) ||
         p.countryName.toLowerCase().includes(q) ||
-        p.countryCode.toLowerCase().includes(q) ||
+        p.countryCode.toLowerCase() === q ||
+        p.archetype.name.toLowerCase().includes(q) ||
         p.specialty.toLowerCase().includes(q)
       )
     })
-  }, [leftCountry, tierFilter, leftSearch])
+  }
 
-  const filteredRightPool = useMemo(() => {
-    const q = rightSearch.trim().toLowerCase()
-    return PARTICIPANTS.filter((p) => {
-      if (rightCountry !== 'ALL' && p.countryCode !== rightCountry) return false
-      if (tierFilter !== 'ALL' && p.tier !== tierFilter) return false
-      if (!q) return true
-      return (
-        p.archetype.name.toLowerCase().includes(q) ||
-        p.countryName.toLowerCase().includes(q) ||
-        p.countryCode.toLowerCase().includes(q) ||
-        p.specialty.toLowerCase().includes(q)
-      )
-    })
-  }, [rightCountry, tierFilter, rightSearch])
+  const filteredLeftPool = useMemo(
+    () => filterPool(leftCountry, leftSearch),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [leftCountry, tierFilter, leftSearch]
+  )
+
+  const filteredRightPool = useMemo(
+    () => filterPool(rightCountry, rightSearch),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rightCountry, tierFilter, rightSearch]
+  )
+
+  const leftSingleCountry =
+    leftCountry !== 'ALL'
+      ? leftCountry
+      : filteredLeftPool.length > 0 &&
+          filteredLeftPool.every((p) => p.countryCode === filteredLeftPool[0].countryCode)
+        ? filteredLeftPool[0].countryCode
+        : null
+
+  const rightSingleCountry =
+    rightCountry !== 'ALL'
+      ? rightCountry
+      : filteredRightPool.length > 0 &&
+          filteredRightPool.every((p) => p.countryCode === filteredRightPool[0].countryCode)
+        ? filteredRightPool[0].countryCode
+        : null
 
   const syncMatchupToEngine = (
     engine: FightEngine | null,
@@ -707,7 +684,12 @@ export default function WrcSandboxPage() {
       1,
       { left: 0, right: 0 }
     )
-    persistCurrentSession({ left: nextLeft, right: nextRight, roundNum: 1, score: { left: 0, right: 0 } })
+    persistCurrentSession({
+      left: nextLeft,
+      right: nextRight,
+      roundNum: 1,
+      score: { left: 0, right: 0 },
+    })
   }
 
   const setupNationalNumberOneTrial = (countryCode: string) => {
@@ -719,6 +701,8 @@ export default function WrcSandboxPage() {
     setSandboxMode('exhibition')
     setLeftCountry(countryCode)
     setRightCountry(countryCode)
+    setLeftSearch('')
+    setRightSearch('')
     setSelectedLeft(squad[0])
     setSelectedRight(squad[1])
     setCasualRoundLabel(label)
@@ -748,7 +732,7 @@ export default function WrcSandboxPage() {
       roundNum: 1,
       score: { left: 0, right: 0 },
     })
-    flashToast(`${squad[0].countryName} #1 Trial Ready (Best of 3)`)
+    flashToast(`${squad[0].countryName} #1 Trial Ready (Bo3)`)
   }
 
   const toggleTournamentCountry = (code: string) => {
@@ -767,6 +751,24 @@ export default function WrcSandboxPage() {
       next
     )
     persistCurrentSession({ allowed: next })
+  }
+
+  const addTournamentTeamFromQuery = () => {
+    const q = teamQuery.trim().toLowerCase()
+    if (!q) return
+    const match = countries.find(
+      (c) =>
+        c.code.toLowerCase() === q ||
+        c.name.toLowerCase() === q ||
+        c.name.toLowerCase().startsWith(q) ||
+        c.name.toLowerCase().includes(q)
+    )
+    if (match) {
+      if (!allowedCountries.includes(match.code)) {
+        toggleTournamentCountry(match.code)
+      }
+      setTeamQuery('')
+    }
   }
 
   const switchSandboxMode = (nextMode: SandboxMode) => {
@@ -982,6 +984,7 @@ export default function WrcSandboxPage() {
       if (e.code === 'KeyK') triggerInstantScriptedKO()
       if (e.code === 'KeyR') startRecordingWithPreset('1080p_landscape')
       if (e.code === 'KeyV') startRecordingWithPreset('720p_vertical')
+      if (e.code === 'KeyD') startRecordingWithPreset('dual_1080p_720p')
       if (e.code === 'KeyS') setPlaybackSpeed((prev) => (prev < 0.8 ? 1 : 0.25))
       if (e.code === 'Digit1') setCameraMode('auto')
       if (e.code === 'Digit2') setCameraMode('free')
@@ -1009,10 +1012,10 @@ export default function WrcSandboxPage() {
       : null
 
   const isChampionScreen = Boolean(
-  typeof engineRef.current?.isChampionshipComplete === 'function'
-    ? engineRef.current.isChampionshipComplete()
-    : hud?.postFightResult?.roundLabel.toUpperCase().includes('CHAMPION')
-)
+    typeof engineRef.current?.isChampionshipComplete === 'function'
+      ? engineRef.current.isChampionshipComplete()
+      : hud?.postFightResult?.roundLabel.toUpperCase().includes('CHAMPION')
+  )
 
   const activeRoundBanner =
     sandboxMode === 'exhibition'
@@ -1048,6 +1051,15 @@ export default function WrcSandboxPage() {
         .wrc-anim-result { animation: wrcResultPop 0.36s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
       `}</style>
 
+      {/* Shared country datalist for instant typing across 193 nations */}
+      <datalist id="wrc-country-list">
+        {countries.map((c) => (
+          <option key={c.code} value={c.name}>
+            {c.code}
+          </option>
+        ))}
+      </datalist>
+
       <div
         ref={mountRef}
         className="w-full h-full"
@@ -1064,79 +1076,74 @@ export default function WrcSandboxPage() {
         }}
       />
 
-      {/* SANDBOX DIRECTOR & MATCHMAKER OVERLAY */}
+      {/* COMPACT VIEWPORT-LOCKED SANDBOX OVERLAY (ZERO PAGE SCROLL) */}
       {!hudHidden && setupOpen && (
-        <div className="absolute inset-0 z-30 bg-slate-950/95 p-4 md:p-6 flex flex-col justify-between overflow-y-auto">
-          <div className="space-y-3 pb-3 border-b border-white/15">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-black tracking-[0.22em] text-amber-400 uppercase">
-                    WRC DIRECTOR SANDBOX · {countries.length} NATIONS · {PARTICIPANTS.length} FIGHTERS
-                    {hud ? ` · ${hud.clipCount} MOVES` : ''}
-                  </span>
-                  {saveToast && (
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-bold text-emerald-300">
-                      {saveToast}
-                    </span>
-                  )}
-                </div>
-                <div className="text-xs text-slate-300 mt-0.5">
-                  Multi-Round Series auto-advance round-by-round until a fighter wins the majority—or filter Tournament Brackets to specific teams.
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex rounded-lg bg-slate-900 border border-white/15 p-0.5 text-xs font-black">
-                  <button
-                    onClick={() => switchSandboxMode('exhibition')}
-                    className={`px-3 py-1.5 rounded-md transition ${
-                      sandboxMode === 'exhibition'
-                        ? 'bg-sky-500 text-black'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Multi-Round Series (1v1)
-                  </button>
-                  <button
-                    onClick={() => switchSandboxMode('tournament')}
-                    className={`px-3 py-1.5 rounded-md transition ${
-                      sandboxMode === 'tournament'
-                        ? 'bg-amber-500 text-black'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Tournament Bracket
-                  </button>
-                </div>
-
-                <button
-                  onClick={() => randomizeSide('both')}
-                  className="px-3 py-2 rounded-lg text-xs font-black bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/50"
-                >
-                  Randomize Match
-                </button>
-                <button
-                  onClick={reloadClips}
-                  className="px-3 py-2 rounded-lg text-xs font-black bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/50"
-                >
-                  {reloadStatus ?? `Reload Clips${hud ? ` (${hud.clipCount})` : ''}`}
-                </button>
-                <button
-                  onClick={startBoutFromSetup}
-                  className="px-5 py-2 rounded-lg text-xs font-black bg-emerald-500 hover:bg-emerald-400 text-black uppercase tracking-wider shadow-lg"
-                >
-                  {seriesWinnerName ? 'Rematch Series (Space)' : 'Launch Fight (Space)'}
-                </button>
-              </div>
+        <div className="absolute inset-0 z-30 bg-slate-950/95 p-3 md:p-4 flex flex-col gap-2.5 h-full overflow-hidden">
+          {/* TOP HEADER BAR */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/15 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="text-xs font-black tracking-[0.2em] text-amber-400 uppercase truncate">
+                WRC SANDBOX · {countries.length} NATIONS
+                {hud ? ` · ${hud.clipCount} MOVES` : ''}
+              </span>
+              {saveToast && (
+                <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-bold text-emerald-300 shrink-0">
+                  {saveToast}
+                </span>
+              )}
             </div>
 
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex rounded-lg bg-slate-900 border border-white/15 p-0.5 text-[11px] font-black">
+                <button
+                  onClick={() => switchSandboxMode('exhibition')}
+                  className={`px-2.5 py-1 rounded-md transition ${
+                    sandboxMode === 'exhibition'
+                      ? 'bg-sky-500 text-black'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  1v1 Series
+                </button>
+                <button
+                  onClick={() => switchSandboxMode('tournament')}
+                  className={`px-2.5 py-1 rounded-md transition ${
+                    sandboxMode === 'tournament'
+                      ? 'bg-amber-500 text-black'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Tournament
+                </button>
+              </div>
+
+              <button
+                onClick={() => randomizeSide('both')}
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-black bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/50"
+              >
+                Randomize
+              </button>
+              <button
+                onClick={reloadClips}
+                className="px-2.5 py-1.5 rounded-lg text-[11px] font-black bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/50"
+              >
+                {reloadStatus ?? `Clips (${hud?.clipCount ?? 0})`}
+              </button>
+              <button
+                onClick={startBoutFromSetup}
+                className="px-4 py-1.5 rounded-lg text-xs font-black bg-emerald-500 hover:bg-emerald-400 text-black uppercase tracking-wider shadow-lg"
+              >
+                {seriesWinnerName ? 'Rematch (Space)' : 'Launch Fight (Space)'}
+              </button>
+            </div>
+          </div>
+
+          {/* COMPACT MODE SUB-BAR */}
+          <div className="shrink-0">
             {sandboxMode === 'exhibition' ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/80 border border-sky-400/25 rounded-xl p-2.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-sky-400 mr-1">
-                    Series Title:
-                  </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 border border-sky-400/25 rounded-lg px-2.5 py-1.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-[10px] font-black uppercase text-sky-400 mr-1">Title:</span>
                   {CASUAL_ROUND_PRESETS.map((preset) => (
                     <button
                       key={preset}
@@ -1151,7 +1158,7 @@ export default function WrcSandboxPage() {
                         )
                         persistCurrentSession({ label: preset })
                       }}
-                      className={`px-2.5 py-1 rounded text-[11px] font-bold border ${
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                         casualRoundLabel === preset
                           ? 'bg-sky-500 text-black border-sky-300'
                           : 'bg-black/40 text-slate-300 border-white/10 hover:border-white/30'
@@ -1174,13 +1181,13 @@ export default function WrcSandboxPage() {
                         seriesScore.right
                       )
                     }}
-                    placeholder="Custom title..."
-                    className="ml-1 px-2.5 py-1 rounded bg-black/60 border border-white/20 text-xs font-bold text-white w-44 focus:outline-none focus:border-sky-400"
+                    placeholder="Custom..."
+                    className="ml-1 px-2 py-0.5 rounded bg-black/60 border border-white/20 text-[11px] font-bold text-white w-36 focus:outline-none focus:border-sky-400"
                   />
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] font-black uppercase text-slate-400 mr-0.5">
                     Rounds:
                   </span>
                   {([1, 3, 5, 7] as const).map((bo) => (
@@ -1190,84 +1197,87 @@ export default function WrcSandboxPage() {
                         setSeriesBestOf(bo)
                         setSeriesRoundNum(1)
                         setSeriesScore({ left: 0, right: 0 })
-                        engineRef.current?.configureExhibitionSeries(
-                          bo,
-                          casualRoundLabel,
-                          1,
-                          0,
-                          0
-                        )
-                        persistCurrentSession({ bestOf: bo, roundNum: 1, score: { left: 0, right: 0 } })
+                        engineRef.current?.configureExhibitionSeries(bo, casualRoundLabel, 1, 0, 0)
+                        persistCurrentSession({
+                          bestOf: bo,
+                          roundNum: 1,
+                          score: { left: 0, right: 0 },
+                        })
                       }}
-                      className={`px-2.5 py-1 rounded text-[11px] font-black border ${
+                      className={`px-2 py-0.5 rounded text-[10px] font-black border ${
                         seriesBestOf === bo
                           ? 'bg-amber-500 text-black border-amber-300'
                           : 'bg-black/40 text-slate-300 border-white/10'
                       }`}
                     >
-                      {bo === 1 ? '1 Round' : `Best of ${bo}`}
+                      {bo === 1 ? '1R' : `Bo${bo}`}
                     </button>
                   ))}
                 </div>
               </div>
             ) : (
-              <div className="space-y-2">
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 border border-amber-400/25 rounded-lg px-2.5 py-1.5">
+                <div className="flex flex-wrap items-center gap-1">
                   {FORMAT_CHOICES.map((choice) => {
                     const active = formatKey === choice.id
                     return (
                       <button
                         key={choice.id}
                         onClick={() => selectTournamentFormat(choice.id)}
-                        className={`text-left rounded-xl p-2.5 border transition ${
+                        className={`px-2 py-1 rounded text-[10px] font-black border transition ${
                           active
-                            ? 'bg-amber-500/20 border-amber-400 text-white shadow-md'
-                            : 'bg-slate-900/75 border-white/10 text-slate-300 hover:border-white/25'
+                            ? 'bg-amber-500 text-black border-amber-300'
+                            : 'bg-black/40 border-white/10 text-slate-300 hover:border-white/30'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-black truncate">{choice.shortLabel}</span>
-                          <span className="text-[10px] font-bold text-amber-300 shrink-0">
-                            {choice.fightersCount}
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-slate-400 mt-1 line-clamp-2">
-                          {choice.description}
-                        </div>
+                        {choice.shortLabel} ({choice.fightersCount})
                       </button>
                     )
                   })}
                 </div>
 
-                {/* TOURNAMENT TEAM / COUNTRY POOL FILTER */}
-                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 border border-amber-400/25 rounded-xl p-2.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-amber-400">
-                      Teams in Tournament:
-                    </span>
-                    <select
-                      value={teamPickerCountry}
-                      onChange={(e) => setTeamPickerCountry(e.target.value)}
-                      className="bg-black/60 border border-white/20 rounded px-2 py-1 text-xs text-white focus:outline-none focus:border-amber-400"
-                    >
-                      {countries.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.name} ({c.code})
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      onClick={() => toggleTournamentCountry(teamPickerCountry)}
-                      className="px-2.5 py-1 rounded text-xs font-black bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/50"
-                    >
-                      {allowedCountries.includes(teamPickerCountry) ? 'Remove Team' : '+ Add Team'}
-                    </button>
+                <div className="flex flex-wrap items-center gap-1">
+                  <input
+                    list="wrc-country-list"
+                    value={teamQuery}
+                    onChange={(e) => setTeamQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') addTournamentTeamFromQuery()
+                    }}
+                    placeholder="Add team (e.g. USA)..."
+                    className="bg-black/60 border border-white/20 rounded px-2 py-0.5 text-[11px] text-white w-36 focus:outline-none focus:border-amber-400"
+                  />
+                  <button
+                    onClick={addTournamentTeamFromQuery}
+                    className="px-2 py-0.5 rounded text-[10px] font-black bg-amber-500/25 text-amber-200 border border-amber-400/50"
+                  >
+                    + Team
+                  </button>
+                  <button
+                    onClick={() => {
+                      const pair = Array.from(
+                        new Set([selectedLeft.countryCode, selectedRight.countryCode])
+                      )
+                      setAllowedCountries(pair)
+                      syncMatchupToEngine(
+                        engineRef.current,
+                        selectedLeft,
+                        selectedRight,
+                        'tournament',
+                        formatKey,
+                        undefined,
+                        pair
+                      )
+                      persistCurrentSession({ allowed: pair })
+                    }}
+                    className="px-2 py-0.5 rounded text-[10px] font-bold bg-sky-500/20 text-sky-300 border border-sky-400/40"
+                  >
+                    Only {selectedLeft.countryCode}+{selectedRight.countryCode}
+                  </button>
+                  {allowedCountries.length > 0 && (
                     <button
                       onClick={() => {
-                        const pair = Array.from(
-                          new Set([selectedLeft.countryCode, selectedRight.countryCode])
-                        )
-                        setAllowedCountries(pair)
+                        setAllowedCountries([])
                         syncMatchupToEngine(
                           engineRef.current,
                           selectedLeft,
@@ -1275,126 +1285,124 @@ export default function WrcSandboxPage() {
                           'tournament',
                           formatKey,
                           undefined,
-                          pair
+                          []
                         )
-                        persistCurrentSession({ allowed: pair })
+                        persistCurrentSession({ allowed: [] })
                       }}
-                      className="px-2.5 py-1 rounded text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/40"
+                      className="px-1.5 py-0.5 rounded text-[10px] bg-white/10 text-slate-300"
                     >
-                      Use Active 2 Nations ({selectedLeft.countryCode} & {selectedRight.countryCode})
+                      All 193
                     </button>
-                    {allowedCountries.length > 0 && (
-                      <button
-                        onClick={() => {
-                          setAllowedCountries([])
-                          syncMatchupToEngine(
-                            engineRef.current,
-                            selectedLeft,
-                            selectedRight,
-                            'tournament',
-                            formatKey,
-                            undefined,
-                            []
-                          )
-                          persistCurrentSession({ allowed: [] })
-                        }}
-                        className="px-2 py-1 rounded text-[11px] font-bold bg-white/10 hover:bg-white/20 text-slate-300"
-                      >
-                        Reset to All 193 Nations
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1">
-                    {allowedCountries.length === 0 ? (
-                      <span className="text-[11px] text-slate-400">All 193 Nations Eligible</span>
-                    ) : (
-                      allowedCountries.map((code) => (
-                        <button
-                          key={code}
-                          onClick={() => toggleTournamentCountry(code)}
-                          className="px-2 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-[10px] font-black text-amber-200 hover:bg-red-500/30"
-                          title="Click to remove team"
-                        >
-                          {code} ×
-                        </button>
-                      ))
-                    )}
-                  </div>
+                  )}
+                  {allowedCountries.map((code) => (
+                    <button
+                      key={code}
+                      onClick={() => toggleTournamentCountry(code)}
+                      className="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/60 text-[10px] font-black text-amber-200 hover:bg-red-500/30"
+                    >
+                      {code} ×
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-[1.05fr_1.15fr_1.05fr] gap-4 my-3 flex-1 min-h-0">
-            {/* LEFT ROSTER */}
-            <div className="bg-sky-950/20 border border-sky-400/30 rounded-xl p-3 flex flex-col min-h-[320px]">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="text-[11px] font-black uppercase tracking-widest text-sky-400">
+          {/* MAIN SIDE-BY-SIDE 3-COLUMN WORKSPACE (ALWAYS HORIZONTAL) */}
+          <div className="grid grid-cols-[1fr_1.08fr_1fr] gap-2.5 flex-1 min-h-0">
+            {/* BLUE CORNER (LEFT) */}
+            <div className="bg-sky-950/20 border border-sky-400/35 rounded-xl p-2.5 flex flex-col min-h-0">
+              <div className="flex items-center justify-between gap-1.5 mb-1.5 shrink-0">
+                <span className="text-[11px] font-black uppercase tracking-wider text-sky-400">
                   BLUE CORNER ({filteredLeftPool.length})
                 </span>
                 <div className="flex items-center gap-1">
-                  {leftCountry !== 'ALL' && (
+                  {leftSingleCountry && (
                     <button
-                      onClick={() => setupNationalNumberOneTrial(leftCountry)}
-                      className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-[10px] font-black text-emerald-300"
-                      title="Run a Best-of-3 series between top fighters of this country"
+                      onClick={() => setupNationalNumberOneTrial(leftSingleCountry)}
+                      className="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-[9px] font-black text-emerald-300"
                     >
-                      {leftCountry} #1 Trial
+                      {leftSingleCountry} #1 Trial
                     </button>
                   )}
                   <button
                     onClick={() => randomizeSide('left')}
-                    className="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[10px] font-bold text-sky-200"
+                    className="px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[9px] font-bold text-sky-200"
                   >
-                    Random Blue
+                    Rand
                   </button>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5 mb-2">
-                <select
-                  value={leftCountry}
-                  onChange={(e) => setLeftCountry(e.target.value)}
-                  className="bg-slate-900 border border-white/15 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400"
-                >
-                  <option value="ALL">All Countries ({countries.length})</option>
-                  {countries.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.name} ({c.count})
-                    </option>
-                  ))}
-                </select>
+              <div className="relative mb-1.5 shrink-0">
                 <input
+                  list="wrc-country-list"
                   type="text"
                   value={leftSearch}
-                  onChange={(e) => setLeftSearch(e.target.value)}
-                  placeholder="Search fighter / style..."
-                  className="bg-slate-900 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-sky-400"
+                  onChange={(e) => {
+                    setLeftSearch(e.target.value)
+                    if (leftCountry !== 'ALL') setLeftCountry('ALL')
+                  }}
+                  placeholder="Type country, code, or fighter (e.g. USA, KE)..."
+                  className="w-full bg-slate-900 border border-white/15 rounded-lg pl-2.5 pr-7 py-1 text-xs text-white focus:outline-none focus:border-sky-400"
                 />
+                {(leftSearch || leftCountry !== 'ALL') && (
+                  <button
+                    onClick={() => {
+                      setLeftSearch('')
+                      setLeftCountry('ALL')
+                    }}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs px-1"
+                    title="Clear filter"
+                  >
+                    ×
+                  </button>
+                )}
               </div>
 
-              <div className="space-y-1 overflow-y-auto pr-1 flex-1">
+              <div className="flex flex-wrap gap-1 mb-1.5 shrink-0">
+                {QUICK_COUNTRIES.map((code) => {
+                  const active = leftCountry === code && !leftSearch
+                  return (
+                    <button
+                      key={code}
+                      onClick={() => {
+                        setLeftCountry(code)
+                        setLeftSearch('')
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-black border transition ${
+                        active
+                          ? 'bg-sky-500 text-black border-sky-300'
+                          : 'bg-slate-900/80 text-slate-300 border-white/10 hover:border-sky-400/50'
+                      }`}
+                    >
+                      {code}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="space-y-1 overflow-y-auto pr-1 flex-1 min-h-0">
                 {filteredLeftPool.map((p) => {
                   const isPicked = selectedLeft.id === p.id
                   return (
                     <button
                       key={p.id}
                       onClick={() => handleSelectLeft(p)}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left transition ${
+                      className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border text-left transition ${
                         isPicked
                           ? 'bg-sky-500/25 border-sky-400 text-white shadow'
                           : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
                       }`}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <BotAvatar p={p} mounted={mounted} sizeClass="w-7 h-7" priority={isPicked} />
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <BotAvatar p={p} mounted={mounted} sizeClass="w-6 h-6" priority={isPicked} />
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <FlagIcon url={p.flagUrl} code={p.countryCode} sizeClass="w-4 h-3" />
-                            <span className="text-xs font-black truncate">{p.archetype.name}</span>
+                          <div className="flex items-center gap-1">
+                            <FlagIcon url={p.flagUrl} code={p.countryCode} sizeClass="w-3.5 h-2.5" />
+                            <span className="text-[11px] font-black truncate">{p.archetype.name}</span>
                           </div>
-                          <div className="text-[10px] text-slate-400 truncate">
+                          <div className="text-[9px] text-slate-400 truncate">
                             {p.countryName} · {getFighterStyle(p)}
                           </div>
                         </div>
@@ -1406,110 +1414,106 @@ export default function WrcSandboxPage() {
               </div>
             </div>
 
-            {/* CENTER FACEOFF, OUTCOME SCRIPT & SAVE PRESETS */}
-            <div className="bg-gradient-to-b from-slate-900/95 via-slate-900/85 to-slate-950 border border-amber-400/40 rounded-xl p-4 flex flex-col justify-between gap-2.5">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-[10px] font-black uppercase tracking-[0.22em] text-amber-400">
-                    {seriesWinnerName
-                      ? `SERIES WINNER: ${seriesWinnerName} (${seriesScore.left}-${seriesScore.right})`
-                      : activeRoundBanner}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {(['ALL', 'premier', 'qualifier', 'junior'] as const).map((t) => (
-                      <button
-                        key={t}
-                        onClick={() => setTierFilter(t)}
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
-                          tierFilter === t
-                            ? 'bg-amber-500 text-black border-amber-300'
-                            : 'bg-black/40 text-slate-400 border-white/10'
-                        }`}
-                      >
-                        {t}
-                      </button>
-                    ))}
+            {/* CENTER FACEOFF, OUTCOME DIRECTOR & SAVED PRESETS */}
+            <div className="bg-gradient-to-b from-slate-900/95 via-slate-900/85 to-slate-950 border border-amber-400/40 rounded-xl p-3 flex flex-col gap-2 overflow-y-auto min-h-0">
+              <div className="flex items-center justify-between gap-1.5 shrink-0">
+                <span className="text-[10px] font-black uppercase tracking-wider text-amber-400 truncate">
+                  {seriesWinnerName
+                    ? `CHAMP: ${seriesWinnerName} (${seriesScore.left}-${seriesScore.right})`
+                    : activeRoundBanner}
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  {(['ALL', 'premier', 'qualifier', 'junior'] as const).map((t) => (
+                    <button
+                      key={t}
+                      onClick={() => setTierFilter(t)}
+                      className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase border ${
+                        tierFilter === t
+                          ? 'bg-amber-500 text-black border-amber-300'
+                          : 'bg-black/40 text-slate-400 border-white/10'
+                      }`}
+                    >
+                      {t === 'ALL' ? 'ALL' : t.slice(0, 4)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 shrink-0">
+                <div className="flex flex-col items-center bg-sky-950/45 border border-sky-400/40 rounded-lg p-2 text-center min-w-0">
+                  <BotAvatar p={selectedLeft} mounted={mounted} sizeClass="w-12 h-12 mb-1" priority />
+                  <div className="flex items-center gap-1 mb-0.5">
+                    <FlagIcon url={selectedLeft.flagUrl} code={selectedLeft.countryCode} sizeClass="w-4 h-3" />
+                    <TierBadge tier={selectedLeft.tier} compact />
+                  </div>
+                  <div className="text-[11px] font-black text-white truncate max-w-full">
+                    {selectedLeft.archetype.name}
+                  </div>
+                  <div className="text-[9px] text-slate-300 truncate max-w-full">
+                    {selectedLeft.countryName}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
-                  <div className="flex flex-col items-center bg-sky-950/45 border border-sky-400/40 rounded-xl p-2.5 text-center">
-                    <BotAvatar p={selectedLeft} mounted={mounted} sizeClass="w-14 h-14 mb-1.5" priority />
-                    <div className="flex items-center gap-1.5 mb-1">
-                      <FlagIcon url={selectedLeft.flagUrl} code={selectedLeft.countryCode} />
-                      <TierBadge tier={selectedLeft.tier} compact />
+                <div className="flex flex-col items-center gap-1">
+                  <div className="text-lg font-black italic text-amber-400">VS</div>
+                  {sandboxMode === 'exhibition' && seriesBestOf > 1 && (
+                    <div className="px-1.5 py-0.5 rounded bg-black/70 border border-amber-400/40 text-[11px] font-mono font-black text-amber-300">
+                      {seriesScore.left}-{seriesScore.right}
                     </div>
-                    <div className="text-xs font-black text-white truncate max-w-full">
-                      {selectedLeft.archetype.name}
-                    </div>
-                    <div className="text-[10px] text-slate-300 truncate max-w-full">
-                      {selectedLeft.countryName}
-                    </div>
-                  </div>
+                  )}
+                  <button
+                    onClick={swapCorners}
+                    className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] font-bold text-slate-200 border border-white/15"
+                  >
+                    ⇄ Swap
+                  </button>
+                </div>
 
-                  <div className="flex flex-col items-center gap-1.5">
-                    <div className="text-xl font-black italic text-amber-400">VS</div>
-                    {sandboxMode === 'exhibition' && seriesBestOf > 1 && (
-                      <div className="px-2 py-0.5 rounded bg-black/70 border border-amber-400/40 text-xs font-mono font-black text-amber-300">
-                        {seriesScore.left} - {seriesScore.right}
-                      </div>
-                    )}
-                    <button
-                      onClick={swapCorners}
-                      title="Swap Corners"
-                      className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200 border border-white/15"
-                    >
-                      ⇄ Swap
-                    </button>
+                <div className="flex flex-col items-center bg-orange-950/45 border border-orange-500/40 rounded-lg p-2 text-center min-w-0">
+                  <BotAvatar p={selectedRight} mounted={mounted} sizeClass="w-12 h-12 mb-1" priority />
+                  <div className="flex items-center gap-1 mb-0.5">
+                    <FlagIcon url={selectedRight.flagUrl} code={selectedRight.countryCode} sizeClass="w-4 h-3" />
+                    <TierBadge tier={selectedRight.tier} compact />
                   </div>
-
-                  <div className="flex flex-col items-center bg-orange-950/45 border border-orange-500/40 rounded-xl p-2.5 text-center">
-                    <BotAvatar p={selectedRight} mounted={mounted} sizeClass="w-14 h-14 mb-1.5" priority />
-                    <div className="flex items-center gap-1.5 mb-1">
-                      <FlagIcon url={selectedRight.flagUrl} code={selectedRight.countryCode} />
-                      <TierBadge tier={selectedRight.tier} compact />
-                    </div>
-                    <div className="text-xs font-black text-white truncate max-w-full">
-                      {selectedRight.archetype.name}
-                    </div>
-                    <div className="text-[10px] text-slate-300 truncate max-w-full">
-                      {selectedRight.countryName}
-                    </div>
+                  <div className="text-[11px] font-black text-white truncate max-w-full">
+                    {selectedRight.archetype.name}
+                  </div>
+                  <div className="text-[9px] text-slate-300 truncate max-w-full">
+                    {selectedRight.countryName}
                   </div>
                 </div>
               </div>
 
-              {/* OUTCOME DIRECTOR */}
-              <div className="bg-black/55 border border-amber-500/35 rounded-xl p-2.5 space-y-2">
+              <div className="bg-black/55 border border-amber-500/35 rounded-lg p-2 space-y-1.5 shrink-0">
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-black uppercase tracking-widest text-amber-400">
-                    OUTCOME DIRECTOR (SCRIPT WINNER)
+                  <span className="text-[9px] font-black uppercase tracking-widest text-amber-400">
+                    OUTCOME DIRECTOR
                   </span>
-                  <span className="text-[10px] text-slate-400">
-                    {winnerScript === 'fair' ? '100% Organic AI' : 'Protected Finish'}
+                  <span className="text-[9px] text-slate-400">
+                    {winnerScript === 'fair' ? 'Organic AI' : 'Scripted'}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-3 gap-1">
                   <button
                     onClick={() => {
                       setWinnerScript('left')
                       persistCurrentSession({ script: 'left' })
                     }}
-                    className={`py-1.5 px-2 rounded-lg text-[11px] font-black border transition truncate ${
+                    className={`py-1 px-1.5 rounded text-[10px] font-black border truncate ${
                       winnerScript === 'left'
                         ? 'bg-sky-500 text-black border-sky-300'
                         : 'bg-slate-900 text-sky-300 border-sky-500/30'
                     }`}
                   >
-                    Blue ({selectedLeft.archetype.name})
+                    Blue Wins
                   </button>
                   <button
                     onClick={() => {
                       setWinnerScript('fair')
                       persistCurrentSession({ script: 'fair' })
                     }}
-                    className={`py-1.5 px-2 rounded-lg text-[11px] font-black border transition ${
+                    className={`py-1 px-1.5 rounded text-[10px] font-black border ${
                       winnerScript === 'fair'
                         ? 'bg-emerald-500 text-black border-emerald-300'
                         : 'bg-slate-900 text-slate-300 border-white/15'
@@ -1522,20 +1526,20 @@ export default function WrcSandboxPage() {
                       setWinnerScript('right')
                       persistCurrentSession({ script: 'right' })
                     }}
-                    className={`py-1.5 px-2 rounded-lg text-[11px] font-black border transition truncate ${
+                    className={`py-1 px-1.5 rounded text-[10px] font-black border truncate ${
                       winnerScript === 'right'
                         ? 'bg-orange-500 text-black border-orange-300'
                         : 'bg-slate-900 text-orange-300 border-orange-500/30'
                     }`}
                   >
-                    Red ({selectedRight.archetype.name})
+                    Red Wins
                   </button>
                 </div>
 
                 {winnerScript !== 'fair' && (
-                  <div className="flex items-center justify-between gap-2 text-[10px]">
-                    <span className="text-slate-300">Finish Style:</span>
-                    <div className="flex gap-1.5">
+                  <div className="flex items-center justify-between gap-1 text-[9px]">
+                    <span className="text-slate-400">Pacing:</span>
+                    <div className="flex gap-1">
                       <button
                         onClick={() => {
                           setFinishIntensity('natural')
@@ -1547,7 +1551,7 @@ export default function WrcSandboxPage() {
                             : 'bg-slate-900 border-white/10 text-slate-400'
                         }`}
                       >
-                        Competitive Comeback
+                        Comeback
                       </button>
                       <button
                         onClick={() => {
@@ -1560,60 +1564,58 @@ export default function WrcSandboxPage() {
                             : 'bg-slate-900 border-white/10 text-slate-400'
                         }`}
                       >
-                        Dominant Beatdown
+                        Dominant
                       </button>
                     </div>
                   </div>
                 )}
               </div>
 
-              {/* SAVED PRESETS & SESSION PERSISTENCE */}
-              <div className="bg-black/55 border border-white/15 rounded-xl p-2.5 space-y-2">
+              <div className="bg-black/55 border border-white/15 rounded-lg p-2 space-y-1.5 shrink-0">
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
-                    SAVED MATCHUPS & TOURNAMENTS ({presets.length})
+                  <span className="text-[9px] font-black uppercase tracking-widest text-emerald-400">
+                    SAVED SETUPS ({presets.length})
                   </span>
                   <button
                     onClick={handleResetSavedSession}
-                    className="text-[10px] text-slate-400 hover:text-red-300 underline"
+                    className="text-[9px] text-slate-400 hover:text-red-300 underline"
                   >
                     Clear Session
                   </button>
                 </div>
 
-                <div className="flex gap-1.5">
+                <div className="flex gap-1">
                   <input
                     type="text"
                     value={presetNameInput}
                     onChange={(e) => setPresetNameInput(e.target.value)}
-                    placeholder="Preset name (e.g. Kenya #1 Trial, USA vs RUS)..."
-                    className="flex-1 bg-slate-900 border border-white/15 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-emerald-400"
+                    placeholder="Save preset name..."
+                    className="flex-1 bg-slate-900 border border-white/15 rounded px-2 py-1 text-[11px] text-white focus:outline-none focus:border-emerald-400 min-w-0"
                   />
                   <button
                     onClick={handleSavePreset}
-                    className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black shrink-0"
+                    className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-black text-[10px] font-black shrink-0"
                   >
-                    Save Setup
+                    Save
                   </button>
                 </div>
 
                 {presets.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto pt-0.5">
+                  <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto">
                     {presets.map((pr) => (
                       <div
                         key={pr.id}
-                        className="flex items-center bg-slate-900 border border-white/15 rounded-md overflow-hidden text-[10px]"
+                        className="flex items-center bg-slate-900 border border-white/15 rounded overflow-hidden text-[9px]"
                       >
                         <button
                           onClick={() => handleApplyPreset(pr)}
-                          className="px-2 py-1 font-bold text-slate-200 hover:bg-white/10 truncate max-w-[175px]"
+                          className="px-1.5 py-0.5 font-bold text-slate-200 hover:bg-white/10 truncate max-w-[140px]"
                         >
                           {pr.name}
                         </button>
                         <button
                           onClick={() => setPresets(deleteTeamPreset(pr.id))}
-                          className="px-1.5 py-1 text-slate-400 hover:text-red-400 hover:bg-white/5"
-                          title="Delete preset"
+                          className="px-1 py-0.5 text-slate-400 hover:text-red-400"
                         >
                           ×
                         </button>
@@ -1624,30 +1626,24 @@ export default function WrcSandboxPage() {
               </div>
 
               {sandboxMode === 'tournament' && hud && (
-                <div className="grid grid-cols-2 gap-2 max-h-28 overflow-y-auto pt-1 border-t border-white/10">
+                <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-white/10">
                   <div className="space-y-1">
-                    <div className="text-[9px] font-black text-sky-400 uppercase">
-                      Left Conference
-                    </div>
+                    <div className="text-[8px] font-black text-sky-400 uppercase">Left Side</div>
                     {leftSlots.slice(0, 2).map((slot) => (
                       <BracketMatchBox
                         key={slot.id}
                         slot={slot}
-                        mounted={mounted}
                         highlightHeroId={selectedLeft.id}
                         highlightRivalId={selectedRight.id}
                       />
                     ))}
                   </div>
                   <div className="space-y-1">
-                    <div className="text-[9px] font-black text-orange-400 uppercase">
-                      Right Conference
-                    </div>
+                    <div className="text-[8px] font-black text-orange-400 uppercase">Right Side</div>
                     {rightSlots.slice(0, 2).map((slot) => (
                       <BracketMatchBox
                         key={slot.id}
                         slot={slot}
-                        mounted={mounted}
                         highlightHeroId={selectedLeft.id}
                         highlightRivalId={selectedRight.id}
                       />
@@ -1657,74 +1653,99 @@ export default function WrcSandboxPage() {
               )}
             </div>
 
-            {/* RIGHT ROSTER */}
-            <div className="bg-orange-950/20 border border-orange-500/30 rounded-xl p-3 flex flex-col min-h-[320px]">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <span className="text-[11px] font-black uppercase tracking-widest text-orange-400">
+            {/* RED CORNER (RIGHT) */}
+            <div className="bg-orange-950/20 border border-orange-500/35 rounded-xl p-2.5 flex flex-col min-h-0">
+              <div className="flex items-center justify-between gap-1.5 mb-1.5 shrink-0">
+                <span className="text-[11px] font-black uppercase tracking-wider text-orange-400">
                   RED CORNER ({filteredRightPool.length})
                 </span>
                 <div className="flex items-center gap-1">
-                  {rightCountry !== 'ALL' && (
+                  {rightSingleCountry && (
                     <button
-                      onClick={() => setupNationalNumberOneTrial(rightCountry)}
-                      className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-[10px] font-black text-emerald-300"
-                      title="Run a Best-of-3 series between top fighters of this country"
+                      onClick={() => setupNationalNumberOneTrial(rightSingleCountry)}
+                      className="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-[9px] font-black text-emerald-300"
                     >
-                      {rightCountry} #1 Trial
+                      {rightSingleCountry} #1 Trial
                     </button>
                   )}
                   <button
                     onClick={() => randomizeSide('right')}
-                    className="px-2 py-0.5 rounded bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-[10px] font-bold text-orange-200"
+                    className="px-1.5 py-0.5 rounded bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-[9px] font-bold text-orange-200"
                   >
-                    Random Red
+                    Rand
                   </button>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5 mb-2">
-                <select
-                  value={rightCountry}
-                  onChange={(e) => setRightCountry(e.target.value)}
-                  className="bg-slate-900 border border-white/15 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-orange-400"
-                >
-                  <option value="ALL">All Countries ({countries.length})</option>
-                  {countries.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.name} ({c.count})
-                    </option>
-                  ))}
-                </select>
+              <div className="relative mb-1.5 shrink-0">
                 <input
+                  list="wrc-country-list"
                   type="text"
                   value={rightSearch}
-                  onChange={(e) => setRightSearch(e.target.value)}
-                  placeholder="Search fighter / style..."
-                  className="bg-slate-900 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-orange-400"
+                  onChange={(e) => {
+                    setRightSearch(e.target.value)
+                    if (rightCountry !== 'ALL') setRightCountry('ALL')
+                  }}
+                  placeholder="Type country, code, or fighter (e.g. Russia, JP)..."
+                  className="w-full bg-slate-900 border border-white/15 rounded-lg pl-2.5 pr-7 py-1 text-xs text-white focus:outline-none focus:border-orange-400"
                 />
+                {(rightSearch || rightCountry !== 'ALL') && (
+                  <button
+                    onClick={() => {
+                      setRightSearch('')
+                      setRightCountry('ALL')
+                    }}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs px-1"
+                    title="Clear filter"
+                  >
+                    ×
+                  </button>
+                )}
               </div>
 
-              <div className="space-y-1 overflow-y-auto pr-1 flex-1">
+              <div className="flex flex-wrap gap-1 mb-1.5 shrink-0">
+                {QUICK_COUNTRIES.map((code) => {
+                  const active = rightCountry === code && !rightSearch
+                  return (
+                    <button
+                      key={code}
+                      onClick={() => {
+                        setRightCountry(code)
+                        setRightSearch('')
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-black border transition ${
+                        active
+                          ? 'bg-orange-500 text-black border-orange-300'
+                          : 'bg-slate-900/80 text-slate-300 border-white/10 hover:border-orange-400/50'
+                      }`}
+                    >
+                      {code}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="space-y-1 overflow-y-auto pr-1 flex-1 min-h-0">
                 {filteredRightPool.map((p) => {
                   const isPicked = selectedRight.id === p.id
                   return (
                     <button
                       key={p.id}
                       onClick={() => handleSelectRight(p)}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left transition ${
+                      className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border text-left transition ${
                         isPicked
                           ? 'bg-orange-500/25 border-orange-400 text-white shadow'
                           : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
                       }`}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <BotAvatar p={p} mounted={mounted} sizeClass="w-7 h-7" priority={isPicked} />
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <BotAvatar p={p} mounted={mounted} sizeClass="w-6 h-6" priority={isPicked} />
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <FlagIcon url={p.flagUrl} code={p.countryCode} sizeClass="w-4 h-3" />
-                            <span className="text-xs font-black truncate">{p.archetype.name}</span>
+                          <div className="flex items-center gap-1">
+                            <FlagIcon url={p.flagUrl} code={p.countryCode} sizeClass="w-3.5 h-2.5" />
+                            <span className="text-[11px] font-black truncate">{p.archetype.name}</span>
                           </div>
-                          <div className="text-[10px] text-slate-400 truncate">
+                          <div className="text-[9px] text-slate-400 truncate">
                             {p.countryName} · {getFighterStyle(p)}
                           </div>
                         </div>
@@ -1737,12 +1758,13 @@ export default function WrcSandboxPage() {
             </div>
           </div>
 
-          <div className="text-center text-[11px] text-slate-400">
+          <div className="text-center text-[10px] text-slate-400 shrink-0">
             <span className="text-white font-bold">Space</span> Launch ·{' '}
-            <span className="text-white font-bold">B</span> Sandbox Menu ·{' '}
-            <span className="text-white font-bold">K</span> Instant Scripted KO ·{' '}
-            <span className="text-white font-bold">R</span> 1080p Rec ·{' '}
-            <span className="text-white font-bold">V</span> 720p Vertical
+            <span className="text-white font-bold">B</span> Setup ·{' '}
+            <span className="text-white font-bold">K</span> Instant KO ·{' '}
+            <span className="text-white font-bold">R</span> 1080p ·{' '}
+            <span className="text-white font-bold">V</span> Vertical ·{' '}
+            <span className="text-white font-bold">D</span> Dual Rec + Log
           </div>
         </div>
       )}
@@ -1867,11 +1889,14 @@ export default function WrcSandboxPage() {
                   {hud.postFightResult.loser.countryName})
                 </div>
 
-                {!isChampionScreen && sandboxMode === 'exhibition' && seriesBestOf > 1 && !seriesWinnerName && (
-                  <div className="mt-2 text-xs font-black tracking-wider text-amber-300 uppercase">
-                    AUTO-ADVANCING TO ROUND {seriesRoundNum + 1}...
-                  </div>
-                )}
+                {!isChampionScreen &&
+                  sandboxMode === 'exhibition' &&
+                  seriesBestOf > 1 &&
+                  !seriesWinnerName && (
+                    <div className="mt-2 text-xs font-black tracking-wider text-amber-300 uppercase">
+                      AUTO-ADVANCING TO ROUND {seriesRoundNum + 1}...
+                    </div>
+                  )}
 
                 {isChampionScreen && (
                   <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -2082,12 +2107,21 @@ export default function WrcSandboxPage() {
               {isRecording ? `Stop (${formatClock(recSeconds)})` : 'Rec 1080p (R)'}
             </button>
             {!isRecording && (
-              <button
-                onClick={() => startRecordingWithPreset('720p_vertical')}
-                className="px-2.5 py-1 rounded-md text-xs font-bold border bg-slate-900 text-pink-300 border-pink-500/60"
-              >
-                TikTok 720p (V)
-              </button>
+              <>
+                <button
+                  onClick={() => startRecordingWithPreset('720p_vertical')}
+                  className="px-2.5 py-1 rounded-md text-xs font-bold border bg-slate-900 text-pink-300 border-pink-500/60"
+                >
+                  TikTok 720p (V)
+                </button>
+                <button
+                  onClick={() => startRecordingWithPreset('dual_1080p_720p')}
+                  className="px-2.5 py-1 rounded-md text-xs font-black border bg-purple-600/30 text-purple-200 border-purple-400/70"
+                  title="Record 1080p Landscape + 720p Vertical + Action Log .txt simultaneously (D)"
+                >
+                  Dual Rec + Log (D)
+                </button>
+              </>
             )}
             <button
               onClick={() => setPlaybackSpeed((s) => (s < 0.8 ? 1 : 0.25))}

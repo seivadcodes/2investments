@@ -8,7 +8,7 @@ export type RecorderCameraMode =
   | 'rival_low'
   | 'top'
 
-export type RecordingPreset = '1080p_landscape' | '720p_vertical'
+export type RecordingPreset = '1080p_landscape' | '720p_vertical' | 'dual_1080p_720p'
 
 export interface RecorderFighterHud {
   codeName: string
@@ -90,6 +90,12 @@ const PRESET_DIMENSIONS: Record<
     tag: 'tiktok-720x1280',
     bitrate: 10_000_000,
   },
+  'dual_1080p_720p': {
+    width: 1920,
+    height: 1080,
+    tag: 'dual-1080p-720p',
+    bitrate: 16_000_000,
+  },
 }
 
 const TIER_COLORS: Record<'premier' | 'qualifier' | 'junior', { bg: string; text: string }> = {
@@ -113,6 +119,14 @@ function formatClock(sec: number): string {
   return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`
 }
 
+function formatLogTimestamp(sec: number): string {
+  const clamped = Math.max(0, sec)
+  const mins = Math.floor(clamped / 60)
+  const secs = Math.floor(clamped % 60)
+  const tenths = Math.floor((clamped - Math.floor(clamped)) * 10)
+  return `[${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}]`
+}
+
 export class ArenaRecorder {
   private readonly deps: ArenaRecorderDeps
   private preset: RecordingPreset
@@ -125,9 +139,23 @@ export class ArenaRecorder {
   private chunks: Blob[] = []
   private canvasStream: MediaStream | null = null
 
+  // Secondary vertical recorder for simultaneous dual capture
+  private vertCanvas: HTMLCanvasElement
+  private vertCtx: CanvasRenderingContext2D
+  private vertRecorder: MediaRecorder | null = null
+  private vertChunks: Blob[] = []
+  private vertStream: MediaStream | null = null
+
   private compCanvas: HTMLCanvasElement
   private compCtx: CanvasRenderingContext2D
   private imgCache = new Map<string, HTMLImageElement>()
+
+  // Second-accurate action log synced to recording start
+  private recordStartMs = 0
+  private actionLog: string[] = []
+  private lastLogText = ''
+  private lastLogMs = 0
+  private currentStamp = ''
 
   private elapsedSeconds = 0
   private tickTimer: number | null = null
@@ -144,6 +172,11 @@ export class ArenaRecorder {
     this.compCanvas.width = dim.width
     this.compCanvas.height = dim.height
     this.compCtx = this.compCanvas.getContext('2d')!
+
+    this.vertCanvas = document.createElement('canvas')
+    this.vertCanvas.width = 720
+    this.vertCanvas.height = 1280
+    this.vertCtx = this.vertCanvas.getContext('2d')!
   }
 
   public get isRecording(): boolean {
@@ -167,20 +200,59 @@ export class ArenaRecorder {
     return this.elapsedSeconds
   }
 
+  public logEvent(text: string): void {
+    if (!this.recording) return
+    const clean = text.trim()
+    if (!clean) return
+    const now = performance.now()
+    if (clean === this.lastLogText && now - this.lastLogMs < 400) return
+    this.lastLogText = clean
+    this.lastLogMs = now
+
+    const elapsedSec = (now - this.recordStartMs) / 1000
+    this.actionLog.push(`${formatLogTimestamp(elapsedSec)} ${clean}`)
+  }
+
   public update(_rawDt?: number, _beat?: unknown): void {}
 
   public captureFrame(hud: RecorderHudData): void {
     if (!this.recording) return
 
-    const ctx = this.compCtx
+    const webgl = this.deps.renderer.domElement
+
+    if (this.preset === 'dual_1080p_720p') {
+      // 1. Landscape 1080p
+      this.renderCompositeToCanvas(this.compCtx, webgl, hud, 1920, 1080, false, false)
+      // 2. Vertical 720p (center-cropped 9:16 from the same 1920x1080 WebGL frame)
+      this.renderCompositeToCanvas(this.vertCtx, webgl, hud, 720, 1280, true, true)
+      return
+    }
+
     const W = this.compCanvas.width
     const H = this.compCanvas.height
-    const isVertical = H > W
+    this.renderCompositeToCanvas(this.compCtx, webgl, hud, W, H, H > W, false)
+  }
 
-    // 1. 3D WebGL Arena
-    ctx.drawImage(this.deps.renderer.domElement, 0, 0, W, H)
+  private renderCompositeToCanvas(
+    ctx: CanvasRenderingContext2D,
+    webgl: HTMLCanvasElement,
+    hud: RecorderHudData,
+    W: number,
+    H: number,
+    isVertical: boolean,
+    centerCropFromLandscape: boolean
+  ): void {
+    if (centerCropFromLandscape) {
+      const srcW = webgl.width
+      const srcH = webgl.height
+      const targetAspect = W / H
+      const cropW = Math.min(srcW, Math.round(srcH * targetAspect))
+      const cropX = Math.round((srcW - cropW) / 2)
+      ctx.drawImage(webgl, cropX, 0, cropW, srcH, 0, 0, W, H)
+    } else {
+      ctx.drawImage(webgl, 0, 0, W, H)
+    }
 
-    // 2. Top Broadcast HUD (responsive for 16:9 vs 9:16 TikTok safe zones)
     if (isVertical) {
       const topY = 76
       this.drawCenterBug(ctx, hud, W / 2, topY, true)
@@ -197,12 +269,10 @@ export class ArenaRecorder {
       this.drawFighterBar(ctx, hud.rival, 'right', W - 36 - barW, 24, barW, false)
     }
 
-    // 3. Animated Pre-Fight Card
     if (hud.preFightVisible) {
       this.drawPreFightCard(ctx, hud, W, H, hud.preFightProgress ?? 0.5)
     }
 
-    // 4. Animated Post-Fight / Champion Winner Card
     if (hud.postFightVisible && hud.postFightResult) {
       this.drawPostFightCard(ctx, hud.postFightResult, W, H, hud.postFightProgress ?? 0.5)
     }
@@ -220,6 +290,16 @@ export class ArenaRecorder {
 
     this.deps.ensureAudio()
     this.applyCaptureResolution()
+
+    this.currentStamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    this.recordStartMs = performance.now()
+    this.actionLog = [
+      `WRC ACTION LOG — ${this.currentStamp}`,
+      `PRESET: ${this.preset}`,
+      '------------------------------------------------------------',
+    ]
+    this.lastLogText = ''
+    this.lastLogMs = 0
 
     this.canvasStream = this.compCanvas.captureStream(this.fps)
     const audioDest = this.deps.getAudioStream()
@@ -239,19 +319,68 @@ export class ArenaRecorder {
 
     this.chunks = []
     const recorder = new MediaRecorder(combinedStream, recorderOptions)
-
     recorder.ondataavailable = (event: BlobEvent) => {
-      if (event.data && event.data.size > 0) {
-        this.chunks.push(event.data)
-      }
+      if (event.data && event.data.size > 0) this.chunks.push(event.data)
     }
 
-    recorder.onstop = () => {
-      this.finalizeDownload(recorder.mimeType || mimeType || 'video/mp4')
+    const isDual = this.preset === 'dual_1080p_720p'
+    let pendingStops = isDual ? 2 : 1
+
+    const onAnyRecorderStopped = () => {
+      pendingStops -= 1
+      if (pendingStops > 0) return
+
+      const primaryTag = isDual ? '1080p60' : dim.tag
+      this.finalizeDownload(
+        this.chunks,
+        recorder.mimeType || mimeType || 'video/mp4',
+        `wrc-${primaryTag}-${this.currentStamp}`
+      )
+
+      if (isDual && this.vertChunks.length > 0) {
+        const vertMime = this.vertRecorder?.mimeType || mimeType || 'video/mp4'
+        window.setTimeout(() => {
+          this.finalizeDownload(
+            this.vertChunks,
+            vertMime,
+            `wrc-tiktok-720x1280-${this.currentStamp}`
+          )
+        }, 250)
+      }
+
+      if (this.actionLog.length > 3) {
+        window.setTimeout(() => {
+          this.finalizeTextLogDownload(`wrc-action-log-${this.currentStamp}.txt`)
+        }, isDual ? 500 : 250)
+      }
+
       this.cleanupCaptureState()
     }
 
+    recorder.onstop = onAnyRecorderStopped
     this.mediaRecorder = recorder
+
+    if (isDual) {
+      this.vertCanvas.width = 720
+      this.vertCanvas.height = 1280
+      this.vertStream = this.vertCanvas.captureStream(this.fps)
+      const vertCombined = new MediaStream([
+        ...this.vertStream.getVideoTracks(),
+        ...audioTracks,
+      ])
+      this.vertChunks = []
+      const vRec = new MediaRecorder(vertCombined, {
+        videoBitsPerSecond: 10_000_000,
+        audioBitsPerSecond: this.audioBitsPerSecond,
+        ...(mimeType ? { mimeType } : {}),
+      })
+      vRec.ondataavailable = (event: BlobEvent) => {
+        if (event.data && event.data.size > 0) this.vertChunks.push(event.data)
+      }
+      vRec.onstop = onAnyRecorderStopped
+      this.vertRecorder = vRec
+    }
+
     this.recording = true
     this.elapsedSeconds = 0
     this.emitState()
@@ -267,13 +396,23 @@ export class ArenaRecorder {
     }
 
     recorder.start(250)
+    if (this.vertRecorder) {
+      this.vertRecorder.start(250)
+    }
   }
 
   public stop(): void {
     if (!this.recording) return
+    let stoppedAny = false
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
       this.mediaRecorder.stop()
-    } else {
+      stoppedAny = true
+    }
+    if (this.vertRecorder && this.vertRecorder.state !== 'inactive') {
+      this.vertRecorder.stop()
+      stoppedAny = true
+    }
+    if (!stoppedAny) {
       this.cleanupCaptureState()
     }
   }
@@ -282,6 +421,10 @@ export class ArenaRecorder {
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
       this.mediaRecorder.onstop = null
       this.mediaRecorder.stop()
+    }
+    if (this.vertRecorder && this.vertRecorder.state !== 'inactive') {
+      this.vertRecorder.onstop = null
+      this.vertRecorder.stop()
     }
     this.cleanupCaptureState()
   }
@@ -894,17 +1037,29 @@ export class ArenaRecorder {
     return candidates.find((type) => MediaRecorder.isTypeSupported(type)) ?? ''
   }
 
-  private finalizeDownload(actualMime: string): void {
-    if (this.chunks.length === 0) return
+  private finalizeDownload(chunks: Blob[], actualMime: string, baseFilename: string): void {
+    if (chunks.length === 0) return
     const ext = actualMime.includes('webm') ? 'webm' : 'mp4'
-    const blob = new Blob(this.chunks, { type: actualMime })
+    const blob = new Blob(chunks, { type: actualMime })
     const url = URL.createObjectURL(blob)
-    const dim = PRESET_DIMENSIONS[this.preset]
 
     const link = document.createElement('a')
     link.href = url
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-    link.download = `wrc-${dim.tag}-${stamp}.${ext}`
+    link.download = `${baseFilename}.${ext}`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  }
+
+  private finalizeTextLogDownload(filename: string): void {
+    const content = this.actionLog.join('\n') + '\n'
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
@@ -920,8 +1075,15 @@ export class ArenaRecorder {
       this.canvasStream.getVideoTracks().forEach((track) => track.stop())
       this.canvasStream = null
     }
+    if (this.vertStream) {
+      this.vertStream.getVideoTracks().forEach((track) => track.stop())
+      this.vertStream = null
+    }
     this.mediaRecorder = null
+    this.vertRecorder = null
     this.chunks = []
+    this.vertChunks = []
+    this.actionLog = []
     this.elapsedSeconds = 0
 
     const wasRecording = this.recording

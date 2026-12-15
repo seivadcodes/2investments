@@ -219,6 +219,9 @@ export class FightEngine {
       },
       onStatus: (text) => {
         this.statusText = text
+        this.recorder.logEvent(
+          `ACTION: ${text} | HP: ${this.hero.profile.countryCode} ${Math.round(this.hero.hp)}/${this.hero.maxHp}, ${this.rival.profile.countryCode} ${Math.round(this.rival.hp)}/${this.rival.maxHp}`
+        )
       },
       onSlowMo: (sec) => {
         this.slowMoTimer = sec
@@ -236,6 +239,9 @@ export class FightEngine {
         this.postResultSoundPlayed = false
         this.resultCardSoundPlayed = false
         this.statusText = `WRC KO! ${winner.profile.archetype.name} ADVANCES!`
+        this.recorder.logEvent(
+          `KNOCKOUT: ${winner.profile.archetype.name} (${winner.profile.countryName}) KOs ${loser.profile.archetype.name} (${loser.profile.countryName}) with ${finishingMove}`
+        )
         this.syncHudNow()
       },
     }
@@ -450,6 +456,10 @@ export class FightEngine {
       this.recorder.stop()
     } else {
       this.recorder.start(preset)
+      const label = this.customRoundLabel ?? this.cachedSnap.roundLabel
+      this.recorder.logEvent(
+        `MATCHUP: ${this.hero.profile.archetype.name} (${this.hero.profile.countryName}) vs ${this.rival.profile.archetype.name} (${this.rival.profile.countryName}) — ${label}`
+      )
     }
   }
 
@@ -593,6 +603,11 @@ export class FightEngine {
 
     const label = this.customRoundLabel ?? this.cachedSnap.roundLabel
     this.statusText = `${label} — ${this.hero.profile.archetype.name} VS ${this.rival.profile.archetype.name}`
+    if (this.recorder.isRecording) {
+      this.recorder.logEvent(
+        `NEXT BOUT: ${this.hero.profile.archetype.name} (${this.hero.profile.countryName}) vs ${this.rival.profile.archetype.name} (${this.rival.profile.countryName}) — ${label}`
+      )
+    }
     this.syncHudNow()
   }
 
@@ -603,6 +618,7 @@ export class FightEngine {
     this.setupOpen = false
     this.playing = false
     this.autoStopRecTimer = this.recorder.isRecording ? 3.2 : 0
+    this.recorder.logEvent(`${bannerLabel} — ${statusLine}`)
     this.updatePortraitThrottle()
     this.callbacks.onSetupOpenChange(false)
     this.callbacks.onPlayingChange(false)
@@ -938,7 +954,7 @@ export class FightEngine {
 
     if (this.clashCooldown > 0) this.clashCooldown -= rawDt
 
-    // Auto-stop recording after champion celebration finishes so it auto-downloads cleanly
+    // Auto-stop recording after champion celebration finishes so videos + .txt log auto-download
     if (this.championshipComplete && this.autoStopRecTimer > 0) {
       this.autoStopRecTimer -= rawDt
       if (this.autoStopRecTimer <= 0) {
@@ -957,6 +973,9 @@ export class FightEngine {
         this.preFightTimer = Math.max(0, this.preFightTimer - rawDt)
         if (this.preFightTimer === 0) {
           this.audio.playBell('start')
+          this.recorder.logEvent(
+            `BELL RINGS: ${this.customRoundLabel ?? this.cachedSnap.roundLabel} BEGINS`
+          )
           this.syncHudNow()
         }
       } else {
