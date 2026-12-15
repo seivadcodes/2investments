@@ -24,10 +24,10 @@ import type {
 } from '../../editor/types'
 
 export default function WrcStudioEditorPage() {
-  // Adjustable Layout State (CapCut-style resizable panels)
+  // Adjustable Layout State
   const [activeTab, setActiveTab] = useState<SidebarTab | null>('media')
   const [drawerWidth, setDrawerWidth] = useState(300)
-  const [timelineHeight, setTimelineHeight] = useState(250)
+  const [timelineHeight, setTimelineHeight] = useState(260)
 
   // Media Bin
   const [assets, setAssets] = useState<MediaAsset[]>([])
@@ -236,6 +236,12 @@ export default function WrcStudioEditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playbackRate])
 
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v || !videoUrl) return
+    v.load()
+  }, [videoUrl])
+
   // Sync canvas dimensions
   useEffect(() => {
     const c = canvasRef.current
@@ -286,19 +292,18 @@ export default function WrcStudioEditorPage() {
   // Panel Resizing + Timeline Dragging
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
-      // Panel resizers
       if (resizeRef.current) {
         if (resizeRef.current.kind === 'drawer') {
           const next = Math.max(220, Math.min(480, resizeRef.current.origW + (e.clientX - resizeRef.current.startX)))
           setDrawerWidth(next)
         } else {
-          const next = Math.max(170, Math.min(440, resizeRef.current.origH - (e.clientY - resizeRef.current.startY)))
+          const maxH = Math.round(window.innerHeight * 0.75)
+          const next = Math.max(180, Math.min(maxH, resizeRef.current.origH - (e.clientY - resizeRef.current.startY)))
           setTimelineHeight(next)
         }
         return
       }
 
-      // Timeline clip dragging
       const drag = dragRef.current
       const container = tracksContainerRef.current
       if (!drag || !container) return
@@ -402,7 +407,7 @@ export default function WrcStudioEditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedClipId, selectedOverlayId, videoUrl, isExporting])
 
-  // Upload into Media Bin (supports both video and audio)
+  // Upload into Media Bin
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return
     for (const file of Array.from(files)) {
@@ -421,7 +426,6 @@ export default function WrcStudioEditorPage() {
           height: meta.height,
         }
         setAssets((prev) => [asset, ...prev])
-        // Auto-load into player if no video loaded yet
         if (!videoUrl) loadVideoAsset(asset)
         setStatusMsg(`Imported ${file.name}`)
       } else if (file.type.startsWith('audio/')) {
@@ -490,7 +494,18 @@ export default function WrcStudioEditorPage() {
     if (v.videoWidth > 0 && v.videoHeight > 0) {
       setSourceDim({ w: v.videoWidth, h: v.videoHeight })
     }
-    if (Number.isFinite(v.duration) && v.duration > 0) {
+    if (v.duration === Infinity) {
+      v.currentTime = 1e101
+      const onSeekBack = () => {
+        v.removeEventListener('timeupdate', onSeekBack)
+        const realDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 30
+        v.currentTime = 0
+        setDuration(realDur)
+        setTrimStart(0)
+        setTrimEnd(Number(realDur.toFixed(2)))
+      }
+      v.addEventListener('timeupdate', onSeekBack)
+    } else if (Number.isFinite(v.duration) && v.duration > 0) {
       setDuration(v.duration)
       setTrimStart(0)
       setTrimEnd(Number(v.duration.toFixed(2)))
@@ -666,11 +681,18 @@ export default function WrcStudioEditorPage() {
   ]
 
   return (
-    <div className="fixed inset-0 z-[9999] bg-zinc-950 text-zinc-100 flex flex-col h-[100dvh] w-screen overflow-hidden font-sans select-none">
+    <div className="fixed inset-0 z-[9999] bg-slate-50 text-slate-900 flex flex-col h-[100dvh] w-screen overflow-hidden font-sans select-none">
+      {/* Offscreen video element so Chrome/Edge always decodes frames */}
       <video
         ref={videoRef}
         src={videoUrl ?? undefined}
         onLoadedMetadata={syncVideoMeta}
+        onLoadedData={() => {
+          syncVideoMeta()
+          if (canvasRef.current) {
+            drawFrameToCanvas(canvasRef.current, videoRef.current, exportCfg.fitMode, overlays, 0)
+          }
+        }}
         onEnded={() => {
           if (isExporting) finishExport()
           else {
@@ -678,65 +700,68 @@ export default function WrcStudioEditorPage() {
             setIsPlaying(false)
           }
         }}
+        preload="auto"
         playsInline
-        className="hidden"
+        className="fixed -left-[9999px] top-0 w-px h-px opacity-0 pointer-events-none"
       />
 
-      {/* COMPACT TOP BAR */}
-      <header className="h-11 px-3 bg-zinc-900 border-b border-white/10 flex items-center justify-between shrink-0">
+      {/* COMPACT WHITE TOP BAR */}
+      <header className="h-12 px-4 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-3">
-          <span className="text-xs font-black tracking-widest text-white">WRC STUDIO</span>
-          <span className="text-[11px] text-zinc-400 hidden sm:inline">{statusMsg}</span>
+          <span className="text-xs font-black tracking-widest text-slate-900">WRC STUDIO</span>
+          <span className="text-[11px] text-slate-500 hidden sm:inline">{statusMsg}</span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="px-2 py-0.5 rounded bg-zinc-800 text-[10px] font-mono text-zinc-300">
+        <div className="flex items-center gap-2.5">
+          <span className="px-2.5 py-1 rounded-md bg-slate-100 border border-slate-200 text-[10px] font-mono font-semibold text-slate-700">
             {exportDim.w}×{exportDim.h} • {exportCfg.fps}fps
           </span>
           <button
             disabled={!videoUrl || isExporting}
             onClick={() => setShowExportModal(true)}
-            className="px-4 py-1.5 rounded-lg bg-white hover:bg-zinc-200 disabled:opacity-40 text-black text-xs font-black"
+            className="px-4 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 disabled:opacity-35 text-white text-xs font-bold shadow-sm transition"
           >
             {isExporting ? `Exporting ${exportProgress}%` : 'Export'}
           </button>
         </div>
       </header>
 
-      {/* MAIN WORKSPACE: ICON RAIL + RESIZABLE DRAWER + PREVIEW */}
+      {/* MAIN WORKSPACE: ICON RAIL + RESIZABLE DRAWER + LIGHT PREVIEW STAGE */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Far-Left Icon Rail */}
-        <nav className="w-14 bg-zinc-900/90 border-r border-white/10 flex flex-col items-center py-2 gap-1 shrink-0">
+        {/* Far-Left White Icon Rail */}
+        <nav className="w-16 bg-white border-r border-slate-200 flex flex-col items-center py-2.5 gap-1.5 shrink-0">
           {railItems.map((item) => {
             const active = activeTab === item.id
             return (
               <button
                 key={item.id}
                 onClick={() => setActiveTab(active ? null : item.id)}
-                className={`w-11 py-2 rounded-lg flex flex-col items-center gap-0.5 transition ${
-                  active ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                className={`w-12 py-2 rounded-xl flex flex-col items-center gap-0.5 transition ${
+                  active
+                    ? 'bg-slate-100 text-slate-950 font-bold'
+                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
                 }`}
               >
-                <span className="text-sm leading-none">{item.icon}</span>
-                <span className="text-[9px] font-bold">{item.label}</span>
+                <span className="text-base leading-none">{item.icon}</span>
+                <span className="text-[10px] font-semibold">{item.label}</span>
               </button>
             )
           })}
         </nav>
 
-        {/* Resizable Left Drawer */}
+        {/* Resizable Left White Drawer */}
         {activeTab && (
           <>
             <aside
               style={{ width: drawerWidth }}
-              className="bg-zinc-900/60 border-r border-white/10 p-3 flex flex-col gap-3 overflow-y-auto shrink-0"
+              className="bg-white border-r border-slate-200 p-3 flex flex-col gap-3 overflow-y-auto shrink-0"
             >
               {/* MEDIA BIN TAB */}
               {activeTab === 'media' && (
                 <>
-                  <label className="cursor-pointer border border-dashed border-white/20 hover:border-white/40 rounded-xl p-4 flex flex-col items-center justify-center gap-1 bg-zinc-950/60">
-                    <span className="text-sm font-black">+ Upload Media</span>
-                    <span className="text-[10px] text-zinc-400">Videos & Audio (MP4, MP3, WAV)</span>
+                  <label className="cursor-pointer border border-dashed border-slate-300 hover:border-cyan-500 hover:bg-cyan-50/40 rounded-xl p-4 flex flex-col items-center justify-center gap-1 bg-slate-50 transition">
+                    <span className="text-xs font-black text-slate-800">+ Upload Media</span>
+                    <span className="text-[10px] text-slate-500">Videos & Audio (MP4, MP3, WAV)</span>
                     <input
                       type="file"
                       multiple
@@ -753,25 +778,25 @@ export default function WrcStudioEditorPage() {
                     {assets.map((a) => (
                       <div
                         key={a.id}
-                        className="group relative rounded-lg overflow-hidden bg-zinc-950 border border-white/10 flex flex-col"
+                        className="rounded-lg overflow-hidden bg-white border border-slate-200 shadow-xs flex flex-col"
                       >
-                        <div className="aspect-video bg-zinc-900 relative flex items-center justify-center overflow-hidden">
+                        <div className="aspect-video bg-slate-100 relative flex items-center justify-center overflow-hidden">
                           {a.kind === 'video' && a.thumbnail ? (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img src={a.thumbnail} alt={a.name} className="w-full h-full object-cover" />
                           ) : (
-                            <span className="text-2xl text-emerald-400">♫</span>
+                            <span className="text-2xl text-emerald-500">♫</span>
                           )}
-                          <span className="absolute bottom-1 left-1 px-1 py-0.5 rounded bg-black/75 text-[9px] font-mono">
+                          <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-white text-[9px] font-mono">
                             {formatTime(a.duration)}
                           </span>
                         </div>
                         <div className="p-1.5 space-y-1">
-                          <div className="text-[10px] font-bold truncate">{a.name}</div>
+                          <div className="text-[10px] font-bold text-slate-700 truncate">{a.name}</div>
                           {a.kind === 'video' ? (
                             <button
                               onClick={() => loadVideoAsset(a)}
-                              className="w-full py-0.5 rounded bg-sky-500/25 hover:bg-sky-500/40 text-[9px] font-black text-sky-200"
+                              className="w-full py-1 rounded bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[9px] font-bold text-sky-700"
                             >
                               Load Video
                             </button>
@@ -781,7 +806,7 @@ export default function WrcStudioEditorPage() {
                                 <button
                                   key={tr}
                                   onClick={() => addAudioToTimeline(a, tr)}
-                                  className="py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/40 text-[8px] font-black uppercase text-emerald-200"
+                                  className="py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[8px] font-bold uppercase text-emerald-700"
                                 >
                                   +{tr}
                                 </button>
@@ -798,8 +823,8 @@ export default function WrcStudioEditorPage() {
               {/* AUDIO INSPECTOR TAB */}
               {activeTab === 'audio' && (
                 <div className="space-y-3">
-                  <div className="bg-zinc-950/70 border border-white/10 rounded-xl p-3 space-y-2">
-                    <div className="flex justify-between text-[11px] font-bold">
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+                    <div className="flex justify-between text-[11px] font-bold text-slate-700">
                       <span>Video Volume</span>
                       <span>{videoMuted ? 'MUTED' : `${Math.round(videoVol * 100)}%`}</span>
                     </div>
@@ -810,17 +835,17 @@ export default function WrcStudioEditorPage() {
                       step={0.05}
                       value={videoVol}
                       onChange={(e) => setVideoVol(parseFloat(e.target.value))}
-                      className="w-full accent-sky-400"
+                      className="w-full accent-sky-600"
                     />
                   </div>
 
                   {selectedClip ? (
-                    <div className="bg-zinc-950/70 border border-emerald-400/40 rounded-xl p-3 space-y-2.5 text-[11px]">
-                      <div className="font-black text-emerald-300 truncate">{selectedClip.name}</div>
+                    <div className="bg-emerald-50/50 border border-emerald-200 rounded-xl p-3 space-y-2.5 text-[11px]">
+                      <div className="font-bold text-emerald-800 truncate">{selectedClip.name}</div>
                       <div className="space-y-1">
-                        <div className="flex justify-between text-[10px]">
+                        <div className="flex justify-between text-[10px] text-slate-600">
                           <span>Volume</span>
-                          <span>{Math.round(selectedClip.volume * 100)}%</span>
+                          <span className="font-bold">{Math.round(selectedClip.volume * 100)}%</span>
                         </div>
                         <input
                           type="range"
@@ -835,12 +860,12 @@ export default function WrcStudioEditorPage() {
                               )
                             )
                           }
-                          className="w-full accent-emerald-400"
+                          className="w-full accent-emerald-600"
                         />
                       </div>
                       <div className="grid grid-cols-2 gap-2 text-[10px]">
                         <label>
-                          <span className="text-zinc-400 block">Fade In (s)</span>
+                          <span className="text-slate-500 block mb-0.5">Fade In (s)</span>
                           <input
                             type="number"
                             min={0}
@@ -854,11 +879,11 @@ export default function WrcStudioEditorPage() {
                                 )
                               )
                             }
-                            className="w-full bg-zinc-900 border border-white/10 rounded px-1.5 py-1 font-mono"
+                            className="w-full bg-white border border-slate-300 rounded px-1.5 py-1 font-mono text-slate-800"
                           />
                         </label>
                         <label>
-                          <span className="text-zinc-400 block">Fade Out (s)</span>
+                          <span className="text-slate-500 block mb-0.5">Fade Out (s)</span>
                           <input
                             type="number"
                             min={0}
@@ -872,13 +897,13 @@ export default function WrcStudioEditorPage() {
                                 )
                               )
                             }
-                            className="w-full bg-zinc-900 border border-white/10 rounded px-1.5 py-1 font-mono"
+                            className="w-full bg-white border border-slate-300 rounded px-1.5 py-1 font-mono text-slate-800"
                           />
                         </label>
                       </div>
                     </div>
                   ) : (
-                    <div className="text-xs text-zinc-500">Select an audio clip on the timeline to adjust volume & fades.</div>
+                    <div className="text-xs text-slate-400">Select an audio clip on the timeline to adjust volume & fades.</div>
                   )}
                 </div>
               )}
@@ -888,12 +913,12 @@ export default function WrcStudioEditorPage() {
                 <div className="space-y-3">
                   <button
                     onClick={addOverlay}
-                    className="w-full py-2 rounded-lg bg-white text-black text-xs font-black"
+                    className="w-full py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
                   >
                     + Add Text Hook
                   </button>
                   {selectedOverlay && (
-                    <div className="bg-zinc-950/70 border border-white/10 rounded-xl p-3 space-y-2.5 text-xs">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5 text-xs">
                       <input
                         type="text"
                         value={selectedOverlay.text}
@@ -902,10 +927,10 @@ export default function WrcStudioEditorPage() {
                             prev.map((o) => (o.id === selectedOverlay.id ? { ...o, text: e.target.value } : o))
                           )
                         }
-                        className="w-full bg-zinc-900 border border-white/15 rounded px-2 py-1.5 font-bold"
+                        className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 font-bold text-slate-800"
                       />
                       <label className="block text-[10px]">
-                        <span className="text-zinc-400">Y Position ({selectedOverlay.yPercent}%)</span>
+                        <span className="text-slate-500">Y Position ({selectedOverlay.yPercent}%)</span>
                         <input
                           type="range"
                           min={8}
@@ -918,11 +943,11 @@ export default function WrcStudioEditorPage() {
                               )
                             )
                           }
-                          className="w-full accent-white"
+                          className="w-full accent-slate-800"
                         />
                       </label>
                       <label className="block text-[10px]">
-                        <span className="text-zinc-400">Font Size ({selectedOverlay.fontSize})</span>
+                        <span className="text-slate-500">Font Size ({selectedOverlay.fontSize})</span>
                         <input
                           type="range"
                           min={18}
@@ -935,7 +960,7 @@ export default function WrcStudioEditorPage() {
                               )
                             )
                           }
-                          className="w-full accent-white"
+                          className="w-full accent-slate-800"
                         />
                       </label>
                     </div>
@@ -947,16 +972,16 @@ export default function WrcStudioEditorPage() {
               {activeTab === 'frame' && (
                 <div className="space-y-3 text-xs">
                   <div className="space-y-1.5">
-                    <span className="text-[10px] font-bold text-zinc-400 uppercase">Aspect Ratio</span>
+                    <span className="text-[10px] font-bold text-slate-500 uppercase">Aspect Ratio</span>
                     <div className="grid grid-cols-4 gap-1">
                       {(['auto', '9:16', '16:9', '1:1'] as AspectPreset[]).map((a) => (
                         <button
                           key={a}
                           onClick={() => setExportCfg((c) => ({ ...c, aspect: a }))}
-                          className={`py-1.5 rounded font-black border uppercase text-[10px] ${
+                          className={`py-1.5 rounded font-bold border uppercase text-[10px] ${
                             exportCfg.aspect === a
-                              ? 'bg-white text-black border-white'
-                              : 'bg-zinc-950 text-zinc-300 border-white/10'
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                           }`}
                         >
                           {a}
@@ -965,7 +990,7 @@ export default function WrcStudioEditorPage() {
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <span className="text-[10px] font-bold text-zinc-400 uppercase">Framing</span>
+                    <span className="text-[10px] font-bold text-slate-500 uppercase">Framing</span>
                     <div className="grid grid-cols-3 gap-1">
                       {(['contain', 'cover', 'blur'] as FitMode[]).map((m) => (
                         <button
@@ -973,8 +998,8 @@ export default function WrcStudioEditorPage() {
                           onClick={() => setExportCfg((c) => ({ ...c, fitMode: m }))}
                           className={`py-1.5 rounded font-bold border capitalize text-[10px] ${
                             exportCfg.fitMode === m
-                              ? 'bg-sky-500/30 text-sky-200 border-sky-400'
-                              : 'bg-zinc-950 text-zinc-400 border-white/10'
+                              ? 'bg-cyan-50 text-cyan-800 border-cyan-400'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                           }`}
                         >
                           {m}
@@ -983,16 +1008,16 @@ export default function WrcStudioEditorPage() {
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <span className="text-[10px] font-bold text-zinc-400 uppercase">Playback Speed</span>
+                    <span className="text-[10px] font-bold text-slate-500 uppercase">Playback Speed</span>
                     <div className="grid grid-cols-4 gap-1">
                       {[0.75, 1, 1.15, 1.25].map((sp) => (
                         <button
                           key={sp}
                           onClick={() => setPlaybackRate(sp)}
-                          className={`py-1.5 rounded font-black border text-[10px] ${
+                          className={`py-1.5 rounded font-bold border text-[10px] ${
                             playbackRate === sp
-                              ? 'bg-white text-black border-white'
-                              : 'bg-zinc-950 text-zinc-300 border-white/10'
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                           }`}
                         >
                           {sp}x
@@ -1007,17 +1032,19 @@ export default function WrcStudioEditorPage() {
             {/* Draggable Vertical Splitter */}
             <div
               onPointerDown={(e) => {
+                e.preventDefault()
+                e.currentTarget.setPointerCapture(e.pointerId)
                 resizeRef.current = { kind: 'drawer', startX: e.clientX, origW: drawerWidth }
               }}
-              className="w-1.5 bg-zinc-900 hover:bg-sky-400/60 cursor-col-resize transition shrink-0"
+              className="w-1.5 bg-slate-100 hover:bg-cyan-400 cursor-col-resize transition shrink-0 touch-none"
             />
           </>
         )}
 
-        {/* CENTER PREVIEW STAGE */}
-        <main className="flex-1 bg-zinc-950 flex items-center justify-center p-4 min-h-0 min-w-0 relative overflow-hidden">
-          {/* CapCut-style Floating Aspect Pill */}
-          <div className="absolute top-3 left-3 flex flex-col gap-1 bg-zinc-900/90 border border-white/10 rounded-lg p-1.5 text-[10px] font-black z-10">
+        {/* CENTER LIGHT-GRAY PREVIEW STAGE */}
+        <main className="flex-1 bg-slate-100 flex items-center justify-center p-4 min-h-0 min-w-0 relative overflow-hidden">
+          {/* Floating Aspect Pill */}
+          <div className="absolute top-3 left-3 bg-white border border-slate-200 shadow-xs rounded-lg p-1 text-[10px] font-bold z-10">
             <button
               onClick={() =>
                 setExportCfg((c) => ({
@@ -1025,7 +1052,7 @@ export default function WrcStudioEditorPage() {
                   aspect: c.aspect === '9:16' ? '16:9' : c.aspect === '16:9' ? '1:1' : '9:16',
                 }))
               }
-              className="px-1.5 py-1 rounded hover:bg-white/10 text-zinc-200"
+              className="px-2 py-1 rounded hover:bg-slate-100 text-slate-700"
               title="Click to cycle aspect ratio"
             >
               {exportCfg.aspect === 'auto'
@@ -1037,9 +1064,9 @@ export default function WrcStudioEditorPage() {
           </div>
 
           {!videoUrl ? (
-            <div className="text-center space-y-2 text-zinc-500">
-              <div className="text-sm font-black text-zinc-300">Drop or Upload Media</div>
-              <div className="text-xs">Use the Media panel on the left to load your vertical or landscape video.</div>
+            <div className="text-center space-y-1.5 text-slate-400">
+              <div className="text-sm font-bold text-slate-700">No Video Loaded</div>
+              <div className="text-xs">Upload a vertical or landscape video from the Media panel on the left.</div>
             </div>
           ) : (
             <div className="w-full h-full flex items-center justify-center min-h-0 min-w-0">
@@ -1048,22 +1075,30 @@ export default function WrcStudioEditorPage() {
                 width={exportDim.w}
                 height={exportDim.h}
                 style={{ aspectRatio: `${exportDim.w} / ${exportDim.h}` }}
-                className="max-w-full max-h-full w-auto h-auto rounded-lg border border-white/15 shadow-2xl bg-black"
+                className="max-w-full max-h-full w-auto h-auto rounded-lg border border-slate-300 shadow-lg bg-black"
               />
             </div>
           )}
         </main>
       </div>
 
-      {/* Draggable Horizontal Splitter (Resize Timeline Height) */}
+      {/* CapCut-Style Cyan Resizable Timeline Divider (Drag Up/Down or Double-Click) */}
       <div
         onPointerDown={(e) => {
+          e.preventDefault()
+          e.currentTarget.setPointerCapture(e.pointerId)
           resizeRef.current = { kind: 'timeline', startY: e.clientY, origH: timelineHeight }
         }}
-        className="h-1.5 bg-zinc-900 hover:bg-sky-400/60 cursor-row-resize transition shrink-0"
-      />
+        onDoubleClick={() =>
+          setTimelineHeight((h) => (h < 360 ? Math.round(window.innerHeight * 0.52) : 260))
+        }
+        title="Drag up or down to resize timeline (Double-click to expand/reset)"
+        className="h-2.5 bg-white border-t-2 border-cyan-400 hover:border-cyan-500 cursor-row-resize flex items-center justify-center shrink-0 touch-none group transition"
+      >
+        <div className="w-12 h-1 rounded-full bg-slate-300 group-hover:bg-cyan-500 transition" />
+      </div>
 
-      {/* BOTTOM TIMELINE */}
+      {/* BOTTOM WHITE TIMELINE */}
       <Timeline
         height={timelineHeight}
         videoName={videoName}
@@ -1103,29 +1138,29 @@ export default function WrcStudioEditorPage() {
         tracksContainerRef={tracksContainerRef}
       />
 
-      {/* EXPORT QUALITY MODAL */}
+      {/* LIGHT-MODE EXPORT QUALITY MODAL */}
       {showExportModal && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-zinc-900 border border-white/15 rounded-2xl p-5 space-y-4 shadow-2xl text-xs">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-2xl text-xs text-slate-800">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-black uppercase tracking-wider">Export Settings</h2>
-              <button onClick={() => setShowExportModal(false)} className="text-zinc-400 hover:text-white text-lg">
+              <h2 className="text-sm font-black uppercase tracking-wider text-slate-900">Export Settings</h2>
+              <button onClick={() => setShowExportModal(false)} className="text-slate-400 hover:text-slate-700 text-lg">
                 ×
               </button>
             </div>
 
             <div className="space-y-3">
               <div>
-                <span className="text-zinc-400 font-bold block mb-1">Resolution</span>
+                <span className="text-slate-500 font-bold block mb-1">Resolution</span>
                 <div className="grid grid-cols-4 gap-1.5">
                   {([720, 1080, 1440, 2160] as ResolutionPreset[]).map((r) => (
                     <button
                       key={r}
                       onClick={() => setExportCfg((c) => ({ ...c, resolution: r }))}
-                      className={`py-1.5 rounded-lg font-black border ${
+                      className={`py-1.5 rounded-lg font-bold border ${
                         exportCfg.resolution === r
-                          ? 'bg-white text-black border-white'
-                          : 'bg-zinc-950 text-zinc-300 border-white/10'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
                       {r === 2160 ? '4K' : `${r}p`}
@@ -1136,16 +1171,16 @@ export default function WrcStudioEditorPage() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <span className="text-zinc-400 font-bold block mb-1">Frame Rate</span>
+                  <span className="text-slate-500 font-bold block mb-1">Frame Rate</span>
                   <div className="grid grid-cols-2 gap-1.5">
                     {([30, 60] as const).map((f) => (
                       <button
                         key={f}
                         onClick={() => setExportCfg((c) => ({ ...c, fps: f }))}
-                        className={`py-1.5 rounded-lg font-black border ${
+                        className={`py-1.5 rounded-lg font-bold border ${
                           exportCfg.fps === f
-                            ? 'bg-white text-black border-white'
-                            : 'bg-zinc-950 text-zinc-300 border-white/10'
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                         }`}
                       >
                         {f} fps
@@ -1154,16 +1189,16 @@ export default function WrcStudioEditorPage() {
                   </div>
                 </div>
                 <div>
-                  <span className="text-zinc-400 font-bold block mb-1">Format</span>
+                  <span className="text-slate-500 font-bold block mb-1">Format</span>
                   <div className="grid grid-cols-3 gap-1">
                     {(['auto', 'mp4', 'webm'] as ExportFormat[]).map((fmt) => (
                       <button
                         key={fmt}
                         onClick={() => setExportCfg((c) => ({ ...c, format: fmt }))}
-                        className={`py-1.5 rounded-lg font-black border uppercase text-[10px] ${
+                        className={`py-1.5 rounded-lg font-bold border uppercase text-[10px] ${
                           exportCfg.format === fmt
-                            ? 'bg-white text-black border-white'
-                            : 'bg-zinc-950 text-zinc-300 border-white/10'
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                         }`}
                       >
                         {fmt}
@@ -1174,7 +1209,7 @@ export default function WrcStudioEditorPage() {
               </div>
 
               <div>
-                <span className="text-zinc-400 font-bold block mb-1">Quality / Bitrate</span>
+                <span className="text-slate-500 font-bold block mb-1">Quality / Bitrate</span>
                 <div className="grid grid-cols-4 gap-1.5">
                   {[
                     { label: 'Draft', mbps: 6 },
@@ -1185,10 +1220,10 @@ export default function WrcStudioEditorPage() {
                     <button
                       key={q.mbps}
                       onClick={() => setExportCfg((c) => ({ ...c, mbps: q.mbps }))}
-                      className={`py-1.5 rounded-lg font-black border flex flex-col items-center ${
+                      className={`py-1.5 rounded-lg font-bold border flex flex-col items-center ${
                         exportCfg.mbps === q.mbps
-                          ? 'bg-white text-black border-white'
-                          : 'bg-zinc-950 text-zinc-300 border-white/10'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
                       <span>{q.label}</span>
@@ -1202,13 +1237,13 @@ export default function WrcStudioEditorPage() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 onClick={() => setShowExportModal(false)}
-                className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 font-bold"
+                className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"
               >
                 Cancel
               </button>
               <button
                 onClick={startExport}
-                className="px-5 py-2 rounded-lg bg-white hover:bg-zinc-200 text-black font-black"
+                className="px-5 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 text-white font-bold"
               >
                 Render & Download
               </button>
