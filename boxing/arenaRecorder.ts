@@ -145,6 +145,7 @@ export class ArenaRecorder {
   private vertRecorder: MediaRecorder | null = null
   private vertChunks: Blob[] = []
   private vertStream: MediaStream | null = null
+  private vertAudioClones: MediaStreamTrack[] = []
 
   private compCanvas: HTMLCanvasElement
   private compCtx: CanvasRenderingContext2D
@@ -221,9 +222,7 @@ export class ArenaRecorder {
     const webgl = this.deps.renderer.domElement
 
     if (this.preset === 'dual_1080p_720p') {
-      // 1. Landscape 1080p
       this.renderCompositeToCanvas(this.compCtx, webgl, hud, 1920, 1080, false, false)
-      // 2. Vertical 720p (center-cropped 9:16 from the same 1920x1080 WebGL frame)
       this.renderCompositeToCanvas(this.vertCtx, webgl, hud, 720, 1280, true, true)
       return
     }
@@ -301,6 +300,10 @@ export class ArenaRecorder {
     this.lastLogText = ''
     this.lastLogMs = 0
 
+    // Paint an initial black frame on both canvases so captureStream immediately has a valid frame
+    this.compCtx.fillStyle = '#000000'
+    this.compCtx.fillRect(0, 0, this.compCanvas.width, this.compCanvas.height)
+
     this.canvasStream = this.compCanvas.captureStream(this.fps)
     const audioDest = this.deps.getAudioStream()
     const audioTracks = audioDest ? audioDest.stream.getAudioTracks() : []
@@ -330,31 +333,30 @@ export class ArenaRecorder {
       pendingStops -= 1
       if (pendingStops > 0) return
 
-      const primaryTag = isDual ? '1080p60' : dim.tag
-      this.finalizeDownload(
-        this.chunks,
-        recorder.mimeType || mimeType || 'video/mp4',
-        `wrc-${primaryTag}-${this.currentStamp}`
-      )
-
-      if (isDual && this.vertChunks.length > 0) {
-        const vertMime = this.vertRecorder?.mimeType || mimeType || 'video/mp4'
-        window.setTimeout(() => {
-          this.finalizeDownload(
-            this.vertChunks,
-            vertMime,
-            `wrc-tiktok-720x1280-${this.currentStamp}`
-          )
-        }, 250)
-      }
-
-      if (this.actionLog.length > 3) {
-        window.setTimeout(() => {
-          this.finalizeTextLogDownload(`wrc-action-log-${this.currentStamp}.txt`)
-        }, isDual ? 500 : 250)
-      }
+      // Snapshot all buffers BEFORE cleanupCaptureState() clears them
+      const primaryChunks = [...this.chunks]
+      const verticalChunks = [...this.vertChunks]
+      const logLines = [...this.actionLog]
+      const stamp = this.currentStamp
+      const primaryMime = recorder.mimeType || mimeType || 'video/mp4'
+      const vertMime = this.vertRecorder?.mimeType || mimeType || 'video/mp4'
 
       this.cleanupCaptureState()
+
+      const primaryTag = isDual ? '1080p60' : dim.tag
+      this.finalizeDownload(primaryChunks, primaryMime, `wrc-${primaryTag}-${stamp}`)
+
+      if (isDual && verticalChunks.length > 0) {
+        window.setTimeout(() => {
+          this.finalizeDownload(verticalChunks, vertMime, `wrc-tiktok-720x1280-${stamp}`)
+        }, 350)
+      }
+
+      if (logLines.length > 3) {
+        window.setTimeout(() => {
+          this.finalizeTextLogDownload(logLines, `wrc-action-log-${stamp}.txt`)
+        }, isDual ? 700 : 350)
+      }
     }
 
     recorder.onstop = onAnyRecorderStopped
@@ -363,11 +365,17 @@ export class ArenaRecorder {
     if (isDual) {
       this.vertCanvas.width = 720
       this.vertCanvas.height = 1280
+      this.vertCtx.fillStyle = '#000000'
+      this.vertCtx.fillRect(0, 0, 720, 1280)
+
       this.vertStream = this.vertCanvas.captureStream(this.fps)
+      // Clone audio tracks so both MediaRecorders have independent audio feeds
+      this.vertAudioClones = audioTracks.map((t) => t.clone())
       const vertCombined = new MediaStream([
         ...this.vertStream.getVideoTracks(),
-        ...audioTracks,
+        ...this.vertAudioClones,
       ])
+
       this.vertChunks = []
       const vRec = new MediaRecorder(vertCombined, {
         videoBitsPerSecond: 10_000_000,
@@ -758,7 +766,11 @@ export class ArenaRecorder {
       ctx.textBaseline = 'top'
       ctx.font = '900 13px Arial, sans-serif'
       ctx.fillStyle = '#fbbf24'
-      ctx.fillText(`${winnerBannerLabel} · ${res.winner.countryName.toUpperCase()}`, 0, py + pSize + 14)
+      ctx.fillText(
+        `${winnerBannerLabel} · ${res.winner.countryName.toUpperCase()}`,
+        0,
+        py + pSize + 14
+      )
 
       ctx.font = '900 34px Arial Black, Impact, sans-serif'
       ctx.fillStyle = '#ffffff'
@@ -1052,8 +1064,8 @@ export class ArenaRecorder {
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
   }
 
-  private finalizeTextLogDownload(filename: string): void {
-    const content = this.actionLog.join('\n') + '\n'
+  private finalizeTextLogDownload(lines: string[], filename: string): void {
+    const content = lines.join('\n') + '\n'
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
     const url = URL.createObjectURL(blob)
 
@@ -1078,6 +1090,10 @@ export class ArenaRecorder {
     if (this.vertStream) {
       this.vertStream.getVideoTracks().forEach((track) => track.stop())
       this.vertStream = null
+    }
+    if (this.vertAudioClones.length > 0) {
+      this.vertAudioClones.forEach((track) => track.stop())
+      this.vertAudioClones = []
     }
     this.mediaRecorder = null
     this.vertRecorder = null
