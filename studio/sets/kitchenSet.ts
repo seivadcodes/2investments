@@ -54,7 +54,14 @@ function createMarbleTexture(): THREE.CanvasTexture {
   for (let i = 0; i < 14; i++) {
     ctx.beginPath()
     ctx.moveTo(0, (i * 23) % size)
-    ctx.bezierCurveTo(size * 0.35, (i * 41) % size, size * 0.65, (i * 17) % size, size, (i * 37) % size)
+    ctx.bezierCurveTo(
+      size * 0.35,
+      (i * 41) % size,
+      size * 0.65,
+      (i * 17) % size,
+      size,
+      (i * 37) % size
+    )
     ctx.stroke()
   }
 
@@ -64,9 +71,9 @@ function createMarbleTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Builds a complete, sunlit 3D kitchen set with tiled floor, back wall, window,
- * cabinets, stainless refrigerator, stove & range hood, center island with barstools,
- * pendant lamps, coffee mugs, and a half-eaten chocolate cake on a stand.
+ * Builds the 3D kitchen set with tiled floor, sunlit window, cabinetry, fridge,
+ * stove, sink with a towering stack of dirty dishes, kitchen exit doorway on the right,
+ * center marble island, half-eaten chocolate cake, and a crumb trail leading to Leo.
  */
 export function buildKitchenSet(scene: THREE.Scene): KitchenSetHandle {
   const group = new THREE.Group()
@@ -88,7 +95,7 @@ export function buildKitchenSet(scene: THREE.Scene): KitchenSetHandle {
     roughness: 0.85,
   })
   const cabinetMat = new THREE.MeshStandardMaterial({
-    color: 0x2c4c48, // Deep sage-teal cabinetry
+    color: 0x2c4c48,
     roughness: 0.55,
     metalness: 0.08,
   })
@@ -111,19 +118,38 @@ export function buildKitchenSet(scene: THREE.Scene): KitchenSetHandle {
     color: 0x7c4d2b,
     roughness: 0.62,
   })
+  const dishMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.18,
+  })
+  const cakeMat = new THREE.MeshStandardMaterial({
+    color: 0x3b1d14,
+    roughness: 0.65,
+  })
 
-  // 1. Kitchen Floor & Walls
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), floorMat)
+  // 1. Kitchen Floor, Back Wall & Right-Side Exit Doorway
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(9, 8), floorMat)
   floor.rotation.x = -Math.PI / 2
   floor.receiveShadow = true
   group.add(floor)
 
-  const backWall = new THREE.Mesh(new THREE.BoxGeometry(7.6, 3.4, 0.16), wallMat)
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(8.4, 3.4, 0.16), wallMat)
   backWall.position.set(0, 1.7, -1.75)
   backWall.receiveShadow = true
   group.add(backWall)
 
-  // Sunlit Kitchen Window on right back wall
+  // Kitchen Exit Doorway on the right wall (x = 2.35) where Leo tries to escape
+  const doorFrameTop = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.9, 1.25), woodMat)
+  doorFrameTop.position.set(2.35, 2.75, 0.35)
+  group.add(doorFrameTop)
+
+  for (const dz of [-0.25, 0.95]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.3, 0.1), woodMat)
+    post.position.set(2.35, 1.15, dz)
+    group.add(post)
+  }
+
+  // Sunlit Kitchen Window
   const windowFrame = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.15, 0.08), woodMat)
   windowFrame.position.set(1.25, 1.62, -1.66)
   group.add(windowFrame)
@@ -135,7 +161,7 @@ export function buildKitchenSet(scene: THREE.Scene): KitchenSetHandle {
   windowGlass.position.set(1.25, 1.62, -1.61)
   group.add(windowGlass)
 
-  // 2. Back Counter, Cabinets, Stove & Stainless Refrigerator
+  // 2. Back Counter, Cabinets, Stove, Sink + Towering Dirty Dishes & Fridge
   const backCounterBase = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.88, 0.62), cabinetMat)
   backCounterBase.position.set(0.35, 0.44, -1.36)
   backCounterBase.castShadow = true
@@ -147,26 +173,56 @@ export function buildKitchenSet(scene: THREE.Scene): KitchenSetHandle {
   backCounterTop.receiveShadow = true
   group.add(backCounterTop)
 
-  // Upper Sage Cabinets (left of window)
+  // Sink Basin & Faucet on right side of back counter (x = 1.25)
+  const sinkBasin = new THREE.Mesh(
+    new THREE.BoxGeometry(0.62, 0.04, 0.44),
+    new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.8, roughness: 0.25 })
+  )
+  sinkBasin.position.set(1.25, 0.915, -1.34)
+  group.add(sinkBasin)
+
+  const faucetNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.24, 12), steelMat)
+  faucetNeck.position.set(1.25, 1.04, -1.52)
+  group.add(faucetNeck)
+
+  // Towering Wobbly Stack of Dirty Dishes next to the sink (comedy payoff!)
+  for (let p = 0; p < 9; p++) {
+    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.11, 0.022, 24), dishMat)
+    plate.position.set(
+      1.68 + Math.sin(p * 1.4) * 0.012,
+      0.94 + p * 0.026,
+      -1.32 + Math.cos(p * 1.1) * 0.012
+    )
+    plate.rotation.z = Math.sin(p * 1.7) * 0.045
+    plate.castShadow = true
+    group.add(plate)
+  }
+  const topBowl = new THREE.Mesh(
+    new THREE.SphereGeometry(0.1, 20, 12, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+    dishMat
+  )
+  topBowl.position.set(1.69, 1.25, -1.32)
+  topBowl.rotation.z = 0.14
+  group.add(topBowl)
+
+  // Upper Sage Cabinets
   const upperCabinet = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.78, 0.38), cabinetMat)
   upperCabinet.position.set(-0.55, 2.05, -1.48)
   upperCabinet.castShadow = true
   group.add(upperCabinet)
 
-  // Stainless Steel Refrigerator (far left)
+  // Stainless Steel Refrigerator
   const fridge = new THREE.Mesh(new THREE.BoxGeometry(0.88, 2.05, 0.76), steelMat)
   fridge.position.set(-1.85, 1.025, -1.3)
   fridge.castShadow = true
   fridge.receiveShadow = true
   group.add(fridge)
 
-  for (const hx of [-1.52, -1.52]) {
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.52, 12), brassMat)
-    handle.position.set(hx, 1.25, -0.89)
-    group.add(handle)
-  }
+  const fridgeHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.52, 12), brassMat)
+  fridgeHandle.position.set(-1.52, 1.25, -0.89)
+  group.add(fridgeHandle)
 
-  // Stove & Range Hood (center-left)
+  // Stove & Range Hood
   const stoveTop = new THREE.Mesh(
     new THREE.BoxGeometry(0.76, 0.03, 0.56),
     new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2 })
@@ -183,7 +239,7 @@ export function buildKitchenSet(scene: THREE.Scene): KitchenSetHandle {
   chimney.position.set(-0.35, 2.35, -1.45)
   group.add(chimney)
 
-  // 3. Center Kitchen Island (Placed behind the actors at z = -0.58 so full bodies stay visible)
+  // 3. Center Kitchen Island
   const islandBase = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.86, 0.58), cabinetMat)
   islandBase.position.set(0, 0.43, -0.58)
   islandBase.castShadow = true
@@ -196,14 +252,12 @@ export function buildKitchenSet(scene: THREE.Scene): KitchenSetHandle {
   islandTop.receiveShadow = true
   group.add(islandTop)
 
-  // Brass cabinet pulls on island
   for (const px of [-0.65, 0, 0.65]) {
     const pull = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.016, 0.025), brassMat)
     pull.position.set(px, 0.72, -0.28)
     group.add(pull)
   }
 
-  // Two Wooden Barstools tucked by the island ends
   for (const sx of [-1.25, 1.25]) {
     const stoolSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.04, 24), woodMat)
     stoolSeat.position.set(sx, 0.62, -0.58)
@@ -220,7 +274,7 @@ export function buildKitchenSet(scene: THREE.Scene): KitchenSetHandle {
     }
   }
 
-  // 4. Comedy Props on the Kitchen Island: Cake Stand with Missing Slice + Coffee Mugs
+  // 4. Cake Stand, Missing-Slice Chocolate Cake, Crumbs Trail & Coffee Mugs
   const cakeStandBase = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.09, 24), marbleMat)
   cakeStandBase.position.set(0.05, 0.955, -0.52)
   group.add(cakeStandBase)
@@ -230,8 +284,6 @@ export function buildKitchenSet(scene: THREE.Scene): KitchenSetHandle {
   cakePlate.castShadow = true
   group.add(cakePlate)
 
-  // Double-Fudge Chocolate Cake with a big slice missing (thetaLength = 1.65 * Math.PI)
-  const cakeMat = new THREE.MeshStandardMaterial({ color: 0x3b1d14, roughness: 0.65 })
   const cakeMesh = new THREE.Mesh(
     new THREE.CylinderGeometry(0.15, 0.15, 0.11, 32, 1, false, 0.4, Math.PI * 1.65),
     cakeMat
@@ -240,7 +292,25 @@ export function buildKitchenSet(scene: THREE.Scene): KitchenSetHandle {
   cakeMesh.castShadow = true
   group.add(cakeMesh)
 
-  // Coffee Mugs for Alex & Maya
+  // Incriminating trail of chocolate cake crumbs on the island & floor leading to Leo!
+  const crumbPositions: [number, number, number][] = [
+    [0.12, 0.92, -0.34],
+    [0.06, 0.92, -0.28],
+    [0.08, 0.012, -0.14],
+    [0.04, 0.012, 0.02],
+    [0.03, 0.012, 0.16],
+    [0.02, 0.012, 0.26],
+  ]
+  crumbPositions.forEach(([cx, cy, cz], idx) => {
+    const crumb = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(idx % 2 === 0 ? 0.014 : 0.01, 0),
+      cakeMat
+    )
+    crumb.position.set(cx, cy, cz)
+    group.add(crumb)
+  })
+
+  // Coffee Mugs & Yellow Dish Sponge on Island
   const mugColors = [0x0ea5e9, 0xf43f5e]
   mugColors.forEach((hex, idx) => {
     const mug = new THREE.Mesh(
@@ -252,7 +322,15 @@ export function buildKitchenSet(scene: THREE.Scene): KitchenSetHandle {
     group.add(mug)
   })
 
-  // Hanging Brass Pendant Lamps above the Island
+  const sponge = new THREE.Mesh(
+    new THREE.BoxGeometry(0.09, 0.032, 0.055),
+    new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.9 })
+  )
+  sponge.position.set(0.42, 0.93, -0.34)
+  sponge.rotation.y = 0.35
+  group.add(sponge)
+
+  // Brass Pendant Lamps
   for (const lx of [-0.55, 0.55]) {
     const cord = new THREE.Mesh(
       new THREE.CylinderGeometry(0.006, 0.006, 0.85, 8),

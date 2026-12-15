@@ -270,6 +270,10 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     color: bp.hair.colorHex,
     roughness: isFemale ? 0.56 : 0.76,
   })
+  const frostingMat = new THREE.MeshStandardMaterial({
+    color: 0x3b1b11,
+    roughness: 0.35,
+  })
 
   const topMat = new THREE.MeshStandardMaterial({
     color: bp.outfit.topHex,
@@ -305,8 +309,9 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
   // ==========================================================================
   // 1. ARTICULATED SKELETON & WARDROBE
   // ==========================================================================
+  const baseHipY = 0.97
   const hips = new THREE.Group()
-  hips.position.set(0, 0.97, 0)
+  hips.position.set(0, baseHipY, 0)
   root.add(hips)
 
   const pelvisTopR = (isFemale ? 0.132 : 0.148) * hipMult
@@ -384,11 +389,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     hipJoint.add(shoe)
 
     if (bp.outfit.style === 'hoodie') {
-      // White sneaker sole
-      const sole = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.05, 0.118, 8, 14),
-        innerMat
-      )
+      const sole = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.118, 8, 14), innerMat)
       sole.rotation.x = Math.PI / 2
       sole.scale.set(1.06, 1.02, 0.32)
       sole.position.set(0, -0.9, 0.046)
@@ -484,7 +485,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     turtleCollar.position.set(0, 0.275, 0.008)
     chest.add(turtleCollar)
   } else if (bp.outfit.style === 'hoodie') {
-    // Hoodie kangaroo pouch & drawstrings
     const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, 0.03), innerMat)
     pouch.position.set(0, 0.02, 0.118 * torsoMult)
     chest.add(pouch)
@@ -493,6 +493,13 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       const string = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.09, 8), innerMat)
       string.position.set(side * 0.028, 0.18, 0.116 * torsoMult)
       chest.add(string)
+    }
+
+    if (bp.accessories?.frostingSmudge) {
+      const hoodieSmudge = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 12), frostingMat)
+      hoodieSmudge.scale.set(1.4, 0.8, 0.25)
+      hoodieSmudge.position.set(0.065, 0.11, 0.125 * torsoMult)
+      chest.add(hoodieSmudge)
     }
   }
 
@@ -604,7 +611,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
   const rightArm = buildArm(1)
 
   // ==========================================================================
-  // 2. SCULPTED HEAD ASSEMBLY (With Child Cranial Ratio Support)
+  // 2. SCULPTED HEAD ASSEMBLY
   // ==========================================================================
   const neck = new THREE.Group()
   neck.position.set(0, 0.255, 0.006)
@@ -622,7 +629,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
   headPivot.position.set(0, 0.1, 0.008)
   neck.add(headPivot)
 
-  // Children naturally have a larger head-to-body ratio (~1.18x)
   const headUnitScale = 0.162 * (isChild ? 1.18 : 1.0)
   const headUnit = new THREE.Group()
   headUnit.scale.setScalar(headUnitScale)
@@ -693,7 +699,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
   headMesh.receiveShadow = true
   headUnit.add(headMesh)
 
-  // Nose (slightly smaller button nose for child)
   const noseScale = isChild ? 0.84 : 1.0
   const noseBridge = new THREE.Mesh(
     new THREE.CylinderGeometry(
@@ -719,6 +724,20 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
   noseTip.castShadow = true
   headUnit.add(noseTip)
 
+  if (bp.accessories?.frostingSmudge) {
+    // Chocolate frosting smudge on nose tip & left cheek
+    const noseSmudge = new THREE.Mesh(new THREE.SphereGeometry(0.034, 14, 14), frostingMat)
+    noseSmudge.scale.set(1.15, 0.75, 0.65)
+    noseSmudge.position.set(0.012, -0.04, 0.862)
+    headUnit.add(noseSmudge)
+
+    const cheekSmudge = new THREE.Mesh(new THREE.SphereGeometry(0.052, 14, 14), frostingMat)
+    cheekSmudge.scale.set(1.3, 0.65, 0.35)
+    cheekSmudge.position.set(-0.26, -0.14, 0.69)
+    cheekSmudge.rotation.z = 0.25
+    headUnit.add(cheekSmudge)
+  }
+
   for (const side of [-1, 1] as const) {
     const ala = new THREE.Mesh(
       new THREE.SphereGeometry((isFemale ? 0.036 : 0.042) * noseScale, 16, 14),
@@ -730,7 +749,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     headUnit.add(ala)
   }
 
-  // Ears
   for (const side of [-1, 1] as const) {
     const earOuter = new THREE.Mesh(
       new THREE.SphereGeometry(isFemale ? 0.095 : 0.112, 20, 18),
@@ -749,7 +767,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     }
   }
 
-  // Eyes (slightly larger expressive eyes for child)
   const irisTex = createIrisTexture(bp.eyes.irisInner, bp.eyes.irisOuter)
   disposables.push(irisTex)
   const eyeMat = new THREE.MeshPhysicalMaterial({
@@ -795,7 +812,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     headUnit.add(bridge)
   }
 
-  // Mouth Cavity, Teeth, Tongue & Lips
   const mouthY = -0.235
   const mouthZ = 0.722
 
@@ -888,7 +904,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     backCrown.position.set(0, 0.16, -0.34)
     headUnit.add(backCrown)
 
-    // Playful tousled tufts on top
     for (let t = -2; t <= 2; t++) {
       const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.26, 10), hairMat)
       tuft.position.set(t * 0.13, 0.94 - Math.abs(t) * 0.03, 0.1 + (t % 2) * 0.08)
@@ -911,14 +926,15 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
   }
 
   // ==========================================================================
-  // 3. RUNTIME ACTING & FACIAL ARTICULATION LOOP
+  // 3. RUNTIME ACTING, EMOTIONS & PHYSICAL ACTION CHOREOGRAPHY
   // ==========================================================================
   let smoothBrow = 0
   let smoothSmile = 0.08
   let smoothHeadYaw = 0
   let smoothHeadPitch = 0
   let smoothHeadRoll = 0
-  let smoothLean = 0
+  let smoothLeanX = 0
+  let smoothLeanZ = 0
 
   const updateActing = ({
     time,
@@ -927,6 +943,8 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     isSpeaking,
     isPreparingToSpeak,
     emotion,
+    action = 'idle',
+    isMoving = false,
     speechEnergy,
     blink,
     lookX,
@@ -935,34 +953,50 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     gazeBias = 0,
     pitchBias = 0,
   }: ActingFrameInput) => {
-    const k = 1 - Math.exp(-14 * dt)
+    const k = 1 - Math.exp(-13 * dt)
 
+    // 1. Facial Emotions (including comedic 'shocked' and 'guilty')
     let targetBrow = 0
-    let targetSmile = isChild ? 0.24 : isFemale ? 0.15 : 0.08
+    let targetSmile = isChild ? 0.22 : isFemale ? 0.14 : 0.08
+    let extraJawDrop = 0
+    let extraLipPress = 0
+    let extraLookX = lookX
+    let extraPitch = pitchBias
+
     if (emotion === 'warm') {
       targetBrow = 0.25
       targetSmile = 0.36
     } else if (emotion === 'amused') {
       targetBrow = 0.45
-      targetSmile = 0.58
+      targetSmile = 0.62
     } else if (emotion === 'earnest') {
       targetBrow = -0.22
       targetSmile = 0.04
     } else if (emotion === 'intrigued') {
-      targetBrow = 0.52
+      targetBrow = 0.55
       targetSmile = 0.2
     } else if (emotion === 'passionate') {
-      targetBrow = 0.38
+      targetBrow = 0.42
       targetSmile = 0.24
     } else if (emotion === 'moved') {
       targetBrow = 0.4
       targetSmile = 0.36
     } else if (emotion === 'angry') {
-      targetBrow = -0.45
-      targetSmile = -0.08
+      targetBrow = -0.52
+      targetSmile = -0.1
+    } else if (emotion === 'shocked') {
+      targetBrow = 0.88
+      targetSmile = -0.05
+      if (!isSpeaking) extraJawDrop = 0.42
+    } else if (emotion === 'guilty') {
+      targetBrow = 0.32
+      targetSmile = 0.28
+      if (!isSpeaking) extraLipPress = 0.65
+      extraLookX = Math.sin(time * 7.5) * 0.14
+      extraPitch += 0.18
     }
 
-    if (!isSpeaking) {
+    if (!isSpeaking && emotion !== 'shocked' && emotion !== 'guilty') {
       targetSmile *= 0.72
       targetBrow *= 0.65
     }
@@ -970,8 +1004,11 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     smoothBrow = THREE.MathUtils.lerp(smoothBrow, targetBrow + speechEnergy * 0.22, k)
     smoothSmile = THREE.MathUtils.lerp(smoothSmile, targetSmile, k)
 
-    const jawDropY = pose.jawOpen * 0.095
-    const jawBackZ = pose.jawOpen * 0.032
+    const effectiveJaw = Math.max(pose.jawOpen, extraJawDrop)
+    const effectivePress = Math.max(pose.lipPress, extraLipPress)
+
+    const jawDropY = effectiveJaw * 0.095
+    const jawBackZ = effectiveJaw * 0.032
     const smileLift = (pose.smile + smoothSmile * 0.45) * 0.035
     const widthDelta = pose.lipWidth * 0.034
 
@@ -1005,17 +1042,17 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       0.022 +
       pose.upperLipLift * 0.038 +
       pose.lipOpen * 0.02 -
-      pose.lipPress * 0.012 +
+      effectivePress * 0.012 +
       smoothSmile * 0.01
     upperLip.position.z = mouthZ + 0.018 + roundForward
     upperLip.scale.set(widthScale, 1 + pose.lipOpen * 0.14, 1 + pose.lipRound * 0.24)
 
-    jawPivot.rotation.x = pose.jawOpen * 0.28 + pose.lipOpen * 0.12
+    jawPivot.rotation.x = effectiveJaw * 0.28 + pose.lipOpen * 0.12
     jawPivot.position.y = mouthY - 0.012 - pose.lipOpen * 0.032
 
     lowerLip.position.z = 0.048 + roundForward - pose.lowerLipTuck * 0.042
     lowerLip.position.y =
-      -0.018 - pose.lowerLipDrop * 0.014 + pose.lowerLipTuck * 0.026 + pose.lipPress * 0.012
+      -0.018 - pose.lowerLipDrop * 0.014 + pose.lowerLipTuck * 0.026 + effectivePress * 0.012
     lowerLip.scale.set(widthScale, 1 + pose.lipOpen * 0.14, 1 + pose.lipRound * 0.24)
 
     tongue.position.y = -0.018 + pose.tongueRaise * 0.052
@@ -1027,45 +1064,47 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     lEye.brow.rotation.z = -0.08 + smoothBrow * 0.08
     rEye.brow.rotation.z = 0.08 - smoothBrow * 0.08
 
-    const lidRot = THREE.MathUtils.lerp(-0.88, 0.35, blink)
+    const lidRot = THREE.MathUtils.lerp(-0.88, 0.35, emotion === 'shocked' ? 0 : blink)
     lEye.eyelid.rotation.x = lidRot
     rEye.eyelid.rotation.x = lidRot
 
     const effectiveDir = gazeBias !== 0 ? gazeBias : partnerDirection
-    const baseEyeY = -Math.PI / 2 + effectiveDir * 0.12 + lookX
+    const baseEyeY = -Math.PI / 2 + effectiveDir * 0.12 + extraLookX
     lEye.eyeBall.rotation.y = THREE.MathUtils.lerp(lEye.eyeBall.rotation.y, baseEyeY, 14 * dt)
     rEye.eyeBall.rotation.y = THREE.MathUtils.lerp(rEye.eyeBall.rotation.y, baseEyeY, 14 * dt)
     lEye.eyeBall.rotation.z = THREE.MathUtils.lerp(
       lEye.eyeBall.rotation.z,
-      lookY - pitchBias * 0.2,
+      lookY - extraPitch * 0.2,
       14 * dt
     )
     rEye.eyeBall.rotation.z = THREE.MathUtils.lerp(
       rEye.eyeBall.rotation.z,
-      lookY - pitchBias * 0.2,
+      lookY - extraPitch * 0.2,
       14 * dt
     )
 
-    // Full-Body Acting (Children have slightly bouncier energy)
+    // 2. Breathing & Head Acting
     const energyMult = isChild ? 1.35 : 1.0
     const breathPhase = time * (isChild ? 2.1 : 1.65) + bp.skin.seed * 0.01
     const inhaleBoost = isPreparingToSpeak ? 0.014 : 0
     chest.position.y = 0.22 + Math.sin(breathPhase) * 0.0045 + inhaleBoost
     chest.scale.z = 1 + Math.sin(breathPhase) * 0.015 + inhaleBoost * 1.4
 
-    hips.rotation.z = Math.sin(time * (isChild ? 0.95 : 0.55) + bp.skin.seed * 0.01) * 0.018 * energyMult
-    hips.position.x = Math.sin(time * (isChild ? 0.95 : 0.55) + bp.skin.seed * 0.01) * 0.008 * energyMult
-
-    const targetYaw = effectiveDir * 0.26 + Math.sin(time * 0.8 + bp.skin.seed) * 0.035 * energyMult
+    const targetYaw =
+      action === 'runEscape'
+        ? 0
+        : effectiveDir * 0.26 + Math.sin(time * 0.8 + bp.skin.seed) * 0.035 * energyMult
     const nodWave = isSpeaking
       ? Math.sin(time * 6.0 + bp.skin.seed) * 0.032 * speechEnergy * energyMult
       : Math.sin(time * 2.1) * 0.02
     const targetPitch =
-      pitchBias +
+      extraPitch +
       (emotion === 'earnest' || emotion === 'passionate' || emotion === 'angry' ? 0.035 : -0.015) +
-      nodWave
+      nodWave +
+      (action === 'clutchTummy' ? 0.22 : action === 'facepalm' ? 0.18 : 0)
     const targetRoll =
       (emotion === 'intrigued' || emotion === 'amused' ? -effectiveDir * 0.06 : 0) +
+      (action === 'facepalm' ? Math.sin(time * 4.5) * 0.12 : 0) +
       Math.sin(time * 0.95 + bp.skin.seed) * 0.022 * energyMult
 
     smoothHeadYaw = THREE.MathUtils.lerp(smoothHeadYaw, targetYaw, k)
@@ -1075,67 +1114,165 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     headPivot.rotation.set(smoothHeadPitch, smoothHeadYaw, smoothHeadRoll)
     neck.rotation.y = smoothHeadYaw * 0.35
 
-    const targetLean =
-      isSpeaking && (emotion === 'earnest' || emotion === 'passionate' || emotion === 'angry')
-        ? 0.045
-        : 0.01
-    smoothLean = THREE.MathUtils.lerp(smoothLean, targetLean, k)
-    spine.rotation.x = smoothLean
-
-    const beat = isSpeaking ? Math.sin(time * 4.6) * (0.08 + speechEnergy * 0.15) * energyMult : 0
-    const secondaryBeat = isSpeaking ? Math.cos(time * 3.2) * 0.075 * energyMult : 0
-
+    // 3. Full-Body Action Choreography (Torso, Arms & Legs)
     const innerSign = effectiveDir === 0 ? 1 : effectiveDir > 0 ? 1 : -1
     const innerArm = innerSign === 1 ? rightArm : leftArm
     const outerArm = innerSign === 1 ? leftArm : rightArm
 
-    const targetInnerShoulderX = isSpeaking ? -0.34 - speechEnergy * 0.22 + beat * 0.35 : -0.08
-    const targetInnerShoulderZ = innerSign * (isSpeaking ? 0.14 : 0.06)
-    const targetInnerElbowX = isSpeaking ? -0.78 - speechEnergy * 0.25 + secondaryBeat : -0.26
+    let targetHipY = baseHipY
+    let targetLeftHipX = 0
+    let targetRightHipX = 0
+    let targetSpineX =
+      isSpeaking && (emotion === 'earnest' || emotion === 'passionate' || emotion === 'angry')
+        ? 0.045
+        : 0.01
+    let targetSpineZ = 0
+
+    let targetInnerShX = -0.08
+    let targetInnerShZ = innerSign * 0.06
+    let targetInnerElX = -0.26
+    let targetInnerElY = 0
+
+    let targetOuterShX = -0.05
+    let targetOuterShZ = -innerSign * (isFemale ? 0.05 : 0.07)
+    let targetOuterElX = isFemale ? -0.32 : -0.2
+
+    // Default speaking hand beats
+    if (isSpeaking) {
+      const beat = Math.sin(time * 4.6) * (0.08 + speechEnergy * 0.15) * energyMult
+      const secondaryBeat = Math.cos(time * 3.2) * 0.075 * energyMult
+      targetInnerShX = -0.34 - speechEnergy * 0.22 + beat * 0.35
+      targetInnerShZ = innerSign * 0.14
+      targetInnerElX = -0.78 - speechEnergy * 0.25 + secondaryBeat
+      targetInnerElY = -innerSign * 0.28
+
+      if (emotion === 'passionate' || emotion === 'amused' || emotion === 'angry' || isChild) {
+        targetOuterShX = -0.24 + secondaryBeat * 0.3
+        targetOuterElX = -0.62 + beat * 0.25
+      }
+    }
+
+    // Override with explicit physical action poses
+    if (action === 'pointAccuse') {
+      targetSpineX = 0.09
+      targetInnerShX = -1.32 + Math.sin(time * 8) * 0.06
+      targetInnerShZ = innerSign * 0.18
+      targetInnerElX = -0.14
+      targetInnerElY = -innerSign * 0.15
+    } else if (action === 'handsUp') {
+      targetSpineX = -0.06
+      targetInnerShX = -2.45 + Math.sin(time * 6) * 0.08
+      targetInnerShZ = innerSign * 0.32
+      targetInnerElX = -0.45
+      targetOuterShX = -2.45 + Math.cos(time * 6) * 0.08
+      targetOuterShZ = -innerSign * 0.32
+      targetOuterElX = -0.45
+    } else if (action === 'clutchTummy') {
+      targetHipY = baseHipY - 0.045
+      targetSpineX = 0.36 + Math.sin(time * 7) * 0.03
+      targetLeftHipX = -0.18
+      targetRightHipX = -0.18
+      targetInnerShX = -0.62
+      targetInnerShZ = innerSign * -0.18
+      targetInnerElX = -1.38
+      targetInnerElY = -innerSign * 0.45
+      targetOuterShX = -0.62
+      targetOuterShZ = innerSign * 0.18
+      targetOuterElX = -1.38
+    } else if (action === 'stepBack') {
+      targetSpineX = -0.12
+      targetLeftHipX = 0.16
+      targetRightHipX = -0.14
+      targetInnerShX = -0.75
+      targetInnerShZ = innerSign * 0.2
+      targetInnerElX = -0.95
+      targetOuterShX = -0.75
+      targetOuterShZ = -innerSign * 0.2
+      targetOuterElX = -0.95
+    } else if (action === 'facepalm') {
+      targetSpineX = 0.06
+      targetInnerShX = -1.78
+      targetInnerShZ = innerSign * -0.22
+      targetInnerElX = -1.85
+      targetInnerElY = -innerSign * 0.35
+    } else if (action === 'inspectEvidence') {
+      targetSpineX = 0.16
+      targetInnerShX = -0.55
+      targetInnerShZ = innerSign * 0.1
+      targetInnerElX = -1.25
+      targetInnerElY = -innerSign * 0.4
+      targetOuterShX = 0.15
+      targetOuterShZ = -innerSign * 0.28
+      targetOuterElX = -0.85
+    }
+
+    // Running / Walking Locomotion (triggered by 'runEscape' or active blocking translation)
+    if (action === 'runEscape' || isMoving) {
+      const freq = action === 'runEscape' ? 15.0 : 9.5
+      const amp = action === 'runEscape' ? 0.78 : 0.42
+      const stride = Math.sin(time * freq)
+      targetLeftHipX = stride * amp
+      targetRightHipX = -stride * amp
+      targetHipY = baseHipY + Math.abs(Math.cos(time * freq)) * (action === 'runEscape' ? 0.042 : 0.018)
+      targetSpineX = action === 'runEscape' ? 0.22 : 0.06
+      targetSpineZ = Math.cos(time * freq) * 0.05
+
+      if (action === 'runEscape') {
+        targetInnerShX = -stride * 0.72 - 0.35
+        targetInnerElX = -1.15
+        targetOuterShX = stride * 0.72 - 0.35
+        targetOuterElX = -1.15
+      }
+    } else {
+      hips.rotation.z =
+        Math.sin(time * (isChild ? 0.95 : 0.55) + bp.skin.seed * 0.01) * 0.018 * energyMult
+      hips.position.x =
+        Math.sin(time * (isChild ? 0.95 : 0.55) + bp.skin.seed * 0.01) * 0.008 * energyMult
+    }
+
+    hips.position.y = THREE.MathUtils.lerp(hips.position.y, targetHipY, k)
+    leftHip.rotation.x = THREE.MathUtils.lerp(leftHip.rotation.x, targetLeftHipX, k)
+    rightHip.rotation.x = THREE.MathUtils.lerp(rightHip.rotation.x, targetRightHipX, k)
+
+    smoothLeanX = THREE.MathUtils.lerp(smoothLeanX, targetSpineX, k)
+    smoothLeanZ = THREE.MathUtils.lerp(smoothLeanZ, targetSpineZ, k)
+    spine.rotation.x = smoothLeanX
+    spine.rotation.z = smoothLeanZ
 
     innerArm.shoulder.rotation.x = THREE.MathUtils.lerp(
       innerArm.shoulder.rotation.x,
-      targetInnerShoulderX,
+      targetInnerShX,
       k
     )
     innerArm.shoulder.rotation.z = THREE.MathUtils.lerp(
       innerArm.shoulder.rotation.z,
-      targetInnerShoulderZ,
+      targetInnerShZ,
       k
     )
     innerArm.elbow.rotation.x = THREE.MathUtils.lerp(
       innerArm.elbow.rotation.x,
-      targetInnerElbowX,
+      targetInnerElX,
       k
     )
     innerArm.elbow.rotation.y = THREE.MathUtils.lerp(
       innerArm.elbow.rotation.y,
-      isSpeaking ? -innerSign * 0.28 : 0,
+      targetInnerElY,
       k
     )
 
-    const passionLift =
-      isSpeaking &&
-      (emotion === 'passionate' || emotion === 'amused' || emotion === 'angry' || isChild)
-        ? 1
-        : 0
-    const targetOuterShoulderX = passionLift ? -0.24 + secondaryBeat * 0.3 : -0.05
-    const targetOuterShoulderZ = -innerSign * (isFemale ? 0.05 : 0.07)
-    const targetOuterElbowX = passionLift ? -0.62 + beat * 0.25 : isFemale ? -0.32 : -0.2
-
     outerArm.shoulder.rotation.x = THREE.MathUtils.lerp(
       outerArm.shoulder.rotation.x,
-      targetOuterShoulderX,
+      targetOuterShX,
       k
     )
     outerArm.shoulder.rotation.z = THREE.MathUtils.lerp(
       outerArm.shoulder.rotation.z,
-      targetOuterShoulderZ,
+      targetOuterShZ,
       k
     )
     outerArm.elbow.rotation.x = THREE.MathUtils.lerp(
       outerArm.elbow.rotation.x,
-      targetOuterElbowX,
+      targetOuterElX,
       k
     )
   }
@@ -1252,6 +1389,7 @@ export const CAST_LIBRARY: Record<string, ActorBlueprint> = {
       shoeHex: 0xdc2626,
       metalHex: 0xcbd5e1,
     },
+    accessories: { frostingSmudge: true },
     voice: {
       pitch: 1.44,
       rate: 1.06,

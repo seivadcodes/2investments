@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
-import { ActorRig, ScriptBeat } from '../../studio/types'
+import { ActionKey, ActorBlocking, ActorRig, EmotionKey, ScriptBeat } from '../../studio/types'
 import { buildActor, CAST_LIBRARY } from '../../studio/actorBuilder'
 import { buildKitchenSet } from '../../studio/sets/kitchenSet'
 import {
@@ -18,76 +18,269 @@ import {
 
 type CameraMode = 'director' | 'wide' | 'alex' | 'maya' | 'leo'
 
+const DEFAULT_STAGE_POSITIONS: Record<string, ActorBlocking> = {
+  alex: { x: -0.58, z: 0.22, yaw: 0.42 },
+  leo: { x: 0.02, z: 0.34, yaw: -0.05 },
+  maya: { x: 0.58, z: 0.22, yaw: -0.44 },
+}
+
 const KITCHEN_COMEDY_SCRIPT: ScriptBeat[] = [
+  // ACT 1: THE CRIME SCENE
   {
     speakerId: 'maya',
     emotion: 'angry',
-    text: 'Okay, nobody move. Who ate the last slice of double-fudge chocolate cake?',
-    pauseAfter: 0.38,
+    text: 'Hold everything. Nobody breathe. Who ate the last slice of double-fudge chocolate cake?',
+    pauseAfter: 0.3,
     cameraHint: 'wide',
+    actions: { maya: 'pointAccuse', alex: 'stepBack', leo: 'handsUp' },
+    listenerEmotions: { alex: 'shocked', leo: 'shocked' },
   },
   {
     speakerId: 'alex',
-    emotion: 'intrigued',
-    text: "Don't look at me! I've been making coffee with my back turned for five minutes.",
-    pauseAfter: 0.35,
+    emotion: 'shocked',
+    text: "Whoa, put the finger down! I've been standing by the stove making coffee for five whole minutes!",
+    pauseAfter: 0.28,
     cameraHint: 'speaker',
+    actions: { alex: 'handsUp', maya: 'inspectEvidence', leo: 'idle' },
+    listenerEmotions: { maya: 'angry', leo: 'guilty' },
+  },
+  {
+    speakerId: 'maya',
+    emotion: 'angry',
+    text: 'Funny, Alex, because yesterday you said one slice was never enough for a grown man.',
+    pauseAfter: 0.32,
+    cameraHint: 'speaker',
+    actions: { maya: 'pointAccuse', alex: 'stepBack', leo: 'idle' },
+    listenerEmotions: { alex: 'earnest', leo: 'amused' },
   },
   {
     speakerId: 'leo',
     emotion: 'warm',
-    text: 'Whoa, somebody ate the cake? That is a tragedy. We should definitely call the police.',
-    pauseAfter: 0.4,
+    text: 'Yeah, Alex! Stealing cake is a serious crime. We should probably call the F.B.I. right now.',
+    pauseAfter: 0.35,
     cameraHint: 'speaker',
+    actions: { leo: 'pointAccuse', alex: 'facepalm', maya: 'intrigued' },
+    listenerEmotions: { alex: 'amused', maya: 'intrigued' },
+  },
+  {
+    speakerId: 'alex',
+    emotion: 'earnest',
+    text: "Wait a second... why is the witness sweating and licking his lips while blaming me?",
+    pauseAfter: 0.35,
+    cameraHint: 'speaker',
+    actions: { alex: 'inspectEvidence', leo: 'stepBack', maya: 'inspectEvidence' },
+    listenerEmotions: { leo: 'guilty', maya: 'intrigued' },
+  },
+
+  // ACT 2: DETECTIVE WORK & FROSTING EVIDENCE
+  {
+    speakerId: 'maya',
+    emotion: 'intrigued',
+    text: 'Hold on. Look at the floor. There is a trail of chocolate crumbs leading straight from the island...',
+    pauseAfter: 0.25,
+    cameraHint: 'action',
+    actions: { maya: 'inspectEvidence', alex: 'inspectEvidence', leo: 'handsUp' },
+    listenerEmotions: { leo: 'shocked' },
   },
   {
     speakerId: 'maya',
-    emotion: 'earnest',
-    text: 'Leo... why is there chocolate frosting on your nose and your hoodie?',
-    pauseAfter: 0.42,
+    emotion: 'shocked',
+    text: 'Right to Leo’s sneakers! And Leo—why is there chocolate frosting on your nose and your hoodie?!',
+    pauseAfter: 0.45,
     cameraHint: 'speaker',
+    actions: { maya: 'pointAccuse', alex: 'pointAccuse', leo: 'stepBack' },
+    listenerEmotions: { alex: 'amused', leo: 'guilty' },
   },
   {
     speakerId: 'leo',
-    emotion: 'amused',
-    text: 'Oh, that? I was... testing the air quality. To make sure the cake was not poisoned.',
-    pauseAfter: 0.38,
+    emotion: 'guilty',
+    text: 'This brown stuff? Oh! That is... mud. From when I was fighting a bear in the backyard.',
+    pauseAfter: 0.55,
     cameraHint: 'speaker',
+    actions: { leo: 'handsUp', alex: 'facepalm', maya: 'idle' },
+    listenerEmotions: { alex: 'amused', maya: 'angry' },
+    voiceOverride: { rate: 1.15 },
   },
   {
     speakerId: 'alex',
     emotion: 'amused',
-    text: 'Testing the air quality. With your tongue. Right off the cake plate.',
-    pauseAfter: 0.38,
+    text: 'A bear. In our fenced backyard. In the middle of Tuesday morning.',
+    pauseAfter: 0.4,
     cameraHint: 'speaker',
+    actions: { alex: 'facepalm', maya: 'idle', leo: 'guilty' },
+    listenerEmotions: { maya: 'amused', leo: 'guilty' },
   },
   {
     speakerId: 'leo',
     emotion: 'passionate',
-    text: "Look, I'm a growing scientist! Sometimes research requires brave sacrifices!",
-    pauseAfter: 0.4,
+    text: 'Okay fine, not a bear! I was testing the kitchen air quality with my tongue to make sure the cake was not poisoned!',
+    pauseAfter: 0.38,
     cameraHint: 'speaker',
+    actions: { leo: 'passionate' as unknown as ActionKey, alex: 'stepBack', maya: 'facepalm' },
+    listenerEmotions: { alex: 'shocked', maya: 'amused' },
+    voiceOverride: { rate: 1.16, pitch: 1.48 },
   },
+
+  // ACT 3: SCIENTIFIC EXCUSES
   {
     speakerId: 'maya',
     emotion: 'amused',
-    text: 'A brave sacrifice. Well, Doctor Leo, your next experiment is washing every dish in that sink.',
-    pauseAfter: 0.38,
+    text: 'Testing the air quality. By eating an entire quarter of a double-fudge cake.',
+    pauseAfter: 0.35,
     cameraHint: 'speaker',
+    actions: { maya: 'inspectEvidence', leo: 'idle', alex: 'amused' as unknown as ActionKey },
+    listenerEmotions: { leo: 'earnest', alex: 'amused' },
   },
   {
     speakerId: 'leo',
-    emotion: 'moved',
-    text: 'Wait—suddenly my tummy hurts! I think the cake actually WAS poisoned!',
+    emotion: 'earnest',
+    text: "Science requires thorough samples, Maya! If I stopped at one bite, the data wouldn't be accurate!",
     pauseAfter: 0.36,
     cameraHint: 'speaker',
+    actions: { leo: 'pointAccuse', alex: 'amused' as unknown as ActionKey, maya: 'idle' },
+    listenerEmotions: { alex: 'amused', maya: 'amused' },
+  },
+  {
+    speakerId: 'alex',
+    emotion: 'amused',
+    text: 'He has a point, Maya. You cannot rush peer-reviewed dessert research.',
+    pauseAfter: 0.3,
+    cameraHint: 'speaker',
+    actions: { alex: 'idle', maya: 'pointAccuse', leo: 'warm' },
+    listenerEmotions: { maya: 'angry', leo: 'warm' },
+  },
+  {
+    speakerId: 'maya',
+    emotion: 'angry',
+    text: 'Do not encourage him, Alex! Or you are joining him on cleanup duty!',
+    pauseAfter: 0.32,
+    cameraHint: 'speaker',
+    actions: { maya: 'pointAccuse', alex: 'handsUp', leo: 'stepBack' },
+    listenerEmotions: { alex: 'shocked', leo: 'shocked' },
   },
   {
     speakerId: 'alex',
     emotion: 'warm',
-    text: 'Nice try, buddy. Grab the sponge—science waits for no man.',
-    pauseAfter: 0.55,
+    text: 'I withdraw my statement! Lock him up, Detective!',
+    pauseAfter: 0.34,
+    cameraHint: 'speaker',
+    actions: { alex: 'handsUp', maya: 'idle', leo: 'guilty' },
+    listenerEmotions: { maya: 'amused', leo: 'guilty' },
+  },
+
+  // ACT 4: THE SENTENCE & GREAT ESCAPE
+  {
+    speakerId: 'maya',
+    emotion: 'amused',
+    text: 'Well, Doctor Leo, your next big scientific experiment is washing that entire tower of dirty dishes by the sink.',
+    pauseAfter: 0.38,
     cameraHint: 'wide',
+    actions: { maya: 'pointAccuse', leo: 'shocked' as unknown as ActionKey, alex: 'idle' },
+    listenerEmotions: { leo: 'shocked', alex: 'amused' },
+  },
+  {
+    speakerId: 'leo',
+    emotion: 'shocked',
+    text: 'Wash all nine plates?! Even the bowl with the crusted oatmeal on top?!',
+    pauseAfter: 0.35,
+    cameraHint: 'speaker',
+    actions: { leo: 'handsUp', maya: 'idle', alex: 'idle' },
+    listenerEmotions: { maya: 'amused', alex: 'amused' },
+    voiceOverride: { pitch: 1.54, rate: 1.12 },
+  },
+  {
+    speakerId: 'maya',
+    emotion: 'warm',
+    text: 'Every single dish. Yellow sponge is right there on the counter.',
+    pauseAfter: 0.35,
+    cameraHint: 'speaker',
+    actions: { maya: 'pointAccuse', leo: 'guilty', alex: 'idle' },
+    listenerEmotions: { leo: 'guilty', alex: 'warm' },
+  },
+  {
+    speakerId: 'leo',
+    emotion: 'moved',
+    text: 'Oh no... ouch! Suddenly my tummy hurts! I think the cake actually WAS poisoned! Farewell, cruel world!',
+    pauseAfter: 0.3,
+    cameraHint: 'action',
+    actions: { leo: 'clutchTummy', alex: 'facepalm', maya: 'facepalm' },
+    listenerEmotions: { alex: 'amused', maya: 'amused' },
+    voiceOverride: { rate: 0.84, pitch: 1.32 },
+  },
+  {
+    speakerId: 'leo',
+    emotion: 'guilty',
+    text: 'I better go lie down in my room for three weeks—bye!',
+    pauseAfter: 0.25,
+    cameraHint: 'action',
+    actions: { leo: 'runEscape', alex: 'pointAccuse', maya: 'shocked' as unknown as ActionKey },
+    blocking: {
+      leo: { x: 1.35, z: 0.42, yaw: 1.45, speed: 2.3 },
+      alex: { x: 0.78, z: 0.44, yaw: 1.1, speed: 2.4 },
+    },
+    listenerEmotions: { alex: 'angry', maya: 'shocked' },
+    voiceOverride: { rate: 1.24, pitch: 1.5 },
+  },
+  {
+    speakerId: 'alex',
+    emotion: 'amused',
+    text: 'Not so fast, Houdini! You made a miraculous recovery the second you saw the exit door.',
+    pauseAfter: 0.36,
+    cameraHint: 'action',
+    actions: { alex: 'pointAccuse', leo: 'handsUp', maya: 'amused' as unknown as ActionKey },
+    blocking: {
+      leo: { x: 1.15, z: 0.42, yaw: -1.2, speed: 1.8 },
+    },
+    listenerEmotions: { leo: 'guilty', maya: 'amused' },
+  },
+  {
+    speakerId: 'leo',
+    emotion: 'guilty',
+    text: 'Okay, okay, the poison wore off! Can I at least eat one more crumb for strength?',
+    pauseAfter: 0.32,
+    cameraHint: 'speaker',
+    actions: { leo: 'stepBack', alex: 'pointAccuse', maya: 'pointAccuse' },
+    blocking: {
+      leo: { x: 0.04, z: 0.34, yaw: -0.05, speed: 1.6 },
+      alex: { x: -0.56, z: 0.22, yaw: 0.42, speed: 1.6 },
+    },
+    listenerEmotions: { alex: 'angry', maya: 'angry' },
+  },
+  {
+    speakerId: 'maya',
+    emotion: 'angry',
+    text: 'Don’t you dare touch that cake stand!',
+    pauseAfter: 0.25,
+    cameraHint: 'speaker',
+    actions: { maya: 'pointAccuse', leo: 'handsUp', alex: 'idle' },
+    listenerEmotions: { leo: 'shocked', alex: 'amused' },
+  },
+  {
+    speakerId: 'leo',
+    emotion: 'warm',
+    text: 'Fine! I am grabbing the yellow sponge. But I am charging twenty dollars an hour for lab work.',
+    pauseAfter: 0.36,
+    cameraHint: 'speaker',
+    actions: { leo: 'idle', alex: 'amused' as unknown as ActionKey, maya: 'amused' as unknown as ActionKey },
+    listenerEmotions: { alex: 'amused', maya: 'amused' },
+  },
+  {
+    speakerId: 'alex',
+    emotion: 'warm',
+    text: 'Tell you what—finish those dishes, and we will bake a fresh cake tonight.',
+    pauseAfter: 0.36,
+    cameraHint: 'wide',
+    actions: { alex: 'warm' as unknown as ActionKey, leo: 'handsUp', maya: 'warm' as unknown as ActionKey },
+    listenerEmotions: { leo: 'warm', maya: 'warm' },
+  },
+  {
+    speakerId: 'leo',
+    emotion: 'amused',
+    text: 'Deal! And I volunteer to be the official safety tester again!',
+    pauseAfter: 0.6,
+    cameraHint: 'wide',
+    actions: { leo: 'handsUp', alex: 'facepalm', maya: 'amused' as unknown as ActionKey },
+    listenerEmotions: { alex: 'amused', maya: 'amused' },
   },
 ]
 
@@ -114,6 +307,13 @@ export default function KitchenComedyPage() {
   const cameraModeRef = useRef<CameraMode>('director')
   const userDraggingCamRef = useRef(false)
 
+  // Live target blocking positions for each actor on stage
+  const stageTargetsRef = useRef<Record<string, ActorBlocking>>({
+    alex: { ...DEFAULT_STAGE_POSITIONS.alex },
+    leo: { ...DEFAULT_STAGE_POSITIONS.leo },
+    maya: { ...DEFAULT_STAGE_POSITIONS.maya },
+  })
+
   const playbackRef = useRef<{
     beatIdx: number
     timeline: BuiltLineTimeline
@@ -137,6 +337,32 @@ export default function KitchenComedyPage() {
     userDraggingCamRef.current = false
   }, [cameraMode])
 
+  const resetStagePositions = useCallback(() => {
+    stageTargetsRef.current = {
+      alex: { ...DEFAULT_STAGE_POSITIONS.alex },
+      leo: { ...DEFAULT_STAGE_POSITIONS.leo },
+      maya: { ...DEFAULT_STAGE_POSITIONS.maya },
+    }
+    alexRigRef.current?.setPlacement(
+      DEFAULT_STAGE_POSITIONS.alex.x,
+      0,
+      DEFAULT_STAGE_POSITIONS.alex.z,
+      DEFAULT_STAGE_POSITIONS.alex.yaw
+    )
+    leoRigRef.current?.setPlacement(
+      DEFAULT_STAGE_POSITIONS.leo.x,
+      0,
+      DEFAULT_STAGE_POSITIONS.leo.z,
+      DEFAULT_STAGE_POSITIONS.leo.yaw
+    )
+    mayaRigRef.current?.setPlacement(
+      DEFAULT_STAGE_POSITIONS.maya.x,
+      0,
+      DEFAULT_STAGE_POSITIONS.maya.z,
+      DEFAULT_STAGE_POSITIONS.maya.yaw
+    )
+  }, [])
+
   const stopScene = useCallback(() => {
     playbackRef.current.sessionToken += 1
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -146,7 +372,8 @@ export default function KitchenComedyPage() {
     setIsPlaying(false)
     setActiveWordIdx(-1)
     setElapsedSec(0)
-  }, [])
+    resetStagePositions()
+  }, [resetStagePositions])
 
   const playBeat = useCallback(
     (idx: number, sessionToken: number) => {
@@ -159,6 +386,13 @@ export default function KitchenComedyPage() {
       const beat = KITCHEN_COMEDY_SCRIPT[idx]
       const timeline = buildLineTimeline(beat.text)
       const speakerBp = CAST_LIBRARY[beat.speakerId] ?? CAST_LIBRARY.alex
+
+      // Apply any blocking updates for this beat
+      if (beat.blocking) {
+        Object.entries(beat.blocking).forEach(([actorId, target]) => {
+          stageTargetsRef.current[actorId] = { ...target }
+        })
+      }
 
       playbackRef.current.beatIdx = idx
       playbackRef.current.timeline = timeline
@@ -183,8 +417,8 @@ export default function KitchenComedyPage() {
         const utterance = new SpeechSynthesisUtterance(beat.text)
         const voice = pickVoiceForBlueprint(speakerBp)
         if (voice) utterance.voice = voice
-        utterance.rate = speakerBp.voice.rate
-        utterance.pitch = speakerBp.voice.pitch
+        utterance.rate = beat.voiceOverride?.rate ?? speakerBp.voice.rate
+        utterance.pitch = beat.voiceOverride?.pitch ?? speakerBp.voice.pitch
 
         utterance.onstart = () => {
           if (playbackRef.current.sessionToken !== sessionToken) return
@@ -228,6 +462,34 @@ export default function KitchenComedyPage() {
     playBeat(0, token)
   }, [playBeat, stopScene])
 
+  const handleJumpToBeat = useCallback(
+    (targetIdx: number) => {
+      const clamped = Math.max(0, Math.min(KITCHEN_COMEDY_SCRIPT.length - 1, targetIdx))
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel()
+      }
+      resetStagePositions()
+      // Replay blocking up to target beat so actors stand in the right spots
+      for (let i = 0; i <= clamped; i++) {
+        const b = KITCHEN_COMEDY_SCRIPT[i].blocking
+        if (b) {
+          Object.entries(b).forEach(([actorId, t]) => {
+            stageTargetsRef.current[actorId] = { ...t }
+          })
+        }
+      }
+      const token = playbackRef.current.sessionToken + 1
+      playbackRef.current.sessionToken = token
+      if (!isPlayingRef.current) {
+        playbackRef.current.sceneStartedAt = performance.now()
+        isPlayingRef.current = true
+        setIsPlaying(true)
+      }
+      playBeat(clamped, token)
+    },
+    [playBeat, resetStagePositions]
+  )
+
   useEffect(() => {
     const host = canvasHostRef.current
     if (!host) return
@@ -241,10 +503,10 @@ export default function KitchenComedyPage() {
 
     const scene = new THREE.Scene()
     scene.background = new THREE.Color(0x1b2432)
-    scene.fog = new THREE.FogExp2(0x1b2432, 0.045)
+    scene.fog = new THREE.FogExp2(0x1b2432, 0.042)
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 40)
-    camera.position.set(0, 1.36, 3.05)
+    camera.position.set(0, 1.36, 3.1)
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -264,7 +526,6 @@ export default function KitchenComedyPage() {
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
     scene.environment = envTex
 
-    // Warm morning kitchen sunlight + soft overhead island lights
     const sunKey = new THREE.DirectionalLight(0xfff1d6, 2.5)
     sunKey.position.set(2.4, 3.2, 2.6)
     sunKey.castShadow = true
@@ -280,27 +541,40 @@ export default function KitchenComedyPage() {
     islandWarmth.position.set(0, 2.1, -0.4)
     scene.add(islandWarmth)
 
-    // 1. Build the 3D Kitchen Set
     const kitchenSet = buildKitchenSet(scene)
 
-    // 2. Cast & place Alex (left), Leo (center-front), and Maya (right)
     const alex = buildActor(scene, CAST_LIBRARY.alex)
-    alex.setPlacement(-0.56, 0, 0.22, 0.42)
+    alex.setPlacement(
+      DEFAULT_STAGE_POSITIONS.alex.x,
+      0,
+      DEFAULT_STAGE_POSITIONS.alex.z,
+      DEFAULT_STAGE_POSITIONS.alex.yaw
+    )
     alexRigRef.current = alex
 
     const leo = buildActor(scene, CAST_LIBRARY.leo)
-    leo.setPlacement(0.02, 0, 0.34, -0.05)
+    leo.setPlacement(
+      DEFAULT_STAGE_POSITIONS.leo.x,
+      0,
+      DEFAULT_STAGE_POSITIONS.leo.z,
+      DEFAULT_STAGE_POSITIONS.leo.yaw
+    )
     leoRigRef.current = leo
 
     const maya = buildActor(scene, CAST_LIBRARY.maya)
-    maya.setPlacement(0.58, 0, 0.22, -0.44)
+    maya.setPlacement(
+      DEFAULT_STAGE_POSITIONS.maya.x,
+      0,
+      DEFAULT_STAGE_POSITIONS.maya.z,
+      DEFAULT_STAGE_POSITIONS.maya.yaw
+    )
     mayaRigRef.current = maya
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
     controls.target.set(0, 1.14, 0.15)
     controls.minDistance = 0.55
-    controls.maxDistance = 5.0
+    controls.maxDistance = 5.2
     controls.addEventListener('start', () => {
       userDraggingCamRef.current = true
     })
@@ -309,11 +583,37 @@ export default function KitchenComedyPage() {
     const mayaPerf = new ActorPerformanceController()
     const leoPerf = new ActorPerformanceController()
 
-    const desiredCamPos = new THREE.Vector3(0, 1.36, 3.05)
+    const desiredCamPos = new THREE.Vector3(0, 1.36, 3.1)
     const desiredCamTarget = new THREE.Vector3(0, 1.14, 0.15)
 
     let lastNow = performance.now()
     let rafId = 0
+
+    const moveRigTowardTarget = (rig: ActorRig, target: ActorBlocking, dt: number): boolean => {
+      const dx = target.x - rig.root.position.x
+      const dz = target.z - rig.root.position.z
+      const dist = Math.hypot(dx, dz)
+      const speed = target.speed ?? 1.8
+
+      if (dist > 0.015) {
+        const step = Math.min(dist, speed * dt)
+        rig.root.position.x += (dx / dist) * step
+        rig.root.position.z += (dz / dist) * step
+        // Face direction of travel while moving
+        const moveYaw = Math.atan2(dx, dz)
+        rig.root.rotation.y = THREE.MathUtils.lerp(rig.root.rotation.y, moveYaw, 1 - Math.exp(-12 * dt))
+        return true
+      } else {
+        rig.root.position.x = target.x
+        rig.root.position.z = target.z
+        rig.root.rotation.y = THREE.MathUtils.lerp(
+          rig.root.rotation.y,
+          target.yaw,
+          1 - Math.exp(-10 * dt)
+        )
+        return false
+      }
+    }
 
     const loop = (now: number) => {
       rafId = requestAnimationFrame(loop)
@@ -352,6 +652,11 @@ export default function KitchenComedyPage() {
         }
       }
 
+      // Smoothly translate actors across the kitchen floor when blocking changes
+      const alexMoving = moveRigTowardTarget(alex, stageTargetsRef.current.alex, dt)
+      const leoMoving = moveRigTowardTarget(leo, stageTargetsRef.current.leo, dt)
+      const mayaMoving = moveRigTowardTarget(maya, stageTargetsRef.current.maya, dt)
+
       const alexFrame = alexPerf.step(t, dt, alexTarget)
       const mayaFrame = mayaPerf.step(t, dt, mayaTarget)
       const leoFrame = leoPerf.step(t, dt, leoTarget)
@@ -359,14 +664,25 @@ export default function KitchenComedyPage() {
       const nextBeat = KITCHEN_COMEDY_SCRIPT[pb.beatIdx + 1]
       const speaker = activeBeat.speakerId
 
-      // Dynamic 3-person eye-lines & head angles
-      const alexGaze = speaker === 'leo' ? 0.55 : 1.0
+      const getEmotionFor = (actorId: string): EmotionKey => {
+        if (speaker === actorId) return activeBeat.emotion
+        return activeBeat.listenerEmotions?.[actorId] ?? 'neutral'
+      }
+
+      const getActionFor = (actorId: string): ActionKey => {
+        if (!isPlayingRef.current) return 'idle'
+        return activeBeat.actions?.[actorId] ?? 'idle'
+      }
+
+      // Dynamic 3-person eye-lines based on current positions
+      const alexToLeo = leo.root.position.x > alex.root.position.x ? 0.65 : -0.65
+      const alexGaze = speaker === 'leo' ? alexToLeo : 1.0
       const alexPitch = speaker === 'leo' ? 0.16 : 0.02
 
-      const mayaGaze = speaker === 'leo' ? -0.55 : -1.0
+      const mayaToLeo = leo.root.position.x > maya.root.position.x ? 0.65 : -0.65
+      const mayaGaze = speaker === 'leo' ? mayaToLeo : -1.0
       const mayaPitch = speaker === 'leo' ? 0.16 : 0.02
 
-      // Leo looks left toward Alex or right toward Maya depending on who is talking/addressed
       const leoGaze =
         speaker === 'alex'
           ? -0.95
@@ -375,7 +691,7 @@ export default function KitchenComedyPage() {
             : Math.sin(t * 1.4) > 0
               ? 0.85
               : -0.85
-      const leoPitch = -0.22 // Young boy looking up at the adults
+      const leoPitch = -0.22
 
       alex.updateActing({
         time: t,
@@ -383,7 +699,9 @@ export default function KitchenComedyPage() {
         pose: alexFrame.pose,
         isSpeaking: isPlayingRef.current && !pb.inPause && speaker === 'alex',
         isPreparingToSpeak: isPlayingRef.current && pb.inPause && nextBeat?.speakerId === 'alex',
-        emotion: activeBeat.emotion,
+        emotion: getEmotionFor('alex'),
+        action: getActionFor('alex'),
+        isMoving: alexMoving,
         speechEnergy: alexEnergy,
         blink: alexFrame.blink,
         lookX: alexFrame.lookX,
@@ -399,7 +717,9 @@ export default function KitchenComedyPage() {
         pose: mayaFrame.pose,
         isSpeaking: isPlayingRef.current && !pb.inPause && speaker === 'maya',
         isPreparingToSpeak: isPlayingRef.current && pb.inPause && nextBeat?.speakerId === 'maya',
-        emotion: activeBeat.emotion,
+        emotion: getEmotionFor('maya'),
+        action: getActionFor('maya'),
+        isMoving: mayaMoving,
         speechEnergy: mayaEnergy,
         blink: mayaFrame.blink,
         lookX: mayaFrame.lookX,
@@ -415,7 +735,9 @@ export default function KitchenComedyPage() {
         pose: leoFrame.pose,
         isSpeaking: isPlayingRef.current && !pb.inPause && speaker === 'leo',
         isPreparingToSpeak: isPlayingRef.current && pb.inPause && nextBeat?.speakerId === 'leo',
-        emotion: activeBeat.emotion,
+        emotion: getEmotionFor('leo'),
+        action: getActionFor('leo'),
+        isMoving: leoMoving,
         speechEnergy: leoEnergy,
         blink: leoFrame.blink,
         lookX: leoFrame.lookX,
@@ -425,42 +747,53 @@ export default function KitchenComedyPage() {
         pitchBias: leoPitch,
       })
 
-      // Auto-Director Camera Framing (dips to kid eye-level for Leo!)
+      // Auto-Director Camera Framing (tracks Leo & Alex during the escape chase!)
       if (!userDraggingCamRef.current) {
         const mode = cameraModeRef.current
+        const ax = alex.root.position.x
+        const az = alex.root.position.z
+        const lx = leo.root.position.x
+        const lz = leo.root.position.z
+        const mx = maya.root.position.x
+        const mz = maya.root.position.z
+
         if (mode === 'wide') {
-          desiredCamPos.set(0, 1.32, 3.15)
-          desiredCamTarget.set(0, 1.12, 0.1)
+          desiredCamPos.set(0.1, 1.34, 3.25)
+          desiredCamTarget.set(0.1, 1.12, 0.1)
         } else if (mode === 'alex') {
-          desiredCamPos.set(-0.24, 1.58, 1.35)
-          desiredCamTarget.set(-0.52, 1.52, 0.22)
+          desiredCamPos.set(ax + 0.25, 1.58, az + 1.15)
+          desiredCamTarget.set(ax, 1.52, az)
         } else if (mode === 'maya') {
-          desiredCamPos.set(0.24, 1.48, 1.35)
-          desiredCamTarget.set(0.54, 1.42, 0.22)
+          desiredCamPos.set(mx - 0.25, 1.48, mz + 1.15)
+          desiredCamTarget.set(mx, 1.42, mz)
         } else if (mode === 'leo') {
-          desiredCamPos.set(0.02, 1.18, 1.28)
-          desiredCamTarget.set(0.02, 1.1, 0.34)
+          desiredCamPos.set(lx, 1.18, lz + 1.05)
+          desiredCamTarget.set(lx, 1.1, lz)
         } else {
           if (!isPlayingRef.current) {
-            desiredCamPos.set(Math.sin(t * 0.25) * 0.18, 1.34, 3.05)
+            desiredCamPos.set(Math.sin(t * 0.25) * 0.18, 1.34, 3.1)
             desiredCamTarget.set(0, 1.14, 0.1)
           } else if (activeBeat.cameraHint === 'wide') {
-            desiredCamPos.set(0, 1.34, 2.95)
-            desiredCamTarget.set(0, 1.14, 0.12)
+            desiredCamPos.set(0.08, 1.34, 3.05)
+            desiredCamTarget.set(0.08, 1.14, 0.12)
+          } else if (activeBeat.cameraHint === 'action') {
+            // Dynamic action wide/medium framing that follows Leo's escape
+            const focusX = (lx + ax) * 0.5
+            desiredCamPos.set(focusX + 0.15, 1.32, 2.35)
+            desiredCamTarget.set(focusX, 1.15, (lz + az) * 0.5)
           } else if (speaker === 'alex') {
-            desiredCamPos.set(-0.18, 1.56, 1.52)
-            desiredCamTarget.set(-0.46, 1.48, 0.22)
+            desiredCamPos.set(ax + 0.34, 1.56, az + 1.32)
+            desiredCamTarget.set(ax + 0.08, 1.48, az)
           } else if (speaker === 'maya') {
-            desiredCamPos.set(0.18, 1.48, 1.52)
-            desiredCamTarget.set(0.48, 1.4, 0.22)
+            desiredCamPos.set(mx - 0.34, 1.48, mz + 1.32)
+            desiredCamTarget.set(mx - 0.08, 1.4, mz)
           } else {
-            // Kid-level close-up on Leo
-            desiredCamPos.set(0.02, 1.18, 1.36)
-            desiredCamTarget.set(0.02, 1.09, 0.34)
+            desiredCamPos.set(lx, 1.18, lz + 1.15)
+            desiredCamTarget.set(lx, 1.09, lz)
           }
         }
 
-        const camLerp = 1 - Math.exp(-3.4 * dt)
+        const camLerp = 1 - Math.exp(-3.6 * dt)
         camera.position.lerp(desiredCamPos, camLerp)
         controls.target.lerp(desiredCamTarget, camLerp)
       }
@@ -556,7 +889,7 @@ export default function KitchenComedyPage() {
             {speakerActor.name} • <span style={{ color: '#94a3b8' }}>{activeBeat.emotion}</span>
           </span>
           <span style={{ color: '#94a3b8' }}>
-            KITCHEN SCENE • TAKE {beatIndex + 1}/{KITCHEN_COMEDY_SCRIPT.length} •{' '}
+            KITCHEN COMEDY • BEAT {beatIndex + 1}/{KITCHEN_COMEDY_SCRIPT.length} •{' '}
             {formatClock(elapsedSec)}
           </span>
         </div>
@@ -581,7 +914,7 @@ export default function KitchenComedyPage() {
         </div>
       </div>
 
-      {/* Bottom Camera Angles & Action Controls */}
+      {/* Bottom Camera Angles, Beat Scrubber & Action Controls */}
       <div
         style={{
           position: 'fixed',
@@ -593,8 +926,21 @@ export default function KitchenComedyPage() {
           flexDirection: 'column',
           alignItems: 'center',
           gap: '10px',
+          width: 'min(640px, 94vw)',
         }}
       >
+        {/* Beat Scrubber Bar */}
+        <input
+          type="range"
+          min={0}
+          max={KITCHEN_COMEDY_SCRIPT.length - 1}
+          step={1}
+          value={beatIndex}
+          onChange={(e) => handleJumpToBeat(Number(e.target.value))}
+          title="Scrub scene beats"
+          style={{ width: '100%', accentColor: '#0ea5e9', cursor: 'pointer' }}
+        />
+
         <div
           style={{
             display: 'flex',
@@ -637,7 +983,25 @@ export default function KitchenComedyPage() {
           ))}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <button
+            type="button"
+            onClick={() => handleJumpToBeat(beatIndex - 1)}
+            disabled={beatIndex === 0}
+            style={{
+              backgroundColor: 'rgba(15, 23, 42, 0.92)',
+              color: beatIndex === 0 ? '#475569' : '#f1f5f9',
+              fontWeight: 600,
+              fontSize: '13px',
+              padding: '10px 16px',
+              borderRadius: '999px',
+              border: '1px solid rgba(255, 255, 255, 0.16)',
+              cursor: beatIndex === 0 ? 'not-allowed' : 'pointer',
+            }}
+          >
+            Prev
+          </button>
+
           <button
             type="button"
             onClick={handleStart}
@@ -653,7 +1017,25 @@ export default function KitchenComedyPage() {
               boxShadow: '0 8px 24px rgba(14, 165, 233, 0.35)',
             }}
           >
-            {isPlaying ? 'Action (Restart)' : 'Action!'}
+            {isPlaying ? 'Restart' : 'Action!'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleJumpToBeat(beatIndex + 1)}
+            disabled={beatIndex >= KITCHEN_COMEDY_SCRIPT.length - 1}
+            style={{
+              backgroundColor: 'rgba(15, 23, 42, 0.92)',
+              color: beatIndex >= KITCHEN_COMEDY_SCRIPT.length - 1 ? '#475569' : '#f1f5f9',
+              fontWeight: 600,
+              fontSize: '13px',
+              padding: '10px 16px',
+              borderRadius: '999px',
+              border: '1px solid rgba(255, 255, 255, 0.16)',
+              cursor: beatIndex >= KITCHEN_COMEDY_SCRIPT.length - 1 ? 'not-allowed' : 'pointer',
+            }}
+          >
+            Next
           </button>
 
           {isPlaying && (
@@ -661,13 +1043,13 @@ export default function KitchenComedyPage() {
               type="button"
               onClick={stopScene}
               style={{
-                backgroundColor: 'rgba(15, 23, 42, 0.92)',
-                color: '#f1f5f9',
+                backgroundColor: 'rgba(220, 38, 38, 0.85)',
+                color: '#f8fafc',
                 fontWeight: 600,
-                fontSize: '14px',
-                padding: '11px 22px',
+                fontSize: '13px',
+                padding: '10px 18px',
                 borderRadius: '999px',
-                border: '1px solid rgba(255, 255, 255, 0.2)',
+                border: 'none',
                 cursor: 'pointer',
               }}
             >

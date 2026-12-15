@@ -11,6 +11,18 @@ export type EmotionKey =
   | 'passionate'
   | 'moved'
   | 'angry'
+  | 'shocked'
+  | 'guilty'
+
+export type ActionKey =
+  | 'idle'
+  | 'pointAccuse'
+  | 'handsUp'
+  | 'clutchTummy'
+  | 'stepBack'
+  | 'facepalm'
+  | 'inspectEvidence'
+  | 'runEscape'
 
 export type HairStyle = 'shortCrop' | 'sidePart' | 'longWaves' | 'highBun' | 'messyKid'
 export type OutfitStyle = 'blazer' | 'wrapBlouse' | 'turtleneck' | 'studioJacket' | 'hoodie'
@@ -66,6 +78,7 @@ export interface ActorBlueprint {
     necklace?: boolean
     earrings?: boolean
     glasses?: boolean
+    frostingSmudge?: boolean
   }
   voice: {
     pitch: number
@@ -96,13 +109,15 @@ export interface ActingFrameInput {
   isSpeaking: boolean
   isPreparingToSpeak: boolean
   emotion: EmotionKey
+  action?: ActionKey
+  isMoving?: boolean
   speechEnergy: number
   blink: number
   lookX: number
   lookY: number
   partnerDirection: -1 | 0 | 1
-  gazeBias?: number // -1 = look left, +1 = look right, 0 = straight ahead
-  pitchBias?: number // positive = look down, negative = look up (e.g. child looking at adults)
+  gazeBias?: number
+  pitchBias?: number
 }
 
 export interface ActorRig {
@@ -114,10 +129,24 @@ export interface ActorRig {
   dispose: () => void
 }
 
+export interface ActorBlocking {
+  x: number
+  z: number
+  yaw: number
+  speed?: number
+}
+
 export interface ScriptBeat {
   speakerId: string
   emotion: EmotionKey
   text: string
   pauseAfter: number
-  cameraHint?: 'wide' | 'speaker'
+  cameraHint?: 'wide' | 'speaker' | 'action'
+  actions?: Record<string, ActionKey>
+  listenerEmotions?: Record<string, EmotionKey>
+  blocking?: Record<string, ActorBlocking>
+  voiceOverride?: {
+    pitch?: number
+    rate?: number
+  }
 }
