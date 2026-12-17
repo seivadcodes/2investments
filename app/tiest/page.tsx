@@ -22,10 +22,11 @@ import {
   VISEME_POSES,
 } from '../../studio/animationEngine'
 import {
-  DEFAULT_KOKORO_CAST,
-  KOKORO_VOICES,
-  NeuralVoiceEngine,
-} from '../../studio/neuralVoiceEngine'
+  DEFAULT_EDGE_CAST,
+  EDGE_VOICES,
+  EdgeRenderItem,
+  EdgeVoiceEngine,
+} from '../../studio/edgeVoiceEngine'
 
 type CameraMode = 'director' | 'wide' | 'auntie' | 'alex' | 'maya'
 
@@ -49,7 +50,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'warm',
     text: 'Alex. You look very rested. Peaceful, even. Almost suspiciously peaceful.',
-    pauseAfter: 0.4,
+    pauseAfter: 0.35,
     cameraHint: 'speaker',
     actions: { auntie: 'sipTea', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'deadpan', maya: 'amused' },
@@ -59,7 +60,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'deadpan',
     text: 'Thanks, Auntie. Eight hours of sleep and minding my own business does wonders.',
-    pauseAfter: 0.35,
+    pauseAfter: 0.32,
     cameraHint: 'speaker',
     actions: { alex: 'talkingCalm', auntie: 'sipTea', maya: 'idle' },
     listenerEmotions: { auntie: 'intrigued', maya: 'amused' },
@@ -69,7 +70,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'earnest',
     text: 'Yes. That is what happens when nobody is in the house to remind you that you forgot to defrost the chicken.',
-    pauseAfter: 0.4,
+    pauseAfter: 0.38,
     cameraHint: 'twoShot',
     actions: { auntie: 'talkingCalm', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'deadpan', maya: 'amused' },
@@ -79,7 +80,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'deadpan',
     text: 'I own a microwave, Auntie. Technology has solved chicken.',
-    pauseAfter: 0.4,
+    pauseAfter: 0.38,
     cameraHint: 'speaker',
     actions: { alex: 'shrug', auntie: 'crossedArms', maya: 'idle' },
     listenerEmotions: { auntie: 'deadpan', maya: 'amused' },
@@ -89,7 +90,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'earnest',
     text: 'Let us do simple arithmetic. You are thirty-one. Suppose you meet a sensible woman this Friday. Two years of dating, thirty-three. Engagement, thirty-four. By the time the baby can say Auntie Grace, my knees will be in a museum.',
-    pauseAfter: 0.5,
+    pauseAfter: 0.45,
     cameraHint: 'speaker',
     actions: { auntie: 'talkingEmphatic', alex: 'rubTemples', maya: 'idle' },
     listenerEmotions: { alex: 'deadpan', maya: 'amused' },
@@ -99,7 +100,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'maya',
     emotion: 'amused',
     text: 'To be fair, Auntie, give him credit. He did go on a lovely dinner date last month.',
-    pauseAfter: 0.28,
+    pauseAfter: 0.25,
     cameraHint: 'speaker',
     actions: { maya: 'talkingCalm', alex: 'idle', auntie: 'idle' },
     listenerEmotions: { alex: 'earnest', auntie: 'intrigued' },
@@ -109,7 +110,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'earnest',
     text: 'Maya. Please. Just stay on your side of the room.',
-    pauseAfter: 0.26,
+    pauseAfter: 0.24,
     cameraHint: 'speaker',
     actions: { alex: 'pointTo', maya: 'idle', auntie: 'idle' },
     listenerEmotions: { maya: 'amused', auntie: 'intrigued' },
@@ -119,7 +120,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'maya',
     emotion: 'amused',
     text: 'The waiter had not even brought the water yet, and she asked for his five-year plan. So Alex opened a spreadsheet on his phone.',
-    pauseAfter: 0.5,
+    pauseAfter: 0.45,
     cameraHint: 'wide',
     actions: { maya: 'talkingCalm', alex: 'rubTemples', auntie: 'idle' },
     listenerEmotions: { alex: 'guilty', auntie: 'shocked' },
@@ -129,7 +130,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'shocked',
     text: 'A spreadsheet. On a first date. Alex, are you looking for a wife or an auditor?',
-    pauseAfter: 0.42,
+    pauseAfter: 0.38,
     cameraHint: 'speaker',
     actions: { auntie: 'wagFinger', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'earnest', maya: 'amused' },
@@ -139,7 +140,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'passionate',
     text: 'It had color-coded milestones! Anyone can respect clean formatting!',
-    pauseAfter: 0.36,
+    pauseAfter: 0.32,
     cameraHint: 'speaker',
     actions: { alex: 'talkingEmphatic', auntie: 'crossedArms', maya: 'idle' },
     listenerEmotions: { auntie: 'deadpan', maya: 'amused' },
@@ -149,7 +150,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'warm',
     text: 'Your cousin Brian did not use a spreadsheet. Brian met his wife in a supermarket aisle over avocados. Today they have a dog and a joint mortgage.',
-    pauseAfter: 0.42,
+    pauseAfter: 0.38,
     cameraHint: 'speaker',
     actions: { auntie: 'talkingCalm', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'deadpan', maya: 'amused' },
@@ -159,7 +160,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'deadpan',
     text: 'Brian also believes the moon is a government projector, Auntie. Anyway, I should go check my laundry before it develops a personality.',
-    pauseAfter: 0.25,
+    pauseAfter: 0.22,
     cameraHint: 'wide',
     actions: { alex: 'talkingCalm', auntie: 'idle', maya: 'idle' },
     listenerEmotions: { auntie: 'deadpan', maya: 'amused' },
@@ -191,7 +192,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'deadpan',
     text: 'You inspected my laundry room.',
-    pauseAfter: 0.35,
+    pauseAfter: 0.32,
     cameraHint: 'speaker',
     actions: { alex: 'idle', auntie: 'sipTea', maya: 'idle' },
     listenerEmotions: { auntie: 'warm', maya: 'amused' },
@@ -201,7 +202,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'warm',
     text: 'I inspect everything I love. Now relax. Pastor’s niece is dropping off fresh mangoes in ten minutes. I told her you are tall and you own a blender.',
-    pauseAfter: 0.45,
+    pauseAfter: 0.42,
     cameraHint: 'twoShot',
     actions: { auntie: 'talkingCalm', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'shocked', maya: 'amused' },
@@ -211,7 +212,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'shocked',
     text: 'You invited a stranger to my living room? With mangoes?',
-    pauseAfter: 0.32,
+    pauseAfter: 0.3,
     cameraHint: 'speaker',
     actions: { alex: 'handsUp', auntie: 'idle', maya: 'idle' },
     listenerEmotions: { auntie: 'warm', maya: 'amused' },
@@ -221,7 +222,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'intrigued',
     text: 'You are welcome. And Maya—stop smiling like a tourist. Her older brother is driving the car. He is an accountant, and he arrives early.',
-    pauseAfter: 0.5,
+    pauseAfter: 0.48,
     cameraHint: 'wide',
     actions: { auntie: 'pointTo', maya: 'idle', alex: 'idle' },
     listenerEmotions: { maya: 'shocked', alex: 'amused' },
@@ -247,7 +248,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'deadpan',
     text: 'She did not even take her purse.',
-    pauseAfter: 0.4,
+    pauseAfter: 0.38,
     cameraHint: 'twoShot',
     actions: { alex: 'idle', auntie: 'sipTea', maya: 'idle' },
     listenerEmotions: { auntie: 'amused' },
@@ -257,7 +258,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'warm',
     text: 'Good. That means she has to come back right after the mangoes arrive.',
-    pauseAfter: 0.8,
+    pauseAfter: 0.75,
     cameraHint: 'twoShot',
     actions: { auntie: 'sipTea', alex: 'rubTemples', maya: 'idle' },
     listenerEmotions: { alex: 'deadpan' },
@@ -284,10 +285,10 @@ function lerpAngle(a: number, b: number, t: number): number {
   return a + diff * t
 }
 
-export default function SundayVisitNeuralPage() {
+export default function SundayVisitEdgeTtsPage() {
   const canvasHostRef = useRef<HTMLDivElement | null>(null)
   const rigsRef = useRef<Record<string, ActorRig>>({})
-  const neuralRef = useRef<NeuralVoiceEngine | null>(null)
+  const voiceEngineRef = useRef<EdgeVoiceEngine | null>(null)
 
   const [isPlaying, setIsPlaying] = useState(false)
   const [beatIndex, setBeatIndex] = useState(0)
@@ -295,10 +296,15 @@ export default function SundayVisitNeuralPage() {
   const [displaySec, setDisplaySec] = useState(0)
   const [cameraMode, setCameraMode] = useState<CameraMode>('director')
   const [showVoicePanel, setShowVoicePanel] = useState(false)
-  const [kokoroCast, setKokoroCast] = useState<Record<string, string>>(DEFAULT_KOKORO_CAST)
-  const [voiceStatus, setVoiceStatus] = useState<string>('Kokoro Neural TTS (click Action to load)')
+  const [edgeCast, setEdgeCast] = useState<Record<string, string>>(DEFAULT_EDGE_CAST)
+  const [voiceStatus, setVoiceStatus] = useState<string>('Edge Neural TTS Ready')
+  const [renderProgress, setRenderProgress] = useState<{
+    done: number
+    total: number
+    msg: string
+  } | null>(null)
 
-  const kokoroCastRef = useRef<Record<string, string>>(DEFAULT_KOKORO_CAST)
+  const edgeCastRef = useRef<Record<string, string>>(DEFAULT_EDGE_CAST)
   const isPlayingRef = useRef(false)
   const cameraModeRef = useRef<CameraMode>('director')
   const userDraggingCamRef = useRef(false)
@@ -335,19 +341,19 @@ export default function SundayVisitNeuralPage() {
   })
 
   useEffect(() => {
-    kokoroCastRef.current = kokoroCast
-  }, [kokoroCast])
+    edgeCastRef.current = edgeCast
+  }, [edgeCast])
 
   useEffect(() => {
     cameraModeRef.current = cameraMode
     userDraggingCamRef.current = false
   }, [cameraMode])
 
-  const getEngine = useCallback((): NeuralVoiceEngine => {
-    if (!neuralRef.current) {
-      neuralRef.current = new NeuralVoiceEngine()
+  const getEngine = useCallback((): EdgeVoiceEngine => {
+    if (!voiceEngineRef.current) {
+      voiceEngineRef.current = new EdgeVoiceEngine()
     }
-    return neuralRef.current
+    return voiceEngineRef.current
   }, [])
 
   const resetStage = useCallback(() => {
@@ -363,7 +369,7 @@ export default function SundayVisitNeuralPage() {
   }, [])
 
   const stopAudio = useCallback(() => {
-    neuralRef.current?.stop()
+    voiceEngineRef.current?.stop()
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel()
     }
@@ -371,6 +377,7 @@ export default function SundayVisitNeuralPage() {
 
   const stopScene = useCallback(() => {
     playbackRef.current.sessionToken += 1
+    setRenderProgress(null)
     stopAudio()
     isPlayingRef.current = false
     setIsPlaying(false)
@@ -381,11 +388,20 @@ export default function SundayVisitNeuralPage() {
     resetStage()
   }, [resetStage, stopAudio])
 
-  const testKokoroVoice = useCallback(
+  const buildPreRenderQueue = useCallback((): EdgeRenderItem[] => {
+    return SUNDAY_VISIT_SCRIPT.map((beat) => {
+      const speakerBp = CAST_LIBRARY[beat.speakerId] ?? CAST_LIBRARY.auntie
+      const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_EDGE_CAST[beat.speakerId]
+      const rate = beat.voiceOverride?.rate ?? speakerBp.voice.rate
+      return { text: beat.text, voiceId, rate }
+    })
+  }, [])
+
+  const testEdgeVoice = useCallback(
     async (actorId: string) => {
       stopAudio()
       const engine = getEngine()
-      const voiceId = kokoroCastRef.current[actorId] ?? 'af_bella'
+      const voiceId = edgeCastRef.current[actorId] ?? DEFAULT_EDGE_CAST[actorId]
       const sample =
         actorId === 'auntie'
           ? 'By the time the baby can say Auntie Grace, my knees will be in a museum.'
@@ -394,22 +410,27 @@ export default function SundayVisitNeuralPage() {
             : 'Right. I just remembered I do not live here.'
 
       try {
-        await engine.init(Object.values(kokoroCastRef.current), setVoiceStatus)
-        setVoiceStatus(`Synthesizing ${CAST_LIBRARY[actorId].name} (${voiceId})…`)
+        setVoiceStatus(`Testing ${CAST_LIBRARY[actorId].name}…`)
         const clip = await engine.synthesize(sample, voiceId, CAST_LIBRARY[actorId].voice.rate)
-        setVoiceStatus('Kokoro neural voices ready')
+        setVoiceStatus('Edge Neural TTS Ready')
         engine.playClip(
           clip,
           () => undefined,
           () => undefined
         )
       } catch (err) {
-        console.warn('HeadTTS test failed:', err)
-        setVoiceStatus('Kokoro error — check console')
+        console.error('Edge TTS test failed:', err)
+        setVoiceStatus('TTS API error — check terminal')
       }
     },
     [getEngine, stopAudio]
   )
+
+  const handleClearCache = useCallback(async () => {
+    stopScene()
+    await getEngine().clearAllCache()
+    setVoiceStatus('Voice cache cleared')
+  }, [getEngine, stopScene])
 
   const playBeat = useCallback(
     async (idx: number, sessionToken: number) => {
@@ -421,8 +442,8 @@ export default function SundayVisitNeuralPage() {
 
       const beat = SUNDAY_VISIT_SCRIPT[idx]
       const speakerBp = CAST_LIBRARY[beat.speakerId] ?? CAST_LIBRARY.auntie
-      const voiceId = kokoroCastRef.current[beat.speakerId] ?? DEFAULT_KOKORO_CAST[beat.speakerId]
-      const speed = beat.voiceOverride?.rate ?? speakerBp.voice.rate
+      const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_EDGE_CAST[beat.speakerId]
+      const rate = beat.voiceOverride?.rate ?? speakerBp.voice.rate
 
       if (beat.waypoints) {
         Object.entries(beat.waypoints).forEach(([actorId, wps]) => {
@@ -452,24 +473,14 @@ export default function SundayVisitNeuralPage() {
       const engine = getEngine()
 
       try {
-        await engine.init(Object.values(kokoroCastRef.current), setVoiceStatus)
-        if (playbackRef.current.sessionToken !== sessionToken) return
-
-        setVoiceStatus(`Speaking: ${speakerBp.name} (${voiceId})`)
-        const clip = await engine.synthesize(beat.text, voiceId, speed)
-        if (playbackRef.current.sessionToken !== sessionToken) return
-
-        // Pre-synthesize the next beat in the background while this line plays!
-        const nextBeat = SUNDAY_VISIT_SCRIPT[idx + 1]
-        if (nextBeat) {
-          const nextVoice =
-            kokoroCastRef.current[nextBeat.speakerId] ?? DEFAULT_KOKORO_CAST[nextBeat.speakerId]
-          const nextSpeed =
-            nextBeat.voiceOverride?.rate ??
-            (CAST_LIBRARY[nextBeat.speakerId]?.voice.rate ?? 1.0)
-          void engine.synthesize(nextBeat.text, nextVoice, nextSpeed).catch(() => undefined)
+        let clip = engine.getMemoryCachedClip(beat.text, voiceId, rate)
+        if (!clip) {
+          setVoiceStatus(`Fetching ${speakerBp.name}…`)
+          clip = await engine.synthesize(beat.text, voiceId, rate)
         }
+        if (playbackRef.current.sessionToken !== sessionToken) return
 
+        setVoiceStatus(`Speaking: ${speakerBp.name}`)
         playbackRef.current.timeline = clip.timeline
         playbackRef.current.clockMode = 'audio'
         playbackRef.current.inPause = false
@@ -484,11 +495,10 @@ export default function SundayVisitNeuralPage() {
         )
         return
       } catch (err) {
-        console.warn('Kokoro synthesis failed, falling back to browser SpeechSynthesis:', err)
+        console.warn('Edge TTS route failed, falling back to browser SpeechSynthesis:', err)
         setVoiceStatus('Fallback: Browser SpeechSynthesis')
       }
 
-      // Graceful fallback if WebGPU/WASM fails
       if (playbackRef.current.sessionToken !== sessionToken) return
       const fallbackTimeline = buildLineTimeline(beat.text)
       playbackRef.current.timeline = fallbackTimeline
@@ -500,7 +510,7 @@ export default function SundayVisitNeuralPage() {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel()
         const utterance = new SpeechSynthesisUtterance(beat.text)
-        utterance.rate = speed
+        utterance.rate = rate
         utterance.pitch = speakerBp.voice.pitch
         utterance.onstart = () => {
           if (playbackRef.current.sessionToken !== sessionToken) return
@@ -517,17 +527,42 @@ export default function SundayVisitNeuralPage() {
     [getEngine, stopScene]
   )
 
-  const handleStart = useCallback(() => {
+  const handleStart = useCallback(async () => {
     stopScene()
-    getEngine().getAudioContext() // Unlock WebAudio inside user click gesture
+    const engine = getEngine()
+    engine.getAudioContext()
+
     const token = playbackRef.current.sessionToken + 1
     playbackRef.current.sessionToken = token
+
+    const queue = buildPreRenderQueue()
+
+    try {
+      const ok = await engine.preRenderBatch(
+        queue,
+        (done, total, msg) => {
+          if (playbackRef.current.sessionToken !== token) return
+          setVoiceStatus(msg)
+          if (done < total) {
+            setRenderProgress({ done, total, msg })
+          }
+        },
+        () => playbackRef.current.sessionToken !== token
+      )
+
+      setRenderProgress(null)
+      if (!ok || playbackRef.current.sessionToken !== token) return
+    } catch (err) {
+      setRenderProgress(null)
+      console.warn('Edge TTS pre-render failed, proceeding with fallback:', err)
+    }
+
     playbackRef.current.sceneStartedAt = performance.now()
     isPlayingRef.current = true
     setIsPlaying(true)
     setCameraMode('director')
     void playBeat(0, token)
-  }, [getEngine, playBeat, stopScene])
+  }, [buildPreRenderQueue, getEngine, playBeat, stopScene])
 
   const handleJumpToBeat = useCallback(
     (targetIdx: number) => {
@@ -590,7 +625,7 @@ export default function SundayVisitNeuralPage() {
     renderer.toneMapping = THREE.ACESFilmicToneMapping
     renderer.toneMappingExposure = 1.08
     renderer.shadowMap.enabled = true
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    renderer.shadowMap.type = THREE.PCFShadowMap
 
     host.innerHTML = ''
     host.appendChild(renderer.domElement)
@@ -753,10 +788,9 @@ export default function SundayVisitNeuralPage() {
         }
 
         if (!pb.inPause) {
-          // Lock viseme sampling directly to WebAudio hardware clock for exact neural lip-sync
           const lineElapsed =
-            pb.clockMode === 'audio' && neuralRef.current
-              ? Math.max(0, neuralRef.current.getCurrentAudioTime() - pb.audioStartTime)
+            pb.clockMode === 'audio' && voiceEngineRef.current
+              ? Math.max(0, voiceEngineRef.current.getCurrentAudioTime() - pb.audioStartTime)
               : (now - pb.lineStartedAt) / 1000 + pb.timeOffset
 
           const sampled = sampleTimelinePose(pb.timeline, lineElapsed)
@@ -890,7 +924,7 @@ export default function SundayVisitNeuralPage() {
       cancelAnimationFrame(rafId)
       window.removeEventListener('resize', handleResize)
       stopScene()
-      neuralRef.current?.dispose()
+      voiceEngineRef.current?.dispose()
       controls.dispose()
       auntie.dispose()
       alex.dispose()
@@ -930,7 +964,77 @@ export default function SundayVisitNeuralPage() {
         style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', zIndex: 1 }}
       />
 
-      {/* Top Subtitle & Kokoro Status HUD */}
+      {/* Quick Pre-Render Overlay (~2-3s once, 0s on cached replays) */}
+      {renderProgress && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 50,
+            backgroundColor: 'rgba(11, 16, 27, 0.65)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <div
+            style={{
+              width: 'min(400px, 90vw)',
+              backgroundColor: 'rgba(15, 23, 42, 0.96)',
+              border: '1px solid rgba(255, 255, 255, 0.16)',
+              borderRadius: '16px',
+              padding: '20px 24px',
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ fontSize: '15px', fontWeight: 700, color: '#fbbf24' }}>
+              Generating Episode Voices
+            </div>
+            <div style={{ fontSize: '13px', color: '#cbd5e1' }}>{renderProgress.msg}</div>
+            <div
+              style={{
+                width: '100%',
+                height: '8px',
+                borderRadius: '999px',
+                backgroundColor: '#1e293b',
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: `${Math.round((renderProgress.done / Math.max(1, renderProgress.total)) * 100)}%`,
+                  height: '100%',
+                  backgroundColor: '#f59e0b',
+                  transition: 'width 0.15s ease',
+                }}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={stopScene}
+              style={{
+                alignSelf: 'center',
+                backgroundColor: 'rgba(220, 38, 38, 0.85)',
+                color: '#f8fafc',
+                border: 'none',
+                borderRadius: '999px',
+                padding: '6px 16px',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Top Subtitle & Status HUD */}
       <div
         style={{
           position: 'fixed',
@@ -986,7 +1090,7 @@ export default function SundayVisitNeuralPage() {
         </div>
       </div>
 
-      {/* Kokoro Neural Voice Casting Panel */}
+      {/* Edge Neural Voice Casting Panel */}
       {showVoicePanel && (
         <div
           style={{
@@ -1006,8 +1110,32 @@ export default function SundayVisitNeuralPage() {
             gap: '8px',
           }}
         >
-          <div style={{ fontSize: '12px', color: '#94a3b8', fontWeight: 600 }}>
-            Kokoro Neural Voices (@met4citizen/headtts)
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              fontSize: '12px',
+              color: '#94a3b8',
+              fontWeight: 600,
+            }}
+          >
+            <span>Microsoft Edge Neural Voices (/api/tts)</span>
+            <button
+              type="button"
+              onClick={() => void handleClearCache()}
+              style={{
+                backgroundColor: 'rgba(239, 68, 68, 0.2)',
+                color: '#fca5a5',
+                border: 'none',
+                borderRadius: '6px',
+                padding: '3px 8px',
+                fontSize: '11px',
+                cursor: 'pointer',
+              }}
+            >
+              Clear Cache
+            </button>
           </div>
           {(['auntie', 'alex', 'maya'] as const).map((id) => (
             <div key={id} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1015,9 +1143,9 @@ export default function SundayVisitNeuralPage() {
                 {CAST_LIBRARY[id].name}
               </span>
               <select
-                value={kokoroCast[id]}
+                value={edgeCast[id]}
                 onChange={(e) =>
-                  setKokoroCast((prev) => ({ ...prev, [id]: e.target.value }))
+                  setEdgeCast((prev) => ({ ...prev, [id]: e.target.value }))
                 }
                 style={{
                   flex: 1,
@@ -1029,15 +1157,15 @@ export default function SundayVisitNeuralPage() {
                   fontSize: '12px',
                 }}
               >
-                {KOKORO_VOICES.map((v) => (
+                {EDGE_VOICES.map((v) => (
                   <option key={v.id} value={v.id}>
-                    {v.label} ({v.id})
+                    {v.label}
                   </option>
                 ))}
               </select>
               <button
                 type="button"
-                onClick={() => void testKokoroVoice(id)}
+                onClick={() => void testEdgeVoice(id)}
                 style={{
                   backgroundColor: 'rgba(245, 158, 11, 0.22)',
                   color: '#fbbf24',
@@ -1141,7 +1269,7 @@ export default function SundayVisitNeuralPage() {
               color: showVoicePanel ? '#38bdf8' : '#cbd5e1',
             }}
           >
-            Kokoro Voices
+            Voices
           </button>
         </div>
 
@@ -1166,7 +1294,8 @@ export default function SundayVisitNeuralPage() {
 
           <button
             type="button"
-            onClick={handleStart}
+            onClick={() => void handleStart()}
+            disabled={Boolean(renderProgress)}
             style={{
               backgroundColor: '#f59e0b',
               color: '#070b14',
@@ -1175,7 +1304,7 @@ export default function SundayVisitNeuralPage() {
               padding: '11px 28px',
               borderRadius: '999px',
               border: 'none',
-              cursor: 'pointer',
+              cursor: renderProgress ? 'wait' : 'pointer',
               boxShadow: '0 8px 24px rgba(245, 158, 11, 0.35)',
             }}
           >

@@ -5,25 +5,25 @@ import { VisemeKey } from './types'
 export interface KokoroVoiceOption {
   id: string
   label: string
-  language: 'en-us' | 'en-gb'
+  accent: 'US' | 'UK'
   gender: 'male' | 'female'
 }
 
 export const KOKORO_VOICES: KokoroVoiceOption[] = [
-  { id: 'bf_emma', label: 'Emma (British Female)', language: 'en-gb', gender: 'female' },
-  { id: 'bf_isabella', label: 'Isabella (British Female)', language: 'en-gb', gender: 'female' },
-  { id: 'bf_alice', label: 'Alice (British Female)', language: 'en-gb', gender: 'female' },
-  { id: 'bf_lily', label: 'Lily (British Female)', language: 'en-gb', gender: 'female' },
-  { id: 'af_bella', label: 'Bella (US Female)', language: 'en-us', gender: 'female' },
-  { id: 'af_heart', label: 'Heart (US Female)', language: 'en-us', gender: 'female' },
-  { id: 'af_sarah', label: 'Sarah (US Female)', language: 'en-us', gender: 'female' },
-  { id: 'af_nova', label: 'Nova (US Female)', language: 'en-us', gender: 'female' },
-  { id: 'am_michael', label: 'Michael (US Male)', language: 'en-us', gender: 'male' },
-  { id: 'am_fenrir', label: 'Fenrir (US Male)', language: 'en-us', gender: 'male' },
-  { id: 'am_adam', label: 'Adam (US Male)', language: 'en-us', gender: 'male' },
-  { id: 'am_eric', label: 'Eric (US Male)', language: 'en-us', gender: 'male' },
-  { id: 'bm_george', label: 'George (British Male)', language: 'en-gb', gender: 'male' },
-  { id: 'bm_daniel', label: 'Daniel (British Male)', language: 'en-gb', gender: 'male' },
+  { id: 'bf_emma', label: 'Emma (British Female)', accent: 'UK', gender: 'female' },
+  { id: 'bf_isabella', label: 'Isabella (British Female)', accent: 'UK', gender: 'female' },
+  { id: 'bf_alice', label: 'Alice (British Female)', accent: 'UK', gender: 'female' },
+  { id: 'bf_lily', label: 'Lily (British Female)', accent: 'UK', gender: 'female' },
+  { id: 'af_bella', label: 'Bella (US Female)', accent: 'US', gender: 'female' },
+  { id: 'af_heart', label: 'Heart (US Female)', accent: 'US', gender: 'female' },
+  { id: 'af_sarah', label: 'Sarah (US Female)', accent: 'US', gender: 'female' },
+  { id: 'af_nova', label: 'Nova (US Female)', accent: 'US', gender: 'female' },
+  { id: 'am_michael', label: 'Michael (US Male)', accent: 'US', gender: 'male' },
+  { id: 'am_fenrir', label: 'Fenrir (US Male)', accent: 'US', gender: 'male' },
+  { id: 'am_adam', label: 'Adam (US Male)', accent: 'US', gender: 'male' },
+  { id: 'am_eric', label: 'Eric (US Male)', accent: 'US', gender: 'male' },
+  { id: 'bm_george', label: 'George (British Male)', accent: 'UK', gender: 'male' },
+  { id: 'bm_daniel', label: 'Daniel (British Male)', accent: 'UK', gender: 'male' },
 ]
 
 export const DEFAULT_KOKORO_CAST: Record<string, string> = {
@@ -38,9 +38,6 @@ export interface NeuralClip {
   words: string[]
 }
 
-/**
- * Maps HeadTTS's 15 Oculus viseme codes directly onto the studio's VisemeKey poses.
- */
 function mapOculusViseme(oculus: string): { key: VisemeKey; isVowel: boolean } {
   switch (oculus) {
     case 'aa':
@@ -75,7 +72,8 @@ function buildTimelineFromHeadTTS(
   fallbackText: string,
   durationSec: number
 ): BuiltLineTimeline {
-  const words = data.words && data.words.length > 0 ? data.words : fallbackText.split(/\s+/).filter(Boolean)
+  const words =
+    data.words && data.words.length > 0 ? data.words : fallbackText.split(/\s+/).filter(Boolean)
   const wtimesSec = (data.wtimes ?? []).map((ms) => ms / 1000)
 
   if (!data.visemes || !data.vtimes || data.visemes.length === 0) {
@@ -91,7 +89,6 @@ function buildTimelineFromHeadTTS(
     const endSec = Math.max(startSec + 0.02, startSec + durMs / 1000)
     const mapped = mapOculusViseme(data.visemes[i])
 
-    // Match viseme timestamp to the active word index
     let wordIdx = 0
     for (let w = 0; w < wtimesSec.length; w++) {
       if (startSec >= wtimesSec[w] - 0.02) {
@@ -172,14 +169,14 @@ export class NeuralVoiceEngine {
 
       const tts = new HeadTTS({
         endpoints: ['webgpu', 'wasm'],
-        languages: ['en-us', 'en-gb'],
+        languages: ['en-us'], // HeadTTS only ships en-us (used for both US & UK voices)
         voices: Array.from(new Set(preloadVoices)),
         audioCtx,
-        // Use official v1.4 worker + dictionary CDN so Next.js bundler needs zero extra config
         workerModule:
           'https://cdn.jsdelivr.net/npm/@met4citizen/headtts@1.4/modules/worker-tts.mjs',
         dictionaryURL:
           'https://cdn.jsdelivr.net/npm/@met4citizen/headtts@1.4/dictionaries/',
+        defaultLanguage: 'en-us',
         defaultAudioEncoding: 'wav',
       })
 
@@ -203,9 +200,6 @@ export class NeuralVoiceEngine {
     }
   }
 
-  /**
-   * Serializes synthesis calls (HeadTTS uses shared voice setup state) and caches clips.
-   */
   public synthesize(text: string, voiceId: string, speed = 1.0): Promise<NeuralClip> {
     const cacheKey = `${voiceId}|${speed.toFixed(2)}|${text}`
     const cached = this.cache.get(cacheKey)
@@ -220,20 +214,21 @@ export class NeuralVoiceEngine {
       }
 
       const ctx = this.getAudioContext()
-      const lang: 'en-us' | 'en-gb' = voiceId.startsWith('b') ? 'en-gb' : 'en-us'
 
       this.headtts.setup({
         voice: voiceId,
-        language: lang,
+        language: 'en-us',
         speed,
         audioEncoding: 'wav',
       })
 
       const messages: HeadTTSMessage[] = await this.headtts.synthesize({ input: text })
+      const errorMsg = messages.find((m) => m.type === 'error')
       const audioMsgs = messages.filter((m) => m.type === 'audio')
 
       if (audioMsgs.length === 0) {
-        throw new Error('HeadTTS returned no audio frames')
+        const detail = errorMsg ? JSON.stringify(errorMsg.data) : 'no audio frames'
+        throw new Error(`HeadTTS synthesis error: ${detail}`)
       }
 
       const buffers: AudioBuffer[] = []
