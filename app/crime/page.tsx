@@ -29,6 +29,12 @@ import {
 
 type CameraMode = 'director' | 'wide' | 'ricky' | 'miller' | 'vance'
 
+interface DramaBeat extends ScriptBeat {
+  preCue?: 'sigh' | 'sharpInhale'
+  pitchHz?: number
+  tensionLevel?: number // 0..1 drives subtle low-end ambience swell
+}
+
 interface ActorRuntimeState {
   x: number
   z: number
@@ -38,10 +44,10 @@ interface ActorRuntimeState {
   queue: BlockingWaypoint[]
 }
 
-const DEFAULT_CRIME_VOICES: Record<string, string> = {
-  miller: 'en-US-BrianNeural',
-  vance: 'en-US-AriaNeural',
-  ricky: 'en-US-GuyNeural',
+const DEFAULT_DRAMA_VOICES: Record<string, string> = {
+  miller: 'en-US-BrianMultilingualNeural',
+  vance: 'en-US-EmmaMultilingualNeural',
+  ricky: 'en-US-AndrewMultilingualNeural',
 }
 
 const INITIAL_ACTOR_STATES: Record<string, Omit<ActorRuntimeState, 'queue'>> = {
@@ -50,243 +56,270 @@ const INITIAL_ACTOR_STATES: Record<string, Omit<ActorRuntimeState, 'queue'>> = {
   vance: { x: 0.35, z: -1.18, yaw: -0.45, posture: 'standing', visible: true },
 }
 
-const ESPRESSO_HEIST_SCRIPT: ScriptBeat[] = [
+const THREE_FOURTEEN_SCRIPT: DramaBeat[] = [
+  {
+    speakerId: 'miller',
+    emotion: 'earnest',
+    text: 'Three fourteen A.M., Harbor Avenue. A twenty-two-year-old paramedic finishes a double shift, crosses the street, and gets left bleeding on the asphalt.',
+    pauseAfter: 0.65,
+    cameraHint: 'speaker',
+    actions: { miller: 'leanIn', ricky: 'idle', vance: 'crossedArms' },
+    listenerEmotions: { ricky: 'deadpan', vance: 'earnest' },
+    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
+    voiceOverride: { rate: 0.91 },
+    pitchHz: -8,
+    tensionLevel: 0.25,
+  },
   {
     speakerId: 'miller',
     emotion: 'deadpan',
-    text: 'Ricky. Tell me one more time how a four-hundred-pound Italian espresso machine ended up in the back of your Honda Civic.',
-    pauseAfter: 0.35,
-    cameraHint: 'speaker',
-    actions: { miller: 'talkingCalm', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'earnest', vance: 'deadpan' },
+    text: 'Three minutes earlier, your car turns off Dockside. And at three eleven, that camera catches you walking away from the lot in that red jacket.',
+    pauseAfter: 0.7,
+    cameraHint: 'twoShot',
+    actions: { miller: 'pointTo', ricky: 'idle', vance: 'crossedArms' },
+    listenerEmotions: { ricky: 'earnest', vance: 'earnest' },
     gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
+    voiceOverride: { rate: 0.92 },
+    pitchHz: -8,
+    tensionLevel: 0.35,
   },
   {
     speakerId: 'ricky',
     emotion: 'earnest',
-    text: 'First of all, it is a 2014 Accord. Civic is a very different lifestyle. Second of all, I found it.',
-    pauseAfter: 0.35,
+    text: 'I already gave you my statement, Detective. I was driving home from the east side. Rain came down hard, I clipped something near the curb, I panicked, and I kept going.',
+    pauseAfter: 0.55,
     cameraHint: 'speaker',
     actions: { ricky: 'talkingCalm', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'deadpan', vance: 'amused' },
+    listenerEmotions: { miller: 'deadpan', vance: 'intrigued' },
     gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-  },
-  {
-    speakerId: 'vance',
-    emotion: 'deadpan',
-    text: 'You found it. Inside a locked coffee shop. At three in the morning. Through a broken window.',
-    pauseAfter: 0.38,
-    cameraHint: 'speaker',
-    actions: { vance: 'talkingCalm', ricky: 'idle', miller: 'sipTea' },
-    listenerEmotions: { ricky: 'earnest', miller: 'deadpan' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
+    voiceOverride: { rate: 0.96 },
+    pitchHz: -3,
+    preCue: 'sigh',
+    tensionLevel: 0.35,
   },
   {
     speakerId: 'ricky',
-    emotion: 'passionate',
-    text: 'It looked abandoned! The chairs were upside down on the tables, Detective. That is universal body language for we are closing forever, take what you need.',
-    pauseAfter: 0.4,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingEmphatic', miller: 'rubTemples', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'deadpan', vance: 'deadpan' },
-    gazeTargets: { ricky: 'vance', miller: 'ricky', vance: 'ricky' },
-  },
-  {
-    speakerId: 'miller',
     emotion: 'deadpan',
-    text: 'They were mopping the floor, Ricky.',
-    pauseAfter: 0.42,
-    cameraHint: 'twoShot',
-    actions: { miller: 'idle', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'intrigued', vance: 'amused' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-  },
-  {
-    speakerId: 'ricky',
-    emotion: 'intrigued',
-    text: 'At three A.M.? Who mops that late? Frankly, I think we should be investigating their labor practices.',
-    pauseAfter: 0.36,
+    text: 'Charge me, read me my rights, whatever you have to do. Just stop dragging this out.',
+    pauseAfter: 0.65,
     cameraHint: 'speaker',
-    actions: { ricky: 'shrug', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'deadpan', vance: 'amused' },
+    actions: { ricky: 'idle', miller: 'idle', vance: 'idle' },
+    listenerEmotions: { miller: 'intrigued', vance: 'earnest' },
     gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
+    voiceOverride: { rate: 0.94 },
+    pitchHz: -5,
+    tensionLevel: 0.4,
   },
   {
     speakerId: 'vance',
-    emotion: 'amused',
-    text: 'Before we call the Department of Labor, explain this security photo on the table. A man in a red satin jacket carrying a commercial espresso machine out the side door.',
-    pauseAfter: 0.42,
+    emotion: 'earnest',
+    text: 'That is a very neat confession, Ricky. Almost rehearsed. One problem—it did not rain last night. Not a single drop between midnight and sunrise.',
+    pauseAfter: 0.65,
     cameraHint: 'wide',
-    actions: { vance: 'pointTo', ricky: 'idle', miller: 'idle' },
-    listenerEmotions: { ricky: 'warm', miller: 'deadpan' },
+    actions: { vance: 'talkingCalm', ricky: 'idle', miller: 'idle' },
+    listenerEmotions: { ricky: 'guilty', miller: 'deadpan' },
     gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
     waypoints: {
-      vance: [{ x: -0.15, z: -1.1, yaw: -0.58, posture: 'standing', speed: 0.95 }],
+      vance: [{ x: -0.15, z: -1.1, yaw: -0.58, posture: 'standing', speed: 0.85 }],
     },
-  },
-  {
-    speakerId: 'ricky',
-    emotion: 'warm',
-    text: 'Could be anybody. Very handsome silhouette, obviously, great posture, terrible lighting.',
-    pauseAfter: 0.38,
-    cameraHint: 'speaker',
-    actions: { ricky: 'shrug', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'deadpan', vance: 'deadpan' },
-    gazeTargets: { ricky: 'vance', miller: 'ricky', vance: 'ricky' },
-  },
-  {
-    speakerId: 'miller',
-    emotion: 'deadpan',
-    text: 'The back of the jacket says RICKY in four-inch gold letters. Underneath a picture of a bowling pin.',
-    pauseAfter: 0.42,
-    cameraHint: 'twoShot',
-    actions: { miller: 'talkingCalm', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'earnest', vance: 'amused' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-  },
-  {
-    speakerId: 'ricky',
-    emotion: 'earnest',
-    text: 'Ricky is a vintage streetwear brand! It is huge in Milan. Very exclusive. You probably have not heard of it.',
-    pauseAfter: 0.36,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingCalm', miller: 'rubTemples', vance: 'idle' },
-    listenerEmotions: { miller: 'deadpan', vance: 'amused' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-  },
-  {
-    speakerId: 'vance',
-    emotion: 'amused',
-    text: 'And Strike Force Lanes, Tuesday Night League—is that also Milan?',
-    pauseAfter: 0.42,
-    cameraHint: 'speaker',
-    actions: { vance: 'talkingCalm', ricky: 'idle', miller: 'sipTea' },
-    listenerEmotions: { ricky: 'guilty', miller: 'amused' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
+    voiceOverride: { rate: 0.94 },
+    pitchHz: -4,
+    tensionLevel: 0.55,
   },
   {
     speakerId: 'ricky',
     emotion: 'guilty',
-    text: 'It is a collaboration. Limited drop.',
+    text: 'Mist, fog, whatever—it was dark out there, my windshield was fogged up.',
     pauseAfter: 0.45,
     cameraHint: 'speaker',
-    actions: { ricky: 'idle', miller: 'idle', vance: 'crossedArms' },
+    actions: { ricky: 'talkingCalm', miller: 'idle', vance: 'crossedArms' },
     listenerEmotions: { miller: 'deadpan', vance: 'deadpan' },
     gazeTargets: { ricky: 'vance', miller: 'ricky', vance: 'ricky' },
+    voiceOverride: { rate: 1.03 },
+    pitchHz: 2,
+    tensionLevel: 0.58,
   },
   {
     speakerId: 'miller',
     emotion: 'earnest',
-    text: 'Look, we also pulled the cafe’s Yelp page. At three-eighteen A.M., user RickyTwoTimes left a four-star review.',
-    pauseAfter: 0.32,
+    text: 'And your seat was pushed all the way forward, Ricky. You are six feet tall. Forensics had to slide the seat back four inches just to get behind the wheel.',
+    pauseAfter: 0.7,
     cameraHint: 'speaker',
-    actions: { miller: 'talkingCalm', ricky: 'idle', vance: 'idle' },
-    listenerEmotions: { ricky: 'shocked', vance: 'amused' },
+    actions: { miller: 'leanIn', ricky: 'idle', vance: 'crossedArms' },
+    listenerEmotions: { ricky: 'shocked', vance: 'earnest' },
     gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
+    voiceOverride: { rate: 0.9 },
+    pitchHz: -9,
+    preCue: 'sigh',
+    tensionLevel: 0.68,
   },
   {
     speakerId: 'vance',
-    emotion: 'amused',
-    text: 'Great atmosphere, smooth tile floors, espresso machine was way heavier than advertised. Knocking off one star because my lower back hurts.',
-    pauseAfter: 0.5,
-    cameraHint: 'wide',
-    actions: { vance: 'talkingCalm', ricky: 'idle', miller: 'idle' },
-    listenerEmotions: { ricky: 'passionate', miller: 'deadpan' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-  },
-  {
-    speakerId: 'ricky',
-    emotion: 'passionate',
-    text: 'Honest consumer feedback keeps small businesses accountable! That is it, I am walking out—you have to let me go if I do not consent to the vibe!',
-    pauseAfter: 0.28,
-    cameraHint: 'wide',
-    actions: { ricky: 'talkingEmphatic', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'deadpan', vance: 'deadpan' },
-    gazeTargets: { ricky: 'doorway', miller: 'ricky', vance: 'ricky' },
-    // Tease exit: Ricky stands up, walks around front of table toward steel door
-    waypoints: {
-      ricky: [
-        { x: -0.92, z: 0.24, yaw: 0.35, posture: 'standing', speed: 1.1 },
-        { x: 0.72, z: 0.44, yaw: 1.45, posture: 'standing', speed: 1.25 },
-      ],
-    },
-  },
-  {
-    speakerId: 'vance',
-    emotion: 'deadpan',
-    text: 'Ricky. That steel door only opens from the outside. Also, you left your driver’s license on the counter next to the tip jar.',
-    pauseAfter: 0.8,
-    cameraHint: 'wide',
-    actions: { vance: 'pointTo', ricky: 'idle', miller: 'sipTea' },
-    listenerEmotions: { ricky: 'guilty', miller: 'amused' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    // Vance walks cleanly behind Miller's chair to block the exit; Ricky trudges back to his seat
-    waypoints: {
-      vance: [
-        { x: 1.56, z: -0.95, yaw: 0.9, posture: 'standing', speed: 1.4 },
-        { x: 1.62, z: 0.12, yaw: -1.35, posture: 'standing', speed: 1.35 },
-      ],
-      ricky: [
-        { x: -0.92, z: 0.24, yaw: -1.4, posture: 'standing', speed: 0.95 },
-        { x: -1.0, z: -0.34, yaw: 1.12, posture: 'sitting', speed: 0.9 },
-      ],
-    },
-  },
-  {
-    speakerId: 'ricky',
-    emotion: 'guilty',
-    text: 'Did I at least tip?',
-    pauseAfter: 0.36,
+    emotion: 'earnest',
+    text: 'And we pulled your phone records. At three oh-six—eight minutes before the crash—your cell pinged a tower twelve miles north, at your apartment. Then at three sixteen, you received a forty-second call from your brother Marco.',
+    pauseAfter: 0.6,
     cameraHint: 'speaker',
-    actions: { ricky: 'idle', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'deadpan', vance: 'amused' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-  },
-  {
-    speakerId: 'miller',
-    emotion: 'deadpan',
-    text: 'Three dollars and a coupon for free bowling shoe rental.',
-    pauseAfter: 0.48,
-    cameraHint: 'twoShot',
-    actions: { miller: 'talkingCalm', ricky: 'rubTemples', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'guilty', vance: 'amused' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-  },
-  {
-    speakerId: 'vance',
-    emotion: 'warm',
-    text: 'I am going to grab the second camera angle—the one where you paused halfway through the robbery to steam yourself an oat-milk latte. Back in two.',
-    pauseAfter: 0.75,
-    cameraHint: 'doorway',
-    actions: { vance: 'talkingCalm', ricky: 'idle', miller: 'idle' },
-    listenerEmotions: { ricky: 'shocked', miller: 'amused' },
-    gazeTargets: { vance: 'doorway', ricky: 'doorway', miller: 'doorway' },
-    // Vance walks cleanly through the heavy steel doorway and vanishes out of the room
-    waypoints: {
-      vance: [
-        { x: 2.95, z: -0.05, yaw: 1.55, posture: 'standing', speed: 1.25, hideOnArrive: true },
-      ],
-    },
+    actions: { vance: 'talkingEmphatic', ricky: 'rubTemples', miller: 'idle' },
+    listenerEmotions: { ricky: 'guilty', miller: 'earnest' },
+    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
+    voiceOverride: { rate: 0.95 },
+    pitchHz: -3,
+    tensionLevel: 0.78,
   },
   {
     speakerId: 'ricky',
-    emotion: 'passionate',
-    text: 'Wait—tell her it was almond milk! I am lactose intolerant, I have a reputation in this neighborhood!',
+    emotion: 'angry',
+    text: 'Leave Marco out of this! He is nineteen years old, he was not even near that street!',
     pauseAfter: 0.42,
     cameraHint: 'speaker',
-    actions: { ricky: 'handsUp', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'deadpan' },
-    gazeTargets: { ricky: 'doorway', miller: 'ricky' },
+    actions: { ricky: 'talkingEmphatic', miller: 'idle', vance: 'idle' },
+    listenerEmotions: { miller: 'deadpan', vance: 'earnest' },
+    gazeTargets: { ricky: 'vance', miller: 'ricky', vance: 'ricky' },
+    voiceOverride: { rate: 1.06 },
+    pitchHz: 6,
+    preCue: 'sharpInhale',
+    tensionLevel: 0.85,
   },
   {
     speakerId: 'miller',
-    emotion: 'deadpan',
-    text: 'I will make sure the district attorney gets the milk right, Ricky.',
+    emotion: 'earnest',
+    text: 'You drove down there in a cab, Ricky. You wiped down the steering wheel, put your own jacket on in front of the dock camera, and walked in here hoping we would close the file before anyone looked at him.',
+    pauseAfter: 0.6,
+    cameraHint: 'twoShot',
+    actions: { miller: 'talkingCalm', ricky: 'idle', vance: 'crossedArms' },
+    listenerEmotions: { ricky: 'guilty', vance: 'earnest' },
+    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
+    voiceOverride: { rate: 0.91 },
+    pitchHz: -8,
+    tensionLevel: 0.88,
+  },
+  {
+    speakerId: 'ricky',
+    emotion: 'angry',
+    text: 'This conversation is over. I want a lawyer. I am not sitting here while you invent a story about my brother.',
+    pauseAfter: 0.35,
+    cameraHint: 'wide',
+    actions: { ricky: 'talkingEmphatic', miller: 'idle', vance: 'idle' },
+    listenerEmotions: { miller: 'deadpan', vance: 'earnest' },
+    gazeTargets: { ricky: 'doorway', miller: 'ricky', vance: 'ricky' },
+    waypoints: {
+      ricky: [
+        { x: -0.92, z: 0.24, yaw: 0.35, posture: 'standing', speed: 1.05 },
+        { x: 0.65, z: 0.42, yaw: 1.4, posture: 'standing', speed: 1.15 },
+      ],
+    },
+    voiceOverride: { rate: 1.02 },
+    pitchHz: 4,
+    tensionLevel: 0.92,
+  },
+  {
+    speakerId: 'vance',
+    emotion: 'earnest',
+    text: 'Sit down, Ricky. You are not under arrest for the crash—you are about to be arrested for felony obstruction. And there is something your brother did not tell you.',
+    pauseAfter: 0.7,
+    cameraHint: 'wide',
+    actions: { vance: 'pointTo', ricky: 'idle', miller: 'idle' },
+    listenerEmotions: { ricky: 'shocked', miller: 'earnest' },
+    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
+    waypoints: {
+      vance: [
+        { x: 1.54, z: -0.95, yaw: 0.9, posture: 'standing', speed: 1.25 },
+        { x: 1.58, z: 0.12, yaw: -1.35, posture: 'standing', speed: 1.2 },
+      ],
+      ricky: [
+        { x: -0.92, z: 0.24, yaw: -1.4, posture: 'standing', speed: 0.9 },
+        { x: -1.0, z: -0.34, yaw: 1.12, posture: 'sitting', speed: 0.88 },
+      ],
+    },
+    voiceOverride: { rate: 0.94 },
+    pitchHz: -4,
+    tensionLevel: 0.95,
+  },
+  {
+    speakerId: 'ricky',
+    emotion: 'shocked',
+    text: 'What are you talking about? Is the paramedic... did she make it?',
+    pauseAfter: 0.5,
+    cameraHint: 'speaker',
+    actions: { ricky: 'leanIn', miller: 'idle', vance: 'crossedArms' },
+    listenerEmotions: { miller: 'earnest', vance: 'earnest' },
+    gazeTargets: { ricky: 'vance', miller: 'ricky', vance: 'ricky' },
+    voiceOverride: { rate: 0.96 },
+    pitchHz: 2,
+    preCue: 'sharpInhale',
+    tensionLevel: 0.95,
+  },
+  {
+    speakerId: 'miller',
+    emotion: 'earnest',
+    text: 'She came out of surgery twenty minutes ago. She is going to live. And she remembered the driver stepping out of the car for three seconds before he ran—a terrified kid with a scar over his left eyebrow.',
     pauseAfter: 0.8,
     cameraHint: 'twoShot',
-    actions: { miller: 'sipTea', ricky: 'rubTemples', vance: 'idle' },
-    listenerEmotions: { ricky: 'guilty' },
+    actions: { miller: 'leanIn', ricky: 'rubTemples', vance: 'idle' },
+    listenerEmotions: { ricky: 'moved', vance: 'earnest' },
+    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
+    voiceOverride: { rate: 0.88 },
+    pitchHz: -10,
+    tensionLevel: 1.0,
+  },
+  {
+    speakerId: 'vance',
+    emotion: 'deadpan',
+    text: 'A patrol unit is already parked outside Marco’s building waiting on my call. If we kick his door in right now, he goes down for aggravated flight. If you call him and tell him to walk out peacefully, the prosecutor hears he surrendered.',
+    pauseAfter: 0.65,
+    cameraHint: 'doorway',
+    actions: { vance: 'talkingCalm', ricky: 'rubTemples', miller: 'idle' },
+    listenerEmotions: { ricky: 'guilty', miller: 'earnest' },
+    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
+    voiceOverride: { rate: 0.93 },
+    pitchHz: -5,
+    tensionLevel: 1.0,
+  },
+  {
+    speakerId: 'vance',
+    emotion: 'deadpan',
+    text: 'I am going to the hallway to make that call in sixty seconds. Decide what kind of brother you want to be.',
+    pauseAfter: 0.9,
+    cameraHint: 'doorway',
+    actions: { vance: 'idle', ricky: 'rubTemples', miller: 'idle' },
+    listenerEmotions: { ricky: 'moved', miller: 'earnest' },
+    gazeTargets: { vance: 'doorway', ricky: 'doorway', miller: 'doorway' },
+    waypoints: {
+      vance: [
+        { x: 2.95, z: -0.05, yaw: 1.55, posture: 'standing', speed: 1.15, hideOnArrive: true },
+      ],
+    },
+    voiceOverride: { rate: 0.92 },
+    pitchHz: -6,
+    tensionLevel: 0.92,
+  },
+  {
+    speakerId: 'miller',
+    emotion: 'earnest',
+    text: 'You cannot take this weight for him, Ricky. Tell me where he is before she dials.',
+    pauseAfter: 0.85,
+    cameraHint: 'twoShot',
+    actions: { miller: 'leanIn', ricky: 'rubTemples', vance: 'idle' },
+    listenerEmotions: { ricky: 'moved' },
     gazeTargets: { miller: 'ricky', ricky: 'miller' },
+    voiceOverride: { rate: 0.87 },
+    pitchHz: -10,
+    preCue: 'sigh',
+    tensionLevel: 0.85,
+  },
+  {
+    speakerId: 'ricky',
+    emotion: 'moved',
+    text: 'Stop her. Please... tell her to wait. Give me my phone. I will bring him in myself.',
+    pauseAfter: 1.2,
+    cameraHint: 'speaker',
+    actions: { ricky: 'talkingCalm', miller: 'idle', vance: 'idle' },
+    listenerEmotions: { miller: 'earnest' },
+    gazeTargets: { ricky: 'miller', miller: 'ricky' },
+    voiceOverride: { rate: 0.86 },
+    pitchHz: -6,
+    preCue: 'sigh',
+    tensionLevel: 0.5,
   },
 ]
 
@@ -309,10 +342,78 @@ function lerpAngle(a: number, b: number, t: number): number {
   return a + diff * t
 }
 
-export default function CrimeComedyPage() {
+/**
+ * Generates subtle dark interrogation room tone + low thriller sub-drone
+ * routed into the master WebAudio output so dialogue never sits in sterile silence.
+ */
+class InterrogationAmbience {
+  private oscLow: OscillatorNode | null = null
+  private oscHum: OscillatorNode | null = null
+  private droneGain: GainNode | null = null
+  private active = false
+
+  public start(ctx: AudioContext, destination: AudioNode): void {
+    if (this.active) return
+    this.active = true
+
+    const droneGain = ctx.createGain()
+    droneGain.gain.setValueAtTime(0.0001, ctx.currentTime)
+    droneGain.gain.exponentialRampToValueAtTime(0.045, ctx.currentTime + 1.2)
+
+    const filter = ctx.createBiquadFilter()
+    filter.type = 'lowpass'
+    filter.frequency.value = 140
+
+    const oscLow = ctx.createOscillator()
+    oscLow.type = 'sine'
+    oscLow.frequency.value = 55 // Low A1 brooding thriller undertone
+
+    const oscHum = ctx.createOscillator()
+    oscHum.type = 'triangle'
+    oscHum.frequency.value = 110.4 // Subtle beating harmonic
+
+    oscLow.connect(filter)
+    oscHum.connect(filter)
+    filter.connect(droneGain)
+    droneGain.connect(destination)
+
+    oscLow.start()
+    oscHum.start()
+
+    this.oscLow = oscLow
+    this.oscHum = oscHum
+    this.droneGain = droneGain
+  }
+
+  public setTension(ctx: AudioContext, level: number): void {
+    if (!this.active || !this.droneGain) return
+    const targetGain = 0.025 + THREE.MathUtils.clamp(level, 0, 1) * 0.055
+    this.droneGain.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.8)
+  }
+
+  public stop(ctx?: AudioContext | null): void {
+    if (!this.active) return
+    this.active = false
+    try {
+      if (this.droneGain && ctx) {
+        this.droneGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.2)
+      }
+      this.oscLow?.stop()
+      this.oscHum?.stop()
+    } catch {
+      // Ignore
+    }
+    this.oscLow = null
+    this.oscHum = null
+    this.droneGain = null
+  }
+}
+
+export default function CrimeDramaPage() {
   const canvasHostRef = useRef<HTMLDivElement | null>(null)
   const rigsRef = useRef<Record<string, ActorRig>>({})
   const voiceEngineRef = useRef<EdgeVoiceEngine | null>(null)
+  const ambienceRef = useRef<InterrogationAmbience>(new InterrogationAmbience())
 
   const [isPlaying, setIsPlaying] = useState(false)
   const [beatIndex, setBeatIndex] = useState(0)
@@ -320,15 +421,15 @@ export default function CrimeComedyPage() {
   const [displaySec, setDisplaySec] = useState(0)
   const [cameraMode, setCameraMode] = useState<CameraMode>('director')
   const [showVoicePanel, setShowVoicePanel] = useState(false)
-  const [edgeCast, setEdgeCast] = useState<Record<string, string>>(DEFAULT_CRIME_VOICES)
-  const [voiceStatus, setVoiceStatus] = useState<string>('Edge Neural TTS Ready')
+  const [edgeCast, setEdgeCast] = useState<Record<string, string>>(DEFAULT_DRAMA_VOICES)
+  const [voiceStatus, setVoiceStatus] = useState<string>('Multilingual Neural TTS Ready')
   const [renderProgress, setRenderProgress] = useState<{
     done: number
     total: number
     msg: string
   } | null>(null)
 
-  const edgeCastRef = useRef<Record<string, string>>(DEFAULT_CRIME_VOICES)
+  const edgeCastRef = useRef<Record<string, string>>(DEFAULT_DRAMA_VOICES)
   const isPlayingRef = useRef(false)
   const cameraModeRef = useRef<CameraMode>('director')
   const userDraggingCamRef = useRef(false)
@@ -354,7 +455,7 @@ export default function CrimeComedyPage() {
     sessionToken: number
   }>({
     beatIdx: 0,
-    timeline: buildLineTimeline(ESPRESSO_HEIST_SCRIPT[0].text),
+    timeline: buildLineTimeline(THREE_FOURTEEN_SCRIPT[0].text),
     clockMode: 'perf',
     audioStartTime: 0,
     lineStartedAt: 0,
@@ -394,6 +495,7 @@ export default function CrimeComedyPage() {
 
   const stopAudio = useCallback(() => {
     voiceEngineRef.current?.stop()
+    ambienceRef.current.stop(voiceEngineRef.current?.getAudioContext())
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel()
     }
@@ -413,11 +515,12 @@ export default function CrimeComedyPage() {
   }, [resetStage, stopAudio])
 
   const buildPreRenderQueue = useCallback((): EdgeRenderItem[] => {
-    return ESPRESSO_HEIST_SCRIPT.map((beat) => {
+    return THREE_FOURTEEN_SCRIPT.map((beat) => {
       const speakerBp = CAST_LIBRARY[beat.speakerId] ?? CAST_LIBRARY.miller
-      const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_CRIME_VOICES[beat.speakerId]
+      const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_DRAMA_VOICES[beat.speakerId]
       const rate = beat.voiceOverride?.rate ?? speakerBp.voice.rate
-      return { text: beat.text, voiceId, rate }
+      const pitchHz = beat.pitchHz ?? 0
+      return { text: beat.text, voiceId, rate, pitchHz, audioUrl: beat.audioUrl }
     })
   }, [])
 
@@ -425,18 +528,18 @@ export default function CrimeComedyPage() {
     async (actorId: string) => {
       stopAudio()
       const engine = getEngine()
-      const voiceId = edgeCastRef.current[actorId] ?? DEFAULT_CRIME_VOICES[actorId]
+      const voiceId = edgeCastRef.current[actorId] ?? DEFAULT_DRAMA_VOICES[actorId]
       const sample =
         actorId === 'miller'
-          ? 'They were mopping the floor, Ricky.'
+          ? 'You cannot take this weight for him, Ricky. Tell me where he is before she dials.'
           : actorId === 'vance'
-            ? 'Strike Force Lanes, Tuesday Night League—is that also Milan?'
-            : 'First of all, it is a 2014 Accord. Civic is a very different lifestyle.'
+            ? 'Not a single drop of rain fell between midnight and sunrise.'
+            : 'Leave Marco out of this. He is nineteen years old.'
 
       try {
         setVoiceStatus(`Testing ${CAST_LIBRARY[actorId].name}…`)
-        const clip = await engine.synthesize(sample, voiceId, CAST_LIBRARY[actorId].voice.rate)
-        setVoiceStatus('Edge Neural TTS Ready')
+        const clip = await engine.synthesize(sample, voiceId, 0.94, actorId === 'miller' ? -8 : -2)
+        setVoiceStatus('Multilingual Neural TTS Ready')
         engine.playClip(
           clip,
           () => undefined,
@@ -459,15 +562,16 @@ export default function CrimeComedyPage() {
   const playBeat = useCallback(
     async (idx: number, sessionToken: number) => {
       if (playbackRef.current.sessionToken !== sessionToken) return
-      if (idx >= ESPRESSO_HEIST_SCRIPT.length) {
+      if (idx >= THREE_FOURTEEN_SCRIPT.length) {
         stopScene()
         return
       }
 
-      const beat = ESPRESSO_HEIST_SCRIPT[idx]
+      const beat = THREE_FOURTEEN_SCRIPT[idx]
       const speakerBp = CAST_LIBRARY[beat.speakerId] ?? CAST_LIBRARY.miller
-      const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_CRIME_VOICES[beat.speakerId]
+      const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_DRAMA_VOICES[beat.speakerId]
       const rate = beat.voiceOverride?.rate ?? speakerBp.voice.rate
+      const pitchHz = beat.pitchHz ?? 0
 
       if (beat.waypoints) {
         Object.entries(beat.waypoints).forEach(([actorId, wps]) => {
@@ -484,6 +588,17 @@ export default function CrimeComedyPage() {
       lastWordRef.current = 0
       setActiveWordIdx(0)
 
+      const engine = getEngine()
+      const ctx = engine.getAudioContext()
+      ambienceRef.current.start(ctx, engine.getMasterOutputNode())
+      ambienceRef.current.setTension(ctx, beat.tensionLevel ?? 0.4)
+
+      if (beat.preCue) {
+        engine.playBreathCue(beat.preCue)
+        await new Promise((r) => setTimeout(r, beat.preCue === 'sigh' ? 380 : 180))
+        if (playbackRef.current.sessionToken !== sessionToken) return
+      }
+
       const advanceAfterPause = () => {
         if (playbackRef.current.sessionToken !== sessionToken) return
         playbackRef.current.inPause = true
@@ -494,13 +609,13 @@ export default function CrimeComedyPage() {
         }, beat.pauseAfter * 1000)
       }
 
-      const engine = getEngine()
-
       try {
-        let clip = engine.getMemoryCachedClip(beat.text, voiceId, rate)
+        let clip = engine.getMemoryCachedClip(beat.text, voiceId, rate, pitchHz, beat.audioUrl)
         if (!clip) {
-          setVoiceStatus(`Fetching ${speakerBp.name}…`)
-          clip = await engine.synthesize(beat.text, voiceId, rate)
+          setVoiceStatus(`Loading ${speakerBp.name}…`)
+          clip = beat.audioUrl
+            ? await engine.loadAudioUrl(beat.audioUrl, beat.text)
+            : await engine.synthesize(beat.text, voiceId, rate, pitchHz)
         }
         if (playbackRef.current.sessionToken !== sessionToken) return
 
@@ -590,13 +705,13 @@ export default function CrimeComedyPage() {
 
   const handleJumpToBeat = useCallback(
     (targetIdx: number) => {
-      const clamped = Math.max(0, Math.min(ESPRESSO_HEIST_SCRIPT.length - 1, targetIdx))
+      const clamped = Math.max(0, Math.min(THREE_FOURTEEN_SCRIPT.length - 1, targetIdx))
       stopAudio()
       getEngine().getAudioContext()
       resetStage()
 
       for (let i = 0; i < clamped; i++) {
-        const wpsMap = ESPRESSO_HEIST_SCRIPT[i].waypoints
+        const wpsMap = THREE_FOURTEEN_SCRIPT[i].waypoints
         if (!wpsMap) continue
         Object.entries(wpsMap).forEach(([actorId, wps]) => {
           const lastWp = wps[wps.length - 1]
@@ -634,10 +749,10 @@ export default function CrimeComedyPage() {
     const height = Math.max(320, host.clientHeight || window.innerHeight)
 
     const scene = new THREE.Scene()
-    scene.background = new THREE.Color(0x111722)
-    scene.fog = new THREE.FogExp2(0x111722, 0.045)
+    scene.background = new THREE.Color(0x0b1018)
+    scene.fog = new THREE.FogExp2(0x0b1018, 0.055)
 
-    const camera = new THREE.PerspectiveCamera(35, width / height, 0.1, 40)
+    const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 40)
     camera.position.set(0.05, 1.38, 2.85)
 
     const renderer = new THREE.WebGLRenderer({
@@ -647,7 +762,7 @@ export default function CrimeComedyPage() {
     renderer.setSize(width, height)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = 1.06
+    renderer.toneMappingExposure = 0.96 // Moodier dramatic contrast
     renderer.shadowMap.enabled = true
     renderer.shadowMap.type = THREE.PCFShadowMap
 
@@ -658,21 +773,21 @@ export default function CrimeComedyPage() {
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
     scene.environment = envTex
 
-    // Dramatic overhead interrogation light + cool noir fill from mirror wall
-    const overheadSpot = new THREE.PointLight(0xfff1d6, 4.8, 7.5, 1.4)
+    // Stark overhead interrogation pool + cold blue shadow fill
+    const overheadSpot = new THREE.PointLight(0xffebd2, 5.2, 7.2, 1.5)
     overheadSpot.position.set(0, 2.08, -0.35)
     overheadSpot.castShadow = true
     overheadSpot.shadow.mapSize.set(1024, 1024)
     overheadSpot.shadow.bias = -0.0005
     scene.add(overheadSpot)
 
-    const keyFill = new THREE.DirectionalLight(0xdbeafe, 1.35)
-    keyFill.position.set(1.8, 2.4, 2.8)
-    scene.add(keyFill)
+    const coldFill = new THREE.DirectionalLight(0x93c5fd, 0.95)
+    coldFill.position.set(1.8, 2.2, 2.8)
+    scene.add(coldFill)
 
-    const coolRim = new THREE.DirectionalLight(0x60a5fa, 0.9)
-    coolRim.position.set(-2.2, 2.0, -1.8)
-    scene.add(coolRim)
+    const steelRim = new THREE.DirectionalLight(0x3b82f6, 0.75)
+    steelRim.position.set(-2.2, 2.0, -1.8)
+    scene.add(steelRim)
 
     const interrogationSet = buildInterrogationSet(scene)
 
@@ -726,7 +841,7 @@ export default function CrimeComedyPage() {
       const dx = wp.x - st.x
       const dz = wp.z - st.z
       const dist = Math.hypot(dx, dz)
-      const speed = wp.speed ?? 1.2
+      const speed = wp.speed ?? 1.1
 
       if (dist > 0.018) {
         const step = Math.min(dist, speed * dt)
@@ -796,7 +911,7 @@ export default function CrimeComedyPage() {
       const t = now / 1000
 
       const pb = playbackRef.current
-      const activeBeat = ESPRESSO_HEIST_SCRIPT[pb.beatIdx] ?? ESPRESSO_HEIST_SCRIPT[0]
+      const activeBeat = THREE_FOURTEEN_SCRIPT[pb.beatIdx] ?? THREE_FOURTEEN_SCRIPT[0]
 
       const targetPoses: Record<string, typeof VISEME_POSES.sil> = {
         ricky: VISEME_POSES.sil,
@@ -828,7 +943,7 @@ export default function CrimeComedyPage() {
         }
       }
 
-      const nextBeat = ESPRESSO_HEIST_SCRIPT[pb.beatIdx + 1]
+      const nextBeat = THREE_FOURTEEN_SCRIPT[pb.beatIdx + 1]
       const speaker = activeBeat.speakerId
 
       ;(['ricky', 'miller', 'vance'] as const).forEach((id) => {
@@ -878,12 +993,13 @@ export default function CrimeComedyPage() {
         })
       })
 
-      // Crime-Drama Shot / Reverse-Shot Camera Director
+      // Thriller Camera Director (tighter framing as tension rises)
       if (!userDraggingCamRef.current) {
         const mode = cameraModeRef.current
         const rk = actorStatesRef.current.ricky
         const ml = actorStatesRef.current.miller
         const vn = actorStatesRef.current.vance
+        const tensionZoom = (activeBeat.tensionLevel ?? 0.3) * 0.14
 
         const headY = (st: ActorRuntimeState, hScale: number) =>
           (st.posture === 'sitting' ? 1.14 : 1.54) * hScale
@@ -892,40 +1008,40 @@ export default function CrimeComedyPage() {
           desiredCamPos.set(0.05, 1.4, 2.95)
           desiredCamTarget.set(0.05, 1.06, -0.42)
         } else if (mode === 'ricky') {
-          desiredCamPos.set(rk.x + 0.85, headY(rk, 0.99) + 0.08, rk.z + 1.02)
+          desiredCamPos.set(rk.x + 0.82, headY(rk, 0.99) + 0.06, rk.z + 0.96)
           desiredCamTarget.set(rk.x + 0.04, headY(rk, 0.99) - 0.02, rk.z)
         } else if (mode === 'miller') {
-          desiredCamPos.set(ml.x - 0.85, headY(ml, 1.03) + 0.08, ml.z + 1.02)
+          desiredCamPos.set(ml.x - 0.82, headY(ml, 1.03) + 0.06, ml.z + 0.96)
           desiredCamTarget.set(ml.x - 0.04, headY(ml, 1.03) - 0.02, ml.z)
         } else if (mode === 'vance') {
-          desiredCamPos.set(vn.x - 0.25, headY(vn, 0.96) + 0.06, vn.z + 1.35)
+          desiredCamPos.set(vn.x - 0.22, headY(vn, 0.96) + 0.05, vn.z + 1.3)
           desiredCamTarget.set(vn.x, headY(vn, 0.96) - 0.02, vn.z)
         } else {
           if (!isPlayingRef.current) {
-            desiredCamPos.set(0.05 + Math.sin(t * 0.22) * 0.14, 1.38, 2.85)
+            desiredCamPos.set(0.05 + Math.sin(t * 0.2) * 0.12, 1.38, 2.85)
             desiredCamTarget.set(0, 1.08, -0.45)
           } else if (activeBeat.cameraHint === 'wide') {
-            desiredCamPos.set(0.12, 1.42, 3.05)
+            desiredCamPos.set(0.12, 1.42, 3.0)
             desiredCamTarget.set(0.1, 1.08, -0.35)
           } else if (activeBeat.cameraHint === 'twoShot') {
-            desiredCamPos.set(0, 1.24, 1.95)
+            desiredCamPos.set(0, 1.22, 1.88 - tensionZoom)
             desiredCamTarget.set(0, 1.08, -0.35)
           } else if (activeBeat.cameraHint === 'doorway') {
             desiredCamPos.set(0.85, 1.4, 2.35)
             desiredCamTarget.set(1.75, 1.15, -0.15)
           } else if (speaker === 'ricky') {
-            desiredCamPos.set(rk.x + 0.92, headY(rk, 0.99) + 0.08, rk.z + 1.08)
-            desiredCamTarget.set(rk.x + 0.06, headY(rk, 0.99) - 0.02, rk.z)
+            desiredCamPos.set(rk.x + 0.88 - tensionZoom, headY(rk, 0.99) + 0.06, rk.z + 1.02 - tensionZoom)
+            desiredCamTarget.set(rk.x + 0.05, headY(rk, 0.99) - 0.02, rk.z)
           } else if (speaker === 'miller') {
-            desiredCamPos.set(ml.x - 0.92, headY(ml, 1.03) + 0.08, ml.z + 1.08)
-            desiredCamTarget.set(ml.x - 0.06, headY(ml, 1.03) - 0.02, ml.z)
+            desiredCamPos.set(ml.x - 0.88 + tensionZoom, headY(ml, 1.03) + 0.06, ml.z + 1.02 - tensionZoom)
+            desiredCamTarget.set(ml.x - 0.05, headY(ml, 1.03) - 0.02, ml.z)
           } else {
-            desiredCamPos.set(vn.x - 0.22, headY(vn, 0.96) + 0.06, vn.z + 1.45)
+            desiredCamPos.set(vn.x - 0.2, headY(vn, 0.96) + 0.05, vn.z + 1.38 - tensionZoom)
             desiredCamTarget.set(vn.x, headY(vn, 0.96) - 0.02, vn.z)
           }
         }
 
-        const camLerp = 1 - Math.exp(-3.1 * dt)
+        const camLerp = 1 - Math.exp(-2.4 * dt) // Slower, cinematic drama camera drift
         camera.position.lerp(desiredCamPos, camLerp)
         controls.target.lerp(desiredCamTarget, camLerp)
       }
@@ -962,7 +1078,7 @@ export default function CrimeComedyPage() {
     }
   }, [stopScene])
 
-  const activeBeat = ESPRESSO_HEIST_SCRIPT[beatIndex] ?? ESPRESSO_HEIST_SCRIPT[0]
+  const activeBeat = THREE_FOURTEEN_SCRIPT[beatIndex] ?? THREE_FOURTEEN_SCRIPT[0]
   const activeWords = activeBeat.text.split(/\s+/).filter(Boolean)
   const speakerActor = CAST_LIBRARY[activeBeat.speakerId] ?? CAST_LIBRARY.miller
 
@@ -980,7 +1096,7 @@ export default function CrimeComedyPage() {
         width: '100vw',
         height: '100vh',
         overflow: 'hidden',
-        backgroundColor: '#111722',
+        backgroundColor: '#0b1018',
         color: '#f8fafc',
         fontFamily: 'system-ui, -apple-system, sans-serif',
       }}
@@ -997,7 +1113,7 @@ export default function CrimeComedyPage() {
             position: 'fixed',
             inset: 0,
             zIndex: 50,
-            backgroundColor: 'rgba(11, 16, 27, 0.65)',
+            backgroundColor: 'rgba(8, 12, 20, 0.72)',
             backdropFilter: 'blur(6px)',
             display: 'flex',
             alignItems: 'center',
@@ -1017,8 +1133,8 @@ export default function CrimeComedyPage() {
               gap: '12px',
             }}
           >
-            <div style={{ fontSize: '15px', fontWeight: 700, color: '#f87171' }}>
-              Preparing Interrogation Audio
+            <div style={{ fontSize: '15px', fontWeight: 700, color: '#f8fafc' }}>
+              Preparing Episode Audio
             </div>
             <div style={{ fontSize: '13px', color: '#cbd5e1' }}>{renderProgress.msg}</div>
             <div
@@ -1069,9 +1185,9 @@ export default function CrimeComedyPage() {
           transform: 'translateX(-50%)',
           zIndex: 30,
           width: 'min(760px, 92vw)',
-          backgroundColor: 'rgba(12, 17, 29, 0.88)',
+          backgroundColor: 'rgba(10, 14, 24, 0.88)',
           backdropFilter: 'blur(12px)',
-          border: '1px solid rgba(255, 255, 255, 0.14)',
+          border: '1px solid rgba(255, 255, 255, 0.12)',
           borderRadius: '16px',
           padding: '14px 22px',
           textAlign: 'center',
@@ -1092,10 +1208,10 @@ export default function CrimeComedyPage() {
             {speakerActor.name}
           </span>
           <span style={{ color: '#94a3b8', fontWeight: 600 }}>
-            EP 02: THE ESPRESSO HEIST • {voiceStatus}
+            EP 02: 3:14 AM • {voiceStatus}
           </span>
           <span style={{ color: '#94a3b8' }}>
-            BEAT {beatIndex + 1}/{ESPRESSO_HEIST_SCRIPT.length} • {formatClock(displaySec)}
+            BEAT {beatIndex + 1}/{THREE_FOURTEEN_SCRIPT.length} • {formatClock(displaySec)}
           </span>
         </div>
 
@@ -1118,7 +1234,7 @@ export default function CrimeComedyPage() {
         </div>
       </div>
 
-      {/* Edge Neural Voice Casting Panel */}
+      {/* Voice Casting Panel */}
       {showVoicePanel && (
         <div
           style={{
@@ -1127,7 +1243,7 @@ export default function CrimeComedyPage() {
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 45,
-            width: 'min(540px, 92vw)',
+            width: 'min(560px, 92vw)',
             backgroundColor: 'rgba(12, 17, 29, 0.95)',
             backdropFilter: 'blur(14px)',
             border: '1px solid rgba(255, 255, 255, 0.16)',
@@ -1148,7 +1264,7 @@ export default function CrimeComedyPage() {
               fontWeight: 600,
             }}
           >
-            <span>American Crime Cast Voices (/api/tts)</span>
+            <span>Cast Voices (MultilingualNeural recommended)</span>
             <button
               type="button"
               onClick={() => void handleClearCache()}
@@ -1230,7 +1346,7 @@ export default function CrimeComedyPage() {
         <input
           type="range"
           min={0}
-          max={ESPRESSO_HEIST_SCRIPT.length - 1}
+          max={THREE_FOURTEEN_SCRIPT.length - 1}
           step={1}
           value={beatIndex}
           onChange={(e) => handleJumpToBeat(Number(e.target.value))}
@@ -1325,7 +1441,7 @@ export default function CrimeComedyPage() {
             onClick={() => void handleStart()}
             disabled={Boolean(renderProgress)}
             style={{
-              backgroundColor: '#ef4444',
+              backgroundColor: '#dc2626',
               color: '#f8fafc',
               fontWeight: 700,
               fontSize: '15px',
@@ -1333,7 +1449,7 @@ export default function CrimeComedyPage() {
               borderRadius: '999px',
               border: 'none',
               cursor: renderProgress ? 'wait' : 'pointer',
-              boxShadow: '0 8px 24px rgba(239, 68, 68, 0.35)',
+              boxShadow: '0 8px 24px rgba(220, 38, 38, 0.35)',
             }}
           >
             {isPlaying ? 'Restart' : 'Action!'}
@@ -1342,16 +1458,16 @@ export default function CrimeComedyPage() {
           <button
             type="button"
             onClick={() => handleJumpToBeat(beatIndex + 1)}
-            disabled={beatIndex >= ESPRESSO_HEIST_SCRIPT.length - 1}
+            disabled={beatIndex >= THREE_FOURTEEN_SCRIPT.length - 1}
             style={{
               backgroundColor: 'rgba(15, 23, 42, 0.92)',
-              color: beatIndex >= ESPRESSO_HEIST_SCRIPT.length - 1 ? '#475569' : '#f1f5f9',
+              color: beatIndex >= THREE_FOURTEEN_SCRIPT.length - 1 ? '#475569' : '#f1f5f9',
               fontWeight: 600,
               fontSize: '13px',
               padding: '10px 16px',
               borderRadius: '999px',
               border: '1px solid rgba(255, 255, 255, 0.16)',
-              cursor: beatIndex >= ESPRESSO_HEIST_SCRIPT.length - 1 ? 'not-allowed' : 'pointer',
+              cursor: beatIndex >= THREE_FOURTEEN_SCRIPT.length - 1 ? 'not-allowed' : 'pointer',
             }}
           >
             Next

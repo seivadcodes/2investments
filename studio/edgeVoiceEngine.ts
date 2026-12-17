@@ -13,6 +13,12 @@ export interface EdgeVoiceOption {
 }
 
 export const EDGE_VOICES: EdgeVoiceOption[] = [
+  // Newer MultilingualNeural voices — significantly more natural & conversational
+  { id: 'en-US-BrianMultilingualNeural', label: 'Brian Multilingual (US Male - Natural)', region: 'US', gender: 'male' },
+  { id: 'en-US-AndrewMultilingualNeural', label: 'Andrew Multilingual (US Male - Natural)', region: 'US', gender: 'male' },
+  { id: 'en-US-EmmaMultilingualNeural', label: 'Emma Multilingual (US Female - Natural)', region: 'US', gender: 'female' },
+  { id: 'en-US-AvaMultilingualNeural', label: 'Ava Multilingual (US Female - Natural)', region: 'US', gender: 'female' },
+  // Regional & standard Neural voices
   { id: 'en-KE-AsiliaNeural', label: 'Asilia (Kenya Female)', region: 'KE', gender: 'female' },
   { id: 'en-KE-ChilembaNeural', label: 'Chilemba (Kenya Male)', region: 'KE', gender: 'male' },
   { id: 'en-TZ-ImaniNeural', label: 'Imani (Tanzania Female)', region: 'TZ', gender: 'female' },
@@ -24,12 +30,8 @@ export const EDGE_VOICES: EdgeVoiceOption[] = [
   { id: 'en-GB-SoniaNeural', label: 'Sonia (UK Female)', region: 'UK', gender: 'female' },
   { id: 'en-GB-LibbyNeural', label: 'Libby (UK Female)', region: 'UK', gender: 'female' },
   { id: 'en-GB-RyanNeural', label: 'Ryan (UK Male)', region: 'UK', gender: 'male' },
-  { id: 'en-US-AvaNeural', label: 'Ava (US Female)', region: 'US', gender: 'female' },
   { id: 'en-US-AriaNeural', label: 'Aria (US Female)', region: 'US', gender: 'female' },
-  { id: 'en-US-EmmaNeural', label: 'Emma (US Female)', region: 'US', gender: 'female' },
-  { id: 'en-US-AndrewNeural', label: 'Andrew (US Male)', region: 'US', gender: 'male' },
   { id: 'en-US-GuyNeural', label: 'Guy (US Male)', region: 'US', gender: 'male' },
-  { id: 'en-US-BrianNeural', label: 'Brian (US Male)', region: 'US', gender: 'male' },
 ]
 
 export const DEFAULT_EDGE_CAST: Record<string, string> = {
@@ -49,6 +51,7 @@ export interface EdgeRenderItem {
   voiceId: string
   rate: number
   pitchHz?: number
+  audioUrl?: string
 }
 
 interface ApiWordTiming {
@@ -65,7 +68,7 @@ interface ApiTtsResponse {
 }
 
 // ============================================================================
-// INDEXEDDB CACHE (INSTANT REPLAYS ACROSS PAGE RELOADS)
+// INDEXEDDB CACHE
 // ============================================================================
 
 const DB_NAME = 'StudioEdgeTtsCacheV1'
@@ -153,10 +156,6 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
   return bytes.buffer
 }
 
-/**
- * Maps Edge TTS exact word boundary timestamps into weighted phoneme visemes
- * aligned directly to the spoken audio buffer.
- */
 function buildTimelineFromWordBoundaries(
   originalText: string,
   apiWords: ApiWordTiming[],
@@ -164,7 +163,7 @@ function buildTimelineFromWordBoundaries(
 ): BuiltLineTimeline {
   const scriptWords = originalText.split(/\s+/).filter(Boolean)
   if (!apiWords || apiWords.length === 0) {
-    return buildLineTimeline(originalText)
+    return scaleTimelineToDuration(buildLineTimeline(originalText), durationSec)
   }
 
   const events: TimelineEvent[] = []
@@ -177,7 +176,6 @@ function buildTimelineFromWordBoundaries(
     const start = Math.max(prevEnd, w.start)
     const end = Math.max(start + 0.05, w.end)
 
-    // Close lips gently during noticeable silent pauses between words/sentences
     if (start - prevEnd > 0.09) {
       events.push({
         start: prevEnd,
@@ -227,8 +225,22 @@ function buildTimelineFromWordBoundaries(
   }
 }
 
+function scaleTimelineToDuration(tl: BuiltLineTimeline, targetDur: number): BuiltLineTimeline {
+  const ratio = tl.totalDuration > 0 ? targetDur / tl.totalDuration : 1
+  return {
+    words: tl.words,
+    wordStartTimes: tl.wordStartTimes.map((t) => t * ratio),
+    events: tl.events.map((e) => ({
+      ...e,
+      start: e.start * ratio,
+      end: e.end * ratio,
+    })),
+    totalDuration: targetDur,
+  }
+}
+
 // ============================================================================
-// EDGE VOICE ENGINE (WEB AUDIO + RECORDABLE MEDIASTREAM TAP)
+// EDGE VOICE ENGINE (+ ELEVENLABS / CUSTOM MP3 SUPPORT + BREATH CUES)
 // ============================================================================
 
 export class EdgeVoiceEngine {
@@ -252,9 +264,6 @@ export class EdgeVoiceEngine {
     return this.audioCtx
   }
 
-  /**
-   * Plug any MediaStreamAudioDestinationNode into this to record clean MP4 audio.
-   */
   public getMasterOutputNode(): GainNode {
     this.getAudioContext()
     return this.masterGain!
@@ -264,14 +273,74 @@ export class EdgeVoiceEngine {
     text: string,
     voiceId: string,
     rate = 1.0,
-    pitchHz = 0
+    pitchHz = 0,
+    audioUrl?: string
   ): EdgeClip | null {
-    return this.cache.get(makeCacheKey(text, voiceId, rate, pitchHz)) ?? null
+    const key = audioUrl ? `url|${audioUrl}` : makeCacheKey(text, voiceId, rate, pitchHz)
+    return this.cache.get(key) ?? null
   }
 
   public async clearAllCache(): Promise<void> {
     this.cache.clear()
     await clearClipsDB()
+  }
+
+  /**
+   * Loads a real external recording (e.g. ElevenLabs MP3 with authentic sighs/laughs)
+   * and maps it to a duration-matched phoneme timeline.
+   */
+  public async loadAudioUrl(audioUrl: string, text: string): Promise<EdgeClip> {
+    const key = `url|${audioUrl}`
+    const hit = this.cache.get(key)
+    if (hit) return hit
+
+    const ctx = this.getAudioContext()
+    const res = await fetch(audioUrl)
+    if (!res.ok) throw new Error(`Failed to fetch audioUrl ${audioUrl}`)
+    const arrayBuf = await res.arrayBuffer()
+    const decoded = await ctx.decodeAudioData(arrayBuf)
+    const timeline = scaleTimelineToDuration(buildLineTimeline(text), decoded.duration)
+    const clip: EdgeClip = { buffer: decoded, timeline, words: timeline.words }
+    this.cache.set(key, clip)
+    return clip
+  }
+
+  /**
+   * Soft synthesized breath exhale / sigh cue routed through master output
+   * for subtle dramatic punctuation between interrogation lines.
+   */
+  public playBreathCue(type: 'sigh' | 'sharpInhale'): void {
+    const ctx = this.getAudioContext()
+    const dur = type === 'sigh' ? 0.62 : 0.28
+    const len = Math.floor(ctx.sampleRate * dur)
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate)
+    const data = buf.getChannelData(0)
+
+    for (let i = 0; i < len; i++) {
+      const u = i / len
+      const env =
+        type === 'sigh'
+          ? Math.sin(u * Math.PI) * Math.pow(1 - u, 0.75)
+          : Math.sin(u * Math.PI) * Math.pow(u, 0.5)
+      data[i] = (Math.random() * 2 - 1) * env * 0.22
+    }
+
+    const src = ctx.createBufferSource()
+    src.buffer = buf
+
+    const filter = ctx.createBiquadFilter()
+    filter.type = 'bandpass'
+    filter.frequency.setValueAtTime(type === 'sigh' ? 760 : 1200, ctx.currentTime)
+    filter.frequency.exponentialRampToValueAtTime(type === 'sigh' ? 420 : 1650, ctx.currentTime + dur)
+    filter.Q.value = 1.6
+
+    const gain = ctx.createGain()
+    gain.gain.value = type === 'sigh' ? 0.24 : 0.16
+
+    src.connect(filter)
+    filter.connect(gain)
+    gain.connect(this.masterGain!)
+    src.start()
   }
 
   public async synthesize(
@@ -329,10 +398,6 @@ export class EdgeVoiceEngine {
     return clip
   }
 
-  /**
-   * Fetches missing lines in parallel (concurrency = 3) so a 20-line script
-   * pre-renders in ~2-3 seconds total, and 0s on cached replays.
-   */
   public async preRenderBatch(
     items: EdgeRenderItem[],
     onProgress?: (done: number, total: number, msg: string) => void,
@@ -344,6 +409,15 @@ export class EdgeVoiceEngine {
 
     for (const item of items) {
       if (shouldAbort?.()) return false
+      if (item.audioUrl) {
+        if (this.cache.has(`url|${item.audioUrl}`)) {
+          done += 1
+        } else {
+          missing.push(item)
+        }
+        continue
+      }
+
       const key = makeCacheKey(item.text, item.voiceId, item.rate, item.pitchHz ?? 0)
       if (this.cache.has(key)) {
         done += 1
@@ -374,7 +448,11 @@ export class EdgeVoiceEngine {
         const idx = cursor
         cursor += 1
         const item = missing[idx]
-        await this.synthesize(item.text, item.voiceId, item.rate, item.pitchHz ?? 0)
+        if (item.audioUrl) {
+          await this.loadAudioUrl(item.audioUrl, item.text)
+        } else {
+          await this.synthesize(item.text, item.voiceId, item.rate, item.pitchHz ?? 0)
+        }
         done += 1
         onProgress?.(done, items.length, `Generated ${done} / ${items.length} lines`)
       }
