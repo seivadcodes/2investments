@@ -16,12 +16,16 @@ import { buildActor, CAST_LIBRARY } from '../../studio/actorBuilder'
 import { buildLivingRoomSet } from '../../studio/sets/livingRoomSet'
 import {
   ActorPerformanceController,
-  autoCastVoices,
   BuiltLineTimeline,
   buildLineTimeline,
   sampleTimelinePose,
   VISEME_POSES,
 } from '../../studio/animationEngine'
+import {
+  DEFAULT_KOKORO_CAST,
+  KOKORO_VOICES,
+  NeuralVoiceEngine,
+} from '../../studio/neuralVoiceEngine'
 
 type CameraMode = 'director' | 'wide' | 'auntie' | 'alex' | 'maya'
 
@@ -45,7 +49,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'warm',
     text: 'Alex. You look very rested. Peaceful, even. Almost suspiciously peaceful.',
-    pauseAfter: 0.45,
+    pauseAfter: 0.4,
     cameraHint: 'speaker',
     actions: { auntie: 'sipTea', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'deadpan', maya: 'amused' },
@@ -55,7 +59,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'deadpan',
     text: 'Thanks, Auntie. Eight hours of sleep and minding my own business does wonders.',
-    pauseAfter: 0.4,
+    pauseAfter: 0.35,
     cameraHint: 'speaker',
     actions: { alex: 'talkingCalm', auntie: 'sipTea', maya: 'idle' },
     listenerEmotions: { auntie: 'intrigued', maya: 'amused' },
@@ -65,7 +69,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'earnest',
     text: 'Yes. That is what happens when nobody is in the house to remind you that you forgot to defrost the chicken.',
-    pauseAfter: 0.45,
+    pauseAfter: 0.4,
     cameraHint: 'twoShot',
     actions: { auntie: 'talkingCalm', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'deadpan', maya: 'amused' },
@@ -75,7 +79,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'deadpan',
     text: 'I own a microwave, Auntie. Technology has solved chicken.',
-    pauseAfter: 0.45,
+    pauseAfter: 0.4,
     cameraHint: 'speaker',
     actions: { alex: 'shrug', auntie: 'crossedArms', maya: 'idle' },
     listenerEmotions: { auntie: 'deadpan', maya: 'amused' },
@@ -85,7 +89,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'earnest',
     text: 'Let us do simple arithmetic. You are thirty-one. Suppose you meet a sensible woman this Friday. Two years of dating, thirty-three. Engagement, thirty-four. By the time the baby can say Auntie Grace, my knees will be in a museum.',
-    pauseAfter: 0.55,
+    pauseAfter: 0.5,
     cameraHint: 'speaker',
     actions: { auntie: 'talkingEmphatic', alex: 'rubTemples', maya: 'idle' },
     listenerEmotions: { alex: 'deadpan', maya: 'amused' },
@@ -95,7 +99,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'maya',
     emotion: 'amused',
     text: 'To be fair, Auntie, give him credit. He did go on a lovely dinner date last month.',
-    pauseAfter: 0.32,
+    pauseAfter: 0.28,
     cameraHint: 'speaker',
     actions: { maya: 'talkingCalm', alex: 'idle', auntie: 'idle' },
     listenerEmotions: { alex: 'earnest', auntie: 'intrigued' },
@@ -105,7 +109,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'earnest',
     text: 'Maya. Please. Just stay on your side of the room.',
-    pauseAfter: 0.28,
+    pauseAfter: 0.26,
     cameraHint: 'speaker',
     actions: { alex: 'pointTo', maya: 'idle', auntie: 'idle' },
     listenerEmotions: { maya: 'amused', auntie: 'intrigued' },
@@ -115,7 +119,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'maya',
     emotion: 'amused',
     text: 'The waiter had not even brought the water yet, and she asked for his five-year plan. So Alex opened a spreadsheet on his phone.',
-    pauseAfter: 0.55,
+    pauseAfter: 0.5,
     cameraHint: 'wide',
     actions: { maya: 'talkingCalm', alex: 'rubTemples', auntie: 'idle' },
     listenerEmotions: { alex: 'guilty', auntie: 'shocked' },
@@ -125,7 +129,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'shocked',
     text: 'A spreadsheet. On a first date. Alex, are you looking for a wife or an auditor?',
-    pauseAfter: 0.45,
+    pauseAfter: 0.42,
     cameraHint: 'speaker',
     actions: { auntie: 'wagFinger', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'earnest', maya: 'amused' },
@@ -135,7 +139,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'passionate',
     text: 'It had color-coded milestones! Anyone can respect clean formatting!',
-    pauseAfter: 0.4,
+    pauseAfter: 0.36,
     cameraHint: 'speaker',
     actions: { alex: 'talkingEmphatic', auntie: 'crossedArms', maya: 'idle' },
     listenerEmotions: { auntie: 'deadpan', maya: 'amused' },
@@ -145,7 +149,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'warm',
     text: 'Your cousin Brian did not use a spreadsheet. Brian met his wife in a supermarket aisle over avocados. Today they have a dog and a joint mortgage.',
-    pauseAfter: 0.45,
+    pauseAfter: 0.42,
     cameraHint: 'speaker',
     actions: { auntie: 'talkingCalm', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'deadpan', maya: 'amused' },
@@ -155,12 +159,11 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'deadpan',
     text: 'Brian also believes the moon is a government projector, Auntie. Anyway, I should go check my laundry before it develops a personality.',
-    pauseAfter: 0.3,
+    pauseAfter: 0.25,
     cameraHint: 'wide',
     actions: { alex: 'talkingCalm', auntie: 'idle', maya: 'idle' },
     listenerEmotions: { auntie: 'deadpan', maya: 'amused' },
     gazeTargets: { alex: 'doorway', auntie: 'alex', maya: 'alex' },
-    // Tease-exit: stands up smoothly in front of sofa, takes a few real walking steps toward the door
     waypoints: {
       alex: [
         { x: 0.22, z: -0.34, yaw: 0.4, posture: 'standing', speed: 1.05 },
@@ -172,7 +175,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'deadpan',
     text: 'Sit back down, Alex. Your washing machine has been off since noon. I checked when I walked in.',
-    pauseAfter: 0.85, // Let Alex silently walk back and sit in defeat
+    pauseAfter: 0.85,
     cameraHint: 'wide',
     actions: { auntie: 'sipTea', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'guilty', maya: 'amused' },
@@ -188,7 +191,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'deadpan',
     text: 'You inspected my laundry room.',
-    pauseAfter: 0.4,
+    pauseAfter: 0.35,
     cameraHint: 'speaker',
     actions: { alex: 'idle', auntie: 'sipTea', maya: 'idle' },
     listenerEmotions: { auntie: 'warm', maya: 'amused' },
@@ -198,7 +201,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'warm',
     text: 'I inspect everything I love. Now relax. Pastor’s niece is dropping off fresh mangoes in ten minutes. I told her you are tall and you own a blender.',
-    pauseAfter: 0.5,
+    pauseAfter: 0.45,
     cameraHint: 'twoShot',
     actions: { auntie: 'talkingCalm', alex: 'idle', maya: 'idle' },
     listenerEmotions: { alex: 'shocked', maya: 'amused' },
@@ -208,7 +211,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'shocked',
     text: 'You invited a stranger to my living room? With mangoes?',
-    pauseAfter: 0.35,
+    pauseAfter: 0.32,
     cameraHint: 'speaker',
     actions: { alex: 'handsUp', auntie: 'idle', maya: 'idle' },
     listenerEmotions: { auntie: 'warm', maya: 'amused' },
@@ -218,7 +221,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'auntie',
     emotion: 'intrigued',
     text: 'You are welcome. And Maya—stop smiling like a tourist. Her older brother is driving the car. He is an accountant, and he arrives early.',
-    pauseAfter: 0.55,
+    pauseAfter: 0.5,
     cameraHint: 'wide',
     actions: { auntie: 'pointTo', maya: 'idle', alex: 'idle' },
     listenerEmotions: { maya: 'shocked', alex: 'amused' },
@@ -233,7 +236,6 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     actions: { maya: 'talkingCalm', alex: 'idle', auntie: 'idle' },
     listenerEmotions: { alex: 'amused', auntie: 'intrigued' },
     gazeTargets: { maya: 'doorway', alex: 'doorway', auntie: 'doorway' },
-    // Maya stands up smoothly, walks straight through the doorway, and disappears!
     waypoints: {
       maya: [
         { x: 1.18, z: -0.16, yaw: 0.4, posture: 'standing', speed: 1.15 },
@@ -245,7 +247,7 @@ const SUNDAY_VISIT_SCRIPT: ScriptBeat[] = [
     speakerId: 'alex',
     emotion: 'deadpan',
     text: 'She did not even take her purse.',
-    pauseAfter: 0.45,
+    pauseAfter: 0.4,
     cameraHint: 'twoShot',
     actions: { alex: 'idle', auntie: 'sipTea', maya: 'idle' },
     listenerEmotions: { auntie: 'amused' },
@@ -282,10 +284,10 @@ function lerpAngle(a: number, b: number, t: number): number {
   return a + diff * t
 }
 
-export default function SundayVisitComedyPage() {
+export default function SundayVisitNeuralPage() {
   const canvasHostRef = useRef<HTMLDivElement | null>(null)
   const rigsRef = useRef<Record<string, ActorRig>>({})
-  const audioElRef = useRef<HTMLAudioElement | null>(null)
+  const neuralRef = useRef<NeuralVoiceEngine | null>(null)
 
   const [isPlaying, setIsPlaying] = useState(false)
   const [beatIndex, setBeatIndex] = useState(0)
@@ -293,16 +295,14 @@ export default function SundayVisitComedyPage() {
   const [displaySec, setDisplaySec] = useState(0)
   const [cameraMode, setCameraMode] = useState<CameraMode>('director')
   const [showVoicePanel, setShowVoicePanel] = useState(false)
-  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([])
-  const [selectedVoices, setSelectedVoices] = useState<Record<string, string>>({})
+  const [kokoroCast, setKokoroCast] = useState<Record<string, string>>(DEFAULT_KOKORO_CAST)
+  const [voiceStatus, setVoiceStatus] = useState<string>('Kokoro Neural TTS (click Action to load)')
 
-  const selectedVoicesRef = useRef<Record<string, string>>({})
-  const availableVoicesRef = useRef<SpeechSynthesisVoice[]>([])
+  const kokoroCastRef = useRef<Record<string, string>>(DEFAULT_KOKORO_CAST)
   const isPlayingRef = useRef(false)
   const cameraModeRef = useRef<CameraMode>('director')
   const userDraggingCamRef = useRef(false)
 
-  // Track last rendered HUD values to prevent 60fps React re-renders
   const lastSecRef = useRef(-1)
   const lastWordRef = useRef(-1)
 
@@ -315,6 +315,8 @@ export default function SundayVisitComedyPage() {
   const playbackRef = useRef<{
     beatIdx: number
     timeline: BuiltLineTimeline
+    clockMode: 'audio' | 'perf'
+    audioStartTime: number
     lineStartedAt: number
     timeOffset: number
     inPause: boolean
@@ -323,6 +325,8 @@ export default function SundayVisitComedyPage() {
   }>({
     beatIdx: 0,
     timeline: buildLineTimeline(SUNDAY_VISIT_SCRIPT[0].text),
+    clockMode: 'perf',
+    audioStartTime: 0,
     lineStartedAt: 0,
     timeOffset: 0,
     inPause: false,
@@ -330,42 +334,21 @@ export default function SundayVisitComedyPage() {
     sessionToken: 0,
   })
 
-  // Load and auto-rank best Neural / Online / Google browser voices
   useEffect(() => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
-
-    const refreshVoices = () => {
-      const voices = window.speechSynthesis.getVoices()
-      if (voices.length === 0) return
-      availableVoicesRef.current = voices
-      setAvailableVoices(voices)
-
-      setSelectedVoices((prev) => {
-        if (Object.keys(prev).length > 0) return prev
-        const auto = autoCastVoices(
-          [CAST_LIBRARY.auntie, CAST_LIBRARY.alex, CAST_LIBRARY.maya],
-          voices
-        )
-        selectedVoicesRef.current = auto
-        return auto
-      })
-    }
-
-    refreshVoices()
-    window.speechSynthesis.addEventListener('voiceschanged', refreshVoices)
-    return () => {
-      window.speechSynthesis.removeEventListener('voiceschanged', refreshVoices)
-    }
-  }, [])
-
-  useEffect(() => {
-    selectedVoicesRef.current = selectedVoices
-  }, [selectedVoices])
+    kokoroCastRef.current = kokoroCast
+  }, [kokoroCast])
 
   useEffect(() => {
     cameraModeRef.current = cameraMode
     userDraggingCamRef.current = false
   }, [cameraMode])
+
+  const getEngine = useCallback((): NeuralVoiceEngine => {
+    if (!neuralRef.current) {
+      neuralRef.current = new NeuralVoiceEngine()
+    }
+    return neuralRef.current
+  }, [])
 
   const resetStage = useCallback(() => {
     ;(['auntie', 'alex', 'maya'] as const).forEach((id) => {
@@ -379,19 +362,16 @@ export default function SundayVisitComedyPage() {
     })
   }, [])
 
-  const stopAudioPlayback = useCallback(() => {
+  const stopAudio = useCallback(() => {
+    neuralRef.current?.stop()
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel()
-    }
-    if (audioElRef.current) {
-      audioElRef.current.pause()
-      audioElRef.current = null
     }
   }, [])
 
   const stopScene = useCallback(() => {
     playbackRef.current.sessionToken += 1
-    stopAudioPlayback()
+    stopAudio()
     isPlayingRef.current = false
     setIsPlaying(false)
     lastWordRef.current = -1
@@ -399,32 +379,40 @@ export default function SundayVisitComedyPage() {
     setActiveWordIdx(-1)
     setDisplaySec(0)
     resetStage()
-  }, [resetStage, stopAudioPlayback])
+  }, [resetStage, stopAudio])
 
-  const testActorVoice = useCallback(
-    (actorId: string) => {
-      stopAudioPlayback()
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
-      const bp = CAST_LIBRARY[actorId]
-      const sampleText =
+  const testKokoroVoice = useCallback(
+    async (actorId: string) => {
+      stopAudio()
+      const engine = getEngine()
+      const voiceId = kokoroCastRef.current[actorId] ?? 'af_bella'
+      const sample =
         actorId === 'auntie'
-          ? 'By the time the baby learns to walk, my knees will be in a museum.'
+          ? 'By the time the baby can say Auntie Grace, my knees will be in a museum.'
           : actorId === 'alex'
-            ? 'It had color-coded milestones, Auntie.'
-            : 'I just remembered I do not live here.'
-      const u = new SpeechSynthesisUtterance(sampleText)
-      const chosenName = selectedVoicesRef.current[actorId]
-      const voice = availableVoicesRef.current.find((v) => v.name === chosenName)
-      if (voice) u.voice = voice
-      u.rate = bp.voice.rate
-      u.pitch = bp.voice.pitch
-      window.speechSynthesis.speak(u)
+            ? 'It had color-coded milestones. Anyone can respect clean formatting.'
+            : 'Right. I just remembered I do not live here.'
+
+      try {
+        await engine.init(Object.values(kokoroCastRef.current), setVoiceStatus)
+        setVoiceStatus(`Synthesizing ${CAST_LIBRARY[actorId].name} (${voiceId})…`)
+        const clip = await engine.synthesize(sample, voiceId, CAST_LIBRARY[actorId].voice.rate)
+        setVoiceStatus('Kokoro neural voices ready')
+        engine.playClip(
+          clip,
+          () => undefined,
+          () => undefined
+        )
+      } catch (err) {
+        console.warn('HeadTTS test failed:', err)
+        setVoiceStatus('Kokoro error — check console')
+      }
     },
-    [stopAudioPlayback]
+    [getEngine, stopAudio]
   )
 
   const playBeat = useCallback(
-    (idx: number, sessionToken: number) => {
+    async (idx: number, sessionToken: number) => {
       if (playbackRef.current.sessionToken !== sessionToken) return
       if (idx >= SUNDAY_VISIT_SCRIPT.length) {
         stopScene()
@@ -432,8 +420,9 @@ export default function SundayVisitComedyPage() {
       }
 
       const beat = SUNDAY_VISIT_SCRIPT[idx]
-      const timeline = buildLineTimeline(beat.text)
       const speakerBp = CAST_LIBRARY[beat.speakerId] ?? CAST_LIBRARY.auntie
+      const voiceId = kokoroCastRef.current[beat.speakerId] ?? DEFAULT_KOKORO_CAST[beat.speakerId]
+      const speed = beat.voiceOverride?.rate ?? speakerBp.voice.rate
 
       if (beat.waypoints) {
         Object.entries(beat.waypoints).forEach(([actorId, wps]) => {
@@ -445,11 +434,7 @@ export default function SundayVisitComedyPage() {
       }
 
       playbackRef.current.beatIdx = idx
-      playbackRef.current.timeline = timeline
-      playbackRef.current.lineStartedAt = performance.now()
-      playbackRef.current.timeOffset = 0
-      playbackRef.current.inPause = false
-
+      playbackRef.current.inPause = true
       setBeatIndex(idx)
       lastWordRef.current = 0
       setActiveWordIdx(0)
@@ -460,85 +445,97 @@ export default function SundayVisitComedyPage() {
         lastWordRef.current = -1
         setActiveWordIdx(-1)
         setTimeout(() => {
-          playBeat(idx + 1, sessionToken)
+          void playBeat(idx + 1, sessionToken)
         }, beat.pauseAfter * 1000)
       }
 
-      stopAudioPlayback()
+      const engine = getEngine()
 
-      // Support real recorded/ElevenLabs MP3s if beat.audioUrl is provided
-      if (beat.audioUrl) {
-        const audio = new Audio(beat.audioUrl)
-        audioElRef.current = audio
-        audio.onplay = () => {
-          if (playbackRef.current.sessionToken !== sessionToken) return
-          playbackRef.current.lineStartedAt = performance.now()
-          playbackRef.current.timeOffset = 0
+      try {
+        await engine.init(Object.values(kokoroCastRef.current), setVoiceStatus)
+        if (playbackRef.current.sessionToken !== sessionToken) return
+
+        setVoiceStatus(`Speaking: ${speakerBp.name} (${voiceId})`)
+        const clip = await engine.synthesize(beat.text, voiceId, speed)
+        if (playbackRef.current.sessionToken !== sessionToken) return
+
+        // Pre-synthesize the next beat in the background while this line plays!
+        const nextBeat = SUNDAY_VISIT_SCRIPT[idx + 1]
+        if (nextBeat) {
+          const nextVoice =
+            kokoroCastRef.current[nextBeat.speakerId] ?? DEFAULT_KOKORO_CAST[nextBeat.speakerId]
+          const nextSpeed =
+            nextBeat.voiceOverride?.rate ??
+            (CAST_LIBRARY[nextBeat.speakerId]?.voice.rate ?? 1.0)
+          void engine.synthesize(nextBeat.text, nextVoice, nextSpeed).catch(() => undefined)
         }
-        audio.onended = () => advanceAfterPause()
-        audio.onerror = () => setTimeout(advanceAfterPause, timeline.totalDuration * 1000)
-        audio.play().catch(() => setTimeout(advanceAfterPause, timeline.totalDuration * 1000))
+
+        playbackRef.current.timeline = clip.timeline
+        playbackRef.current.clockMode = 'audio'
+        playbackRef.current.inPause = false
+
+        engine.playClip(
+          clip,
+          (audioStartTime) => {
+            if (playbackRef.current.sessionToken !== sessionToken) return
+            playbackRef.current.audioStartTime = audioStartTime
+          },
+          () => advanceAfterPause()
+        )
         return
+      } catch (err) {
+        console.warn('Kokoro synthesis failed, falling back to browser SpeechSynthesis:', err)
+        setVoiceStatus('Fallback: Browser SpeechSynthesis')
       }
 
+      // Graceful fallback if WebGPU/WASM fails
+      if (playbackRef.current.sessionToken !== sessionToken) return
+      const fallbackTimeline = buildLineTimeline(beat.text)
+      playbackRef.current.timeline = fallbackTimeline
+      playbackRef.current.clockMode = 'perf'
+      playbackRef.current.lineStartedAt = performance.now()
+      playbackRef.current.timeOffset = 0
+      playbackRef.current.inPause = false
+
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel()
         const utterance = new SpeechSynthesisUtterance(beat.text)
-        const chosenName = selectedVoicesRef.current[beat.speakerId]
-        const voice = availableVoicesRef.current.find((v) => v.name === chosenName)
-        if (voice) utterance.voice = voice
-
-        utterance.rate = beat.voiceOverride?.rate ?? speakerBp.voice.rate
-        utterance.pitch = beat.voiceOverride?.pitch ?? speakerBp.voice.pitch
-
+        utterance.rate = speed
+        utterance.pitch = speakerBp.voice.pitch
         utterance.onstart = () => {
           if (playbackRef.current.sessionToken !== sessionToken) return
           playbackRef.current.lineStartedAt = performance.now()
           playbackRef.current.timeOffset = 0
         }
-
-        utterance.onboundary = (ev) => {
-          if (playbackRef.current.sessionToken !== sessionToken) return
-          if (typeof ev.name === 'string' && ev.name !== 'word') return
-          const prefix = beat.text.slice(0, ev.charIndex)
-          const wordIdx = prefix.trim() ? prefix.trim().split(/\s+/).length : 0
-          const expectedStart = timeline.wordStartTimes[wordIdx]
-          if (expectedStart !== undefined) {
-            const actualElapsed = (performance.now() - playbackRef.current.lineStartedAt) / 1000
-            playbackRef.current.timeOffset = expectedStart - actualElapsed
-          }
-        }
-
         utterance.onend = () => advanceAfterPause()
-        utterance.onerror = () => {
-          setTimeout(advanceAfterPause, timeline.totalDuration * 1000)
-        }
-
+        utterance.onerror = () => setTimeout(advanceAfterPause, fallbackTimeline.totalDuration * 1000)
         window.speechSynthesis.speak(utterance)
       } else {
-        setTimeout(advanceAfterPause, timeline.totalDuration * 1000)
+        setTimeout(advanceAfterPause, fallbackTimeline.totalDuration * 1000)
       }
     },
-    [stopAudioPlayback, stopScene]
+    [getEngine, stopScene]
   )
 
   const handleStart = useCallback(() => {
     stopScene()
+    getEngine().getAudioContext() // Unlock WebAudio inside user click gesture
     const token = playbackRef.current.sessionToken + 1
     playbackRef.current.sessionToken = token
     playbackRef.current.sceneStartedAt = performance.now()
     isPlayingRef.current = true
     setIsPlaying(true)
     setCameraMode('director')
-    playBeat(0, token)
-  }, [playBeat, stopScene])
+    void playBeat(0, token)
+  }, [getEngine, playBeat, stopScene])
 
   const handleJumpToBeat = useCallback(
     (targetIdx: number) => {
       const clamped = Math.max(0, Math.min(SUNDAY_VISIT_SCRIPT.length - 1, targetIdx))
-      stopAudioPlayback()
+      stopAudio()
+      getEngine().getAudioContext()
       resetStage()
 
-      // Replay final waypoint states for all beats prior to targetIdx
       for (let i = 0; i < clamped; i++) {
         const wpsMap = SUNDAY_VISIT_SCRIPT[i].waypoints
         if (!wpsMap) continue
@@ -565,9 +562,9 @@ export default function SundayVisitComedyPage() {
         isPlayingRef.current = true
         setIsPlaying(true)
       }
-      playBeat(clamped, token)
+      void playBeat(clamped, token)
     },
-    [playBeat, resetStage, stopAudioPlayback]
+    [getEngine, playBeat, resetStage, stopAudio]
   )
 
   useEffect(() => {
@@ -651,7 +648,6 @@ export default function SundayVisitComedyPage() {
     let lastNow = performance.now()
     let rafId = 0
 
-    // Advances actor cleanly along waypoints and returns actual world-space move speed (m/s)
     const stepActorLocomotion = (id: string, dt: number): number => {
       const st = actorStatesRef.current[id]
       const rig = rigsRef.current[id]
@@ -678,11 +674,9 @@ export default function SundayVisitComedyPage() {
         st.z += (dz / dist) * step
         rig.root.position.set(st.x, 0, st.z)
 
-        // Face travel direction smoothly while walking
         const travelYaw = Math.atan2(dx, dz)
         rig.root.rotation.y = lerpAngle(rig.root.rotation.y, travelYaw, 1 - Math.exp(-9 * dt))
 
-        // Auto-hide smoothly the moment they pass through the right-wall doorway (x > 2.58)
         if (wp.hideOnArrive && st.x > 2.58) {
           st.visible = false
           rig.setVisible(false)
@@ -707,7 +701,6 @@ export default function SundayVisitComedyPage() {
       }
     }
 
-    // Computes natural relative gaze angle from actor A to target B (or doorway/camera)
     const computeGazeYaw = (actorId: string, targetId?: string): number => {
       const st = actorStatesRef.current[actorId]
       const rig = rigsRef.current[actorId]
@@ -753,7 +746,6 @@ export default function SundayVisitComedyPage() {
       const energies: Record<string, number> = { auntie: 0, alex: 0, maya: 0 }
 
       if (isPlayingRef.current) {
-        // Throttle React clock updates to 1Hz (prevents 60fps React re-render stutter!)
         const secFloor = Math.floor((now - pb.sceneStartedAt) / 1000)
         if (secFloor !== lastSecRef.current) {
           lastSecRef.current = secFloor
@@ -761,7 +753,12 @@ export default function SundayVisitComedyPage() {
         }
 
         if (!pb.inPause) {
-          const lineElapsed = (now - pb.lineStartedAt) / 1000 + pb.timeOffset
+          // Lock viseme sampling directly to WebAudio hardware clock for exact neural lip-sync
+          const lineElapsed =
+            pb.clockMode === 'audio' && neuralRef.current
+              ? Math.max(0, neuralRef.current.getCurrentAudioTime() - pb.audioStartTime)
+              : (now - pb.lineStartedAt) / 1000 + pb.timeOffset
+
           const sampled = sampleTimelinePose(pb.timeline, lineElapsed)
           if (sampled.wordIdx >= 0 && sampled.wordIdx !== lastWordRef.current) {
             lastWordRef.current = sampled.wordIdx
@@ -796,7 +793,6 @@ export default function SundayVisitComedyPage() {
         const gazeTarget = activeBeat.gazeTargets?.[id] ?? (speaker === id ? undefined : speaker)
         const gazeYaw = computeGazeYaw(id, gazeTarget)
 
-        // Adjust vertical gaze pitch if looking between a seated and standing character
         let gazePitch = 0
         if (gazeTarget && actorStatesRef.current[gazeTarget]) {
           const targetPosture = actorStatesRef.current[gazeTarget].posture
@@ -823,7 +819,6 @@ export default function SundayVisitComedyPage() {
         })
       })
 
-      // Smooth Cinema Camera Framing
       if (!userDraggingCamRef.current) {
         const mode = cameraModeRef.current
         const au = actorStatesRef.current.auntie
@@ -895,6 +890,7 @@ export default function SundayVisitComedyPage() {
       cancelAnimationFrame(rafId)
       window.removeEventListener('resize', handleResize)
       stopScene()
+      neuralRef.current?.dispose()
       controls.dispose()
       auntie.dispose()
       alex.dispose()
@@ -934,7 +930,7 @@ export default function SundayVisitComedyPage() {
         style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', zIndex: 1 }}
       />
 
-      {/* Top Subtitle HUD */}
+      {/* Top Subtitle & Kokoro Status HUD */}
       <div
         style={{
           position: 'fixed',
@@ -958,16 +954,16 @@ export default function SundayVisitComedyPage() {
             justifyContent: 'space-between',
             alignItems: 'center',
             fontSize: '11px',
-            letterSpacing: '0.12em',
+            letterSpacing: '0.1em',
             fontWeight: 700,
           }}
         >
           <span style={{ color: badgeColor, textTransform: 'uppercase' }}>
             {speakerActor.name}
           </span>
+          <span style={{ color: '#38bdf8', fontWeight: 600 }}>{voiceStatus}</span>
           <span style={{ color: '#94a3b8' }}>
-            EP 01: SUNDAY VISIT • BEAT {beatIndex + 1}/{SUNDAY_VISIT_SCRIPT.length} •{' '}
-            {formatClock(displaySec)}
+            BEAT {beatIndex + 1}/{SUNDAY_VISIT_SCRIPT.length} • {formatClock(displaySec)}
           </span>
         </div>
 
@@ -990,7 +986,7 @@ export default function SundayVisitComedyPage() {
         </div>
       </div>
 
-      {/* Collapsible Voice Casting Panel */}
+      {/* Kokoro Neural Voice Casting Panel */}
       {showVoicePanel && (
         <div
           style={{
@@ -999,7 +995,7 @@ export default function SundayVisitComedyPage() {
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 45,
-            width: 'min(580px, 92vw)',
+            width: 'min(540px, 92vw)',
             backgroundColor: 'rgba(12, 17, 29, 0.95)',
             backdropFilter: 'blur(14px)',
             border: '1px solid rgba(255, 255, 255, 0.16)',
@@ -1011,7 +1007,7 @@ export default function SundayVisitComedyPage() {
           }}
         >
           <div style={{ fontSize: '12px', color: '#94a3b8', fontWeight: 600 }}>
-            Voice Casting (Tip: Edge/Chrome &ldquo;Online (Natural)&rdquo; voices sound most realistic)
+            Kokoro Neural Voices (@met4citizen/headtts)
           </div>
           {(['auntie', 'alex', 'maya'] as const).map((id) => (
             <div key={id} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1019,9 +1015,9 @@ export default function SundayVisitComedyPage() {
                 {CAST_LIBRARY[id].name}
               </span>
               <select
-                value={selectedVoices[id] ?? ''}
+                value={kokoroCast[id]}
                 onChange={(e) =>
-                  setSelectedVoices((prev) => ({ ...prev, [id]: e.target.value }))
+                  setKokoroCast((prev) => ({ ...prev, [id]: e.target.value }))
                 }
                 style={{
                   flex: 1,
@@ -1033,15 +1029,15 @@ export default function SundayVisitComedyPage() {
                   fontSize: '12px',
                 }}
               >
-                {availableVoices.map((v) => (
-                  <option key={v.name} value={v.name}>
-                    {v.name} ({v.lang})
+                {KOKORO_VOICES.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label} ({v.id})
                   </option>
                 ))}
               </select>
               <button
                 type="button"
-                onClick={() => testActorVoice(id)}
+                onClick={() => void testKokoroVoice(id)}
                 style={{
                   backgroundColor: 'rgba(245, 158, 11, 0.22)',
                   color: '#fbbf24',
@@ -1145,7 +1141,7 @@ export default function SundayVisitComedyPage() {
               color: showVoicePanel ? '#38bdf8' : '#cbd5e1',
             }}
           >
-            Voices
+            Kokoro Voices
           </button>
         </div>
 
