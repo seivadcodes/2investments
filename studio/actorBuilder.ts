@@ -259,6 +259,15 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     clearcoat: isFemale ? 0.28 : 0.12,
     clearcoatRoughness: 0.35,
   })
+  const tearMat = new THREE.MeshPhysicalMaterial({
+    color: 0xe0f2fe,
+    roughness: 0.04,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.82,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+  })
   const cavityMat = new THREE.MeshStandardMaterial({ color: 0x26070b, roughness: 0.9 })
   const toothMat = new THREE.MeshPhysicalMaterial({
     color: 0xf7f5f0,
@@ -300,9 +309,23 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     roughness: 0.24,
     metalness: 0.88,
   })
+  disposables.push(
+    skinMat,
+    lipMat,
+    tearMat,
+    cavityMat,
+    toothMat,
+    tongueMat,
+    hairMat,
+    topMat,
+    innerMat,
+    bottomMat,
+    shoeMat,
+    metalMat
+  )
 
   // ==========================================================================
-  // 1. ARTICULATED SKELETON WITH REAL KNEES, WRISTS & SITTING KINEMATICS
+  // 1. ARTICULATED SKELETON WITH KNEES, WRISTS & SITTING KINEMATICS
   // ==========================================================================
   const STANDING_HIP_Y = 0.97
   const SITTING_HIP_Y = 0.565
@@ -332,7 +355,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
   buckle.position.set(0, 0.092, pelvisTopR * 0.8)
   hips.add(buckle)
 
-  // Real two-segment legs (Hip -> Thigh -> Knee -> Shin -> Shoe)
   const buildLeg = (side: -1 | 1) => {
     const hipJoint = new THREE.Group()
     hipJoint.position.set(side * (isFemale ? 0.09 : 0.098) * hipMult, -0.06, 0)
@@ -393,7 +415,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     return { hipJoint, kneeJoint }
   }
 
-  // Note: Facing +Z, x = -0.098 is actor's anatomical right, x = +0.098 is actor's anatomical left
   const rightLeg = buildLeg(-1)
   const leftLeg = buildLeg(1)
 
@@ -464,8 +485,11 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     wrapDrape.position.set(0, 0.125, 0.096 * torsoMult)
     wrapDrape.rotation.z = 0.22
     chest.add(wrapDrape)
+  } else if (bp.outfit.style === 'studioJacket') {
+    const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.25, 0.014), metalMat)
+    zipper.position.set(0, 0.125, 0.118 * torsoMult)
+    chest.add(zipper)
   } else if (bp.outfit.style === 'auntieSuit') {
-    // Draped embroidered shoulder shawl + gold brooch
     const shawl = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.28, 0.028), innerMat)
     shawl.position.set(0.115 * shoulderMult, 0.13, 0.098 * torsoMult)
     shawl.rotation.z = 0.12
@@ -494,9 +518,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
 
   let teaCupGroup: THREE.Group | null = null
 
-  // Real 3-joint arms (Shoulder -> Elbow -> Wrist)
   const buildArm = (side: -1 | 1) => {
-    // side = -1 is actor's anatomical right (-X); side = +1 is actor's anatomical left (+X)
     const shoulder = new THREE.Group()
     shoulder.position.set(side * (isFemale ? 0.188 : 0.228) * shoulderMult, 0.222, 0)
     chest.add(shoulder)
@@ -582,7 +604,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     thumb.rotation.x = 0.55
     wrist.add(thumb)
 
-    // Porcelain teacup held neatly in actor's left hand (+X) when sipping tea
     if (bp.accessories?.teaCup && side === 1) {
       teaCupGroup = new THREE.Group()
       teaCupGroup.position.set(-0.02, -0.06, 0.045)
@@ -607,11 +628,11 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     return { shoulder, elbow, wrist }
   }
 
-  const rightArm = buildArm(-1) // Anatomical right (-X)
-  const leftArm = buildArm(1) // Anatomical left (+X)
+  const rightArm = buildArm(-1)
+  const leftArm = buildArm(1)
 
   // ==========================================================================
-  // 2. SCULPTED HEAD ASSEMBLY (With Live Smooth Normal Updates)
+  // 2. SCULPTED HEAD ASSEMBLY + TEARDROPS
   // ==========================================================================
   const neck = new THREE.Group()
   neck.position.set(0, 0.255, 0.006)
@@ -755,6 +776,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     clearcoat: 1.0,
     clearcoatRoughness: 0.04,
   })
+  disposables.push(eyeMat)
 
   const eyeRadius = isFemale ? 0.09 : 0.086
   const makeEye = (side: -1 | 1) => {
@@ -774,7 +796,19 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     const brow = createCurvedEyebrow(side, isFemale ? 0.009 : 0.0125, hairMat)
     headUnit.add(brow)
 
-    return { eyeBall, eyelid, brow }
+    const tearDrop = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 12), tearMat)
+    tearDrop.scale.set(0.75, 1.55, 0.6)
+    tearDrop.position.set(side * 0.21, 0.06, 0.745)
+    tearDrop.visible = false
+    headUnit.add(tearDrop)
+
+    const tearStreak = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.12, 6, 10), tearMat)
+    tearStreak.scale.set(0.8, 1.0, 0.35)
+    tearStreak.position.set(side * 0.22, -0.02, 0.742)
+    tearStreak.visible = false
+    headUnit.add(tearStreak)
+
+    return { eyeBall, eyelid, brow, tearDrop, tearStreak }
   }
 
   const rEye = makeEye(-1)
@@ -885,10 +919,12 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
   }
 
   // ==========================================================================
-  // 3. SMOOTH, ZERO-JITTER ACTING & SITTING/WALKING KINEMATICS
+  // 3. EMOTIONAL ACTING, TEARDROPS & PHASED CHOREOGRAPHY
   // ==========================================================================
-  let smoothBrow = 0
+  let smoothBrowY = 0
+  let smoothBrowTilt = 0 // + angry inward scowl (\ /), - sad/crying inner-up (/ \)
   let smoothSmile = 0.05
+  let smoothSquint = 0
   let smoothSit = 0
   let walkPhase = 0
   let lastFaceHash = -1
@@ -902,6 +938,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     posture,
     emotion,
     action = 'idle',
+    actionElapsed = 0,
     moveSpeed = 0,
     speechEnergy,
     blink,
@@ -910,75 +947,110 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     gazeYaw = 0,
     gazePitch = 0,
   }: ActingFrameInput) => {
-    // Layered damping rates create organic follow-through (no robotic lockstep)
-    const kPosture = 1 - Math.exp(-5.5 * dt)
-    const kTorso = 1 - Math.exp(-6.5 * dt)
-    const kArm = 1 - Math.exp(-7.5 * dt)
-    const kWrist = 1 - Math.exp(-10.5 * dt)
-    const kHead = 1 - Math.exp(-7.0 * dt)
-    const kEye = 1 - Math.exp(-16.0 * dt)
-    const kFace = 1 - Math.exp(-10.0 * dt)
+    const kPosture = 1 - Math.exp(-6.0 * dt)
+    const kTorso = 1 - Math.exp(-8.5 * dt)
+    const kArm = 1 - Math.exp(-10.5 * dt)
+    const kWrist = 1 - Math.exp(-13.0 * dt)
+    const kHead = 1 - Math.exp(-8.5 * dt)
+    const kEye = 1 - Math.exp(-18.0 * dt)
+    const kFace = 1 - Math.exp(-12.0 * dt)
 
-    // 1. Facial Expression (strictly disciplined: subtle for listeners, clear for speaker)
-    let targetBrow = 0
-    let targetSmile = 0.05
+    let targetBrowY = 0
+    let targetBrowTilt = 0
+    let targetSmile = 0.04
+    let targetSquint = 0
     let extraJawDrop = 0
     let extraLipPress = 0
+    let jawGain = 1.0
+    let lipQuiver = 0
     let extraLookX = lookX
 
     if (emotion === 'warm') {
-      targetBrow = 0.2
+      targetBrowY = 0.22
       targetSmile = 0.3
     } else if (emotion === 'amused') {
-      targetBrow = 0.3
+      targetBrowY = 0.3
       targetSmile = 0.48
     } else if (emotion === 'earnest') {
-      targetBrow = -0.18
-      targetSmile = 0.02
+      targetBrowY = -0.15
+      targetBrowTilt = 0.09
+      targetSmile = 0.0
     } else if (emotion === 'intrigued') {
-      targetBrow = 0.42
-      targetSmile = 0.12
+      targetBrowY = 0.42
+      targetSmile = 0.1
     } else if (emotion === 'passionate') {
-      targetBrow = 0.3
-      targetSmile = 0.14
+      targetBrowY = 0.25
+      targetBrowTilt = 0.12
+      targetSmile = 0.05
+      jawGain = 1.15
     } else if (emotion === 'angry') {
-      targetBrow = -0.45
-      targetSmile = -0.06
+      targetBrowY = -0.45
+      targetBrowTilt = 0.24
+      targetSmile = -0.14
+      targetSquint = 0.22
+      jawGain = 1.2
+    } else if (emotion === 'furious') {
+      targetBrowY = -0.68
+      targetBrowTilt = 0.34
+      targetSmile = -0.28
+      targetSquint = 0.32
+      jawGain = 1.38
     } else if (emotion === 'shocked') {
-      targetBrow = 0.72
-      targetSmile = -0.04
-      if (!isSpeaking) extraJawDrop = 0.28
+      targetBrowY = 0.78
+      targetBrowTilt = -0.08
+      targetSmile = -0.08
+      if (!isSpeaking) extraJawDrop = 0.3
     } else if (emotion === 'guilty') {
-      targetBrow = 0.22
-      targetSmile = 0.12
-      if (!isSpeaking) extraLipPress = 0.45
-      extraLookX = Math.sin(time * 2.2) * 0.06
+      targetBrowY = 0.18
+      targetBrowTilt = -0.12
+      targetSmile = -0.05
+      if (!isSpeaking) extraLipPress = 0.4
+      extraLookX = Math.sin(time * 2.4) * 0.06
+    } else if (emotion === 'whimpering') {
+      targetBrowY = 0.36
+      targetBrowTilt = -0.26
+      targetSmile = -0.32
+      targetSquint = 0.25
+      lipQuiver = Math.sin(time * 21) * 0.007
+      if (!isSpeaking) extraJawDrop = 0.14 + Math.sin(time * 6) * 0.05
+    } else if (emotion === 'crying') {
+      targetBrowY = 0.42
+      targetBrowTilt = -0.34
+      targetSmile = -0.42
+      targetSquint = 0.42
+      lipQuiver = Math.sin(time * 18) * 0.009
+      if (!isSpeaking) extraJawDrop = 0.2 + Math.pow(Math.max(0, Math.sin(time * 4.8)), 2) * 0.12
     } else if (emotion === 'deadpan') {
-      targetBrow = -0.08
+      targetBrowY = -0.06
       targetSmile = 0.0
     }
 
-    smoothBrow = THREE.MathUtils.lerp(
-      smoothBrow,
-      targetBrow + (isSpeaking ? speechEnergy * 0.14 : 0),
+    smoothBrowY = THREE.MathUtils.lerp(
+      smoothBrowY,
+      targetBrowY + (isSpeaking ? speechEnergy * (emotion === 'furious' ? 0.24 : 0.14) : 0),
       kFace
     )
+    smoothBrowTilt = THREE.MathUtils.lerp(smoothBrowTilt, targetBrowTilt, kFace)
     smoothSmile = THREE.MathUtils.lerp(smoothSmile, targetSmile, kFace)
+    smoothSquint = THREE.MathUtils.lerp(smoothSquint, targetSquint, kFace)
 
-    const effectiveJaw = Math.max(pose.jawOpen, extraJawDrop)
+    const effectiveJaw = THREE.MathUtils.clamp(
+      Math.max(pose.jawOpen * jawGain, extraJawDrop),
+      0,
+      1.15
+    )
     const effectivePress = Math.max(pose.lipPress, extraLipPress)
 
-    // Deform head vertices & refresh normals smoothly only when face moves
     const faceHash =
       Math.round(effectiveJaw * 100) * 10000 +
       Math.round(smoothSmile * 100) * 100 +
       Math.round(pose.lipWidth * 100)
     if (faceHash !== lastFaceHash) {
       lastFaceHash = faceHash
-      const jawDropY = effectiveJaw * 0.09
-      const jawBackZ = effectiveJaw * 0.03
-      const smileLift = (pose.smile + smoothSmile * 0.45) * 0.032
-      const widthDelta = pose.lipWidth * 0.03
+      const jawDropY = effectiveJaw * 0.095
+      const jawBackZ = effectiveJaw * 0.032
+      const smileLift = (pose.smile + smoothSmile * 0.5) * 0.034
+      const widthDelta = pose.lipWidth * 0.032
 
       for (let i = 0; i < hPos.count; i++) {
         const jw = jawWeights[i]
@@ -1001,43 +1073,65 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     }
 
     const widthScale = THREE.MathUtils.clamp(
-      1 + pose.lipWidth * 0.3 + smoothSmile * 0.1,
+      1 + pose.lipWidth * 0.32 + smoothSmile * 0.1 + (emotion === 'furious' && isSpeaking ? 0.16 : 0),
       0.62,
-      1.36
+      1.42
     )
     const roundForward = pose.lipRound * 0.038
 
     upperLip.position.y =
       mouthY +
       0.022 +
-      pose.upperLipLift * 0.035 +
-      pose.lipOpen * 0.018 -
+      pose.upperLipLift * 0.038 +
+      pose.lipOpen * 0.02 -
       effectivePress * 0.011 +
-      smoothSmile * 0.008
+      smoothSmile * 0.008 +
+      (emotion === 'furious' && isSpeaking ? 0.018 : 0)
     upperLip.position.z = mouthZ + 0.018 + roundForward
-    upperLip.scale.set(widthScale, 1 + pose.lipOpen * 0.12, 1 + pose.lipRound * 0.22)
+    upperLip.scale.set(widthScale, 1 + pose.lipOpen * 0.14, 1 + pose.lipRound * 0.22)
 
-    jawPivot.rotation.x = effectiveJaw * 0.26 + pose.lipOpen * 0.11
-    jawPivot.position.y = mouthY - 0.012 - pose.lipOpen * 0.028
+    jawPivot.rotation.x = effectiveJaw * 0.28 + pose.lipOpen * 0.12
+    jawPivot.position.y = mouthY - 0.012 - pose.lipOpen * 0.03 + lipQuiver
 
     lowerLip.position.z = 0.048 + roundForward - pose.lowerLipTuck * 0.038
     lowerLip.position.y =
-      -0.018 - pose.lowerLipDrop * 0.012 + pose.lowerLipTuck * 0.024 + effectivePress * 0.011
-    lowerLip.scale.set(widthScale, 1 + pose.lipOpen * 0.12, 1 + pose.lipRound * 0.22)
+      -0.018 - pose.lowerLipDrop * 0.014 + pose.lowerLipTuck * 0.024 + effectivePress * 0.011 + lipQuiver
+    lowerLip.scale.set(widthScale, 1 + pose.lipOpen * 0.14, 1 + pose.lipRound * 0.22)
 
     tongue.position.y = -0.018 + pose.tongueRaise * 0.048
     tongue.position.z = 0.028 + pose.tongueRaise * 0.03
 
-    // Brows, Blinks & Eyes (eyes lead head slightly)
-    const browOffsetY = 0.295 + smoothBrow * 0.015
+    // Eyebrows: angry scowl (\ /) vs. crying inner-up (/ \)
+    const browOffsetY = 0.295 + smoothBrowY * 0.018
     lEye.brow.position.y = browOffsetY
     rEye.brow.position.y = browOffsetY
-    lEye.brow.rotation.z = 0.08 - smoothBrow * 0.08
-    rEye.brow.rotation.z = -0.08 + smoothBrow * 0.08
+    lEye.brow.rotation.z = smoothBrowTilt
+    rEye.brow.rotation.z = -smoothBrowTilt
 
-    const lidRot = THREE.MathUtils.lerp(-0.88, 0.35, emotion === 'shocked' ? 0 : blink)
+    // Eyelids: flinch reflex clamp, angry squint, sobbing spasms
+    const flinchShut = action === 'flinch' && actionElapsed < 0.24 ? 1.0 : 0.0
+    const sobSquint =
+      emotion === 'crying' ? Math.pow(Math.max(0, Math.sin(time * 4.6)), 3) * 0.45 : 0
+    const effectiveBlink = Math.max(blink, flinchShut, smoothSquint * 0.48 + sobSquint)
+    const lidRot = THREE.MathUtils.lerp(-0.88, 0.36, emotion === 'shocked' ? 0 : effectiveBlink)
     lEye.eyelid.rotation.x = lidRot
     rEye.eyelid.rotation.x = lidRot
+
+    // Animated teardrops on whimpering / crying
+    const showTears = emotion === 'crying' || emotion === 'whimpering'
+    lEye.tearDrop.visible = showTears
+    rEye.tearDrop.visible = showTears
+    lEye.tearStreak.visible = emotion === 'crying'
+    rEye.tearStreak.visible = emotion === 'crying'
+    if (showTears) {
+      const dropL = (time * 0.42) % 1
+      const dropR = (time * 0.37 + 0.45) % 1
+      lEye.tearDrop.position.y = 0.075 - dropL * 0.24
+      rEye.tearDrop.position.y = 0.075 - dropR * 0.24
+      const tearScale = emotion === 'crying' ? 1.15 : 0.72
+      lEye.tearDrop.scale.set(0.75 * tearScale, 1.55 * tearScale, 0.6 * tearScale)
+      rEye.tearDrop.scale.set(0.75 * tearScale, 1.55 * tearScale, 0.6 * tearScale)
+    }
 
     const clampedGazeYaw = THREE.MathUtils.clamp(gazeYaw, -0.65, 0.65)
     const targetEyeY = -Math.PI / 2 + clampedGazeYaw * 0.24 + extraLookX
@@ -1047,7 +1141,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     lEye.eyeBall.rotation.z = THREE.MathUtils.lerp(lEye.eyeBall.rotation.z, targetEyeZ, kEye)
     rEye.eyeBall.rotation.z = THREE.MathUtils.lerp(rEye.eyeBall.rotation.z, targetEyeZ, kEye)
 
-    // 2. Smooth Posture Blending (Standing <-> Sitting) & Velocity-Driven Walking
+    // Smooth Posture Blending & Walking Kinematics
     const isWalking = moveSpeed > 0.04
     const targetSit = posture === 'sitting' && !isWalking ? 1 : 0
     smoothSit = THREE.MathUtils.lerp(smoothSit, targetSit, kPosture)
@@ -1057,10 +1151,8 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       walkPhase += moveSpeed * dt * 4.8
     }
 
-    // Leg kinematics: clean blend between sitting (-90° hip, +90° knee), standing, and walking
     const sitHipX = -1.52
     const sitKneeX = 1.52
-
     const walkLeftHipX = Math.sin(walkPhase) * 0.52 * walkBlend
     const walkRightHipX = -Math.sin(walkPhase) * 0.52 * walkBlend
     const walkLeftKneeX = Math.max(0, Math.sin(walkPhase + 0.75)) * 0.68 * walkBlend
@@ -1077,7 +1169,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       kTorso
     )
 
-    // Slight natural knee separation when sitting
     leftLeg.hipJoint.rotation.x = THREE.MathUtils.lerp(
       leftLeg.hipJoint.rotation.x,
       THREE.MathUtils.lerp(walkLeftHipX, sitHipX, smoothSit),
@@ -1098,7 +1189,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       -smoothSit * (isFemale ? 0.04 : 0.14),
       kPosture
     )
-
     leftLeg.kneeJoint.rotation.x = THREE.MathUtils.lerp(
       leftLeg.kneeJoint.rotation.x,
       THREE.MathUtils.lerp(walkLeftKneeX, sitKneeX, smoothSit),
@@ -1110,44 +1200,93 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       kPosture
     )
 
-    // 3. Breathing, Torso Lean & Smooth Head Orientation
+    // Breathing, Sobbing Spasms, Torso Lean & Head Acting
+    const isSobbing = emotion === 'crying' || action === 'breakDown'
+    const isTrembling = emotion === 'whimpering' || emotion === 'crying' || action === 'flinch'
+    const isFurious = emotion === 'furious' || emotion === 'angry'
+
+    const sobPulse = isSobbing ? Math.pow(Math.max(0, Math.sin(time * 4.8)), 3) : 0
+    const furiousBreath = isFurious ? Math.sin(time * 4.2) * 0.008 : 0
     const breathPhase = time * 1.45 + bp.skin.seed * 0.01
     const inhaleBoost = isPreparingToSpeak ? 0.01 : 0
-    chest.position.y = 0.22 + Math.sin(breathPhase) * 0.0035 + inhaleBoost
-    chest.scale.z = 1 + Math.sin(breathPhase) * 0.012 + inhaleBoost * 1.2
 
-    let targetSpineX = smoothSit * -0.04 // Comfortable upright seated posture
-    if (action === 'leanIn') targetSpineX = 0.11
-    else if (action === 'rubTemples') targetSpineX = 0.08
-    else if (isWalking) targetSpineX = 0.05 * walkBlend
+    chest.position.y =
+      0.22 +
+      Math.sin(breathPhase) * 0.0035 +
+      inhaleBoost +
+      sobPulse * 0.014 +
+      furiousBreath +
+      (action === 'flinch' ? 0.012 : 0)
+    chest.scale.z =
+      1 + Math.sin(breathPhase) * 0.012 + sobPulse * 0.045 + Math.abs(furiousBreath) * 2.5
+
+    let targetSpineX = smoothSit * -0.04
+    let targetSpineZ = 0
+    if (action === 'leanIn') {
+      targetSpineX = 0.13
+    } else if (action === 'slamTable') {
+      targetSpineX = actionElapsed < 0.15 ? -0.08 : 0.28 + Math.sin(time * 5) * 0.015
+    } else if (action === 'flinch') {
+      targetSpineX = actionElapsed < 0.25 ? -0.18 : -0.1
+      targetSpineZ = -0.05
+    } else if (action === 'breakDown') {
+      targetSpineX = 0.18 + sobPulse * 0.05
+      targetSpineZ = Math.sin(time * 2.6) * 0.025
+    } else if (action === 'rubTemples') {
+      targetSpineX = 0.08
+    } else if (isWalking) {
+      targetSpineX = 0.05 * walkBlend
+    }
 
     spine.rotation.x = THREE.MathUtils.lerp(spine.rotation.x, targetSpineX, kTorso)
+    spine.rotation.z = THREE.MathUtils.lerp(spine.rotation.z, targetSpineZ, kTorso)
     spine.rotation.y = THREE.MathUtils.lerp(
       spine.rotation.y,
       isWalking ? 0 : clampedGazeYaw * 0.18,
       kTorso
     )
 
-    const speakNod = isSpeaking ? Math.sin(time * 3.4 + bp.skin.seed) * 0.022 * speechEnergy : 0
-    const targetHeadYaw = isWalking ? 0 : clampedGazeYaw * 0.62
+    const speakNod = isSpeaking
+      ? Math.sin(time * (isFurious ? 6.2 : 3.4) + bp.skin.seed) *
+        (isFurious ? 0.045 : 0.022) *
+        speechEnergy
+      : 0
+    const trembleYaw = isTrembling ? Math.sin(time * 22) * 0.012 : 0
+    const targetHeadYaw =
+      isWalking
+        ? 0
+        : clampedGazeYaw * 0.62 +
+          trembleYaw +
+          (action === 'flinch' && actionElapsed < 0.3 ? -0.16 : 0)
     const targetHeadPitch =
       gazePitch +
       speakNod +
-      (action === 'rubTemples' ? 0.14 : action === 'sipTea' ? 0.05 : 0)
+      (action === 'rubTemples'
+        ? 0.14
+        : action === 'breakDown'
+          ? 0.22 + sobPulse * 0.06
+          : action === 'flinch'
+            ? 0.1
+            : action === 'slamTable'
+              ? -0.08
+              : 0)
     const targetHeadRoll =
       emotion === 'amused' || emotion === 'intrigued'
         ? clampedGazeYaw * -0.06
-        : emotion === 'deadpan'
-          ? 0
-          : Math.sin(time * 0.6 + bp.skin.seed) * 0.015
+        : emotion === 'crying' || emotion === 'whimpering'
+          ? -0.08 + Math.sin(time * 3.1) * 0.03
+          : emotion === 'furious'
+            ? Math.sin(time * 5.4) * 0.03
+            : emotion === 'deadpan'
+              ? 0
+              : Math.sin(time * 0.6 + bp.skin.seed) * 0.015
 
     headPivot.rotation.y = THREE.MathUtils.lerp(headPivot.rotation.y, targetHeadYaw, kHead)
     headPivot.rotation.x = THREE.MathUtils.lerp(headPivot.rotation.x, targetHeadPitch, kHead)
     headPivot.rotation.z = THREE.MathUtils.lerp(headPivot.rotation.z, targetHeadRoll, kHead)
     neck.rotation.y = THREE.MathUtils.lerp(neck.rotation.y, targetHeadYaw * 0.35, kHead)
 
-    // 4. Explicit Left & Right Arm Choreography (No role swapping, strict speaker discipline)
-    // Default calm resting poses: lap when seated, relaxed at sides when standing
+    // Explicit Left & Right Arm Choreography
     let rShX = THREE.MathUtils.lerp(-0.06, -0.34, smoothSit)
     let rShZ = THREE.MathUtils.lerp(-0.06, -0.04, smoothSit)
     let rElX = THREE.MathUtils.lerp(-0.18, -0.92, smoothSit)
@@ -1167,15 +1306,61 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     }
 
     if (isWalking) {
-      // Natural reciprocal walking arm swing
       rShX = Math.sin(walkPhase) * 0.38 * walkBlend
       lShX = -Math.sin(walkPhase) * 0.38 * walkBlend
       rElX = -0.22 - Math.max(0, -Math.sin(walkPhase)) * 0.25 * walkBlend
       lElX = -0.22 - Math.max(0, Math.sin(walkPhase)) * 0.25 * walkBlend
       rElY = 0
       lElY = 0
+    } else if (action === 'slamTable') {
+      if (actionElapsed < 0.15) {
+        rShX = -1.65
+        rShZ = -0.22
+        rElX = -1.25
+        rElY = 0.1
+        lShX = -0.62
+        lElX = -0.82
+      } else {
+        const jab = isSpeaking ? Math.sin(time * 8.5) * 0.04 * speechEnergy : 0
+        rShX = -0.88 + jab
+        rShZ = -0.12
+        rElX = -0.52
+        rElY = 0.14
+        rWrX = 0.45
+
+        lShX = -0.84 - jab * 0.5
+        lShZ = 0.12
+        lElX = -0.58
+        lElY = -0.14
+        lWrX = 0.45
+      }
+    } else if (action === 'flinch') {
+      const shake = Math.sin(time * 24) * 0.025
+      rShX = -0.85 + shake
+      rShZ = -0.16
+      rElX = -1.55
+      rElY = 0.35
+      rWrX = -0.25
+
+      lShX = -0.82 - shake
+      lShZ = 0.16
+      lElX = -1.52
+      lElY = -0.35
+      lWrX = -0.25
+    } else if (action === 'breakDown') {
+      const shake = Math.sin(time * 16) * 0.02
+      rShX = -1.22 + sobPulse * 0.06
+      rShZ = 0.12 + shake
+      rElX = -1.68
+      rElY = 0.38
+      rWrX = -0.15
+
+      lShX = -1.16 + sobPulse * 0.05
+      lShZ = -0.12 - shake
+      lElX = -1.62
+      lElY = -0.38
+      lWrX = -0.15
     } else if (action === 'crossedArms') {
-      // Properly folded arms across the chest (both elbows angled inward!)
       rShX = -0.44
       rShZ = 0.14
       rElX = -1.42
@@ -1186,21 +1371,18 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       lElX = -1.46
       lElY = -0.88
     } else if (action === 'sipTea') {
-      // Left hand smoothly raises teacup toward lips; right hand stays poised in lap
       lShX = -0.74
       lShZ = -0.16
       lElX = -1.52
       lElY = -0.46
       lWrX = 0.22
     } else if (action === 'rubTemples') {
-      // Calm exasperated hand-to-forehead (no clipping)
       rShX = -1.36
       rShZ = 0.16
       rElX = -1.68
       rElY = 0.42
       rWrX = -0.2
     } else if (action === 'shrug' && isSpeaking) {
-      // Open-palm dry comedic shrug
       rShX = -0.42
       rShZ = -0.24
       rElX = -1.18
@@ -1222,20 +1404,17 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       lElX = -1.12
       lElY = 0.1
     } else if (action === 'pointTo' && isSpeaking) {
-      // Clean conversational point with right hand
       rShX = -0.95
       rShZ = -0.12
       rElX = -0.35
       rElY = THREE.MathUtils.clamp(clampedGazeYaw * 0.45, -0.35, 0.35)
     } else if (action === 'wagFinger' && isSpeaking) {
-      // Subtle forearm/wrist accent (no frantic upper-arm flapping!)
       rShX = -0.78
       rShZ = -0.12
       rElX = -1.15
       rElY = 0.15
       rWrZ = Math.sin(time * 5.2) * 0.24
     } else if (isSpeaking) {
-      // Disciplined, organic conversational hand beats ONLY while speaking
       const phrase = Math.sin(time * 2.5 + bp.skin.seed) * speechEnergy
       const accent = Math.cos(time * 1.9 + bp.skin.seed) * speechEnergy
 
@@ -1252,7 +1431,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
         lElY = -0.12
         lWrX = -phrase * 0.14
       } else {
-        // talkingCalm / default speaking gesture: right hand gestures lightly, left rests
         rShX = -0.42 - speechEnergy * 0.1 + phrase * 0.06
         rShZ = -0.1
         rElX = -1.04 + accent * 0.1
@@ -1261,17 +1439,19 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       }
     }
 
-    rightArm.shoulder.rotation.x = THREE.MathUtils.lerp(rightArm.shoulder.rotation.x, rShX, kArm)
-    rightArm.shoulder.rotation.z = THREE.MathUtils.lerp(rightArm.shoulder.rotation.z, rShZ, kArm)
-    rightArm.elbow.rotation.x = THREE.MathUtils.lerp(rightArm.elbow.rotation.x, rElX, kArm)
-    rightArm.elbow.rotation.y = THREE.MathUtils.lerp(rightArm.elbow.rotation.y, rElY, kArm)
+    const armRate = action === 'slamTable' || action === 'flinch' ? 1 - Math.exp(-19 * dt) : kArm
+
+    rightArm.shoulder.rotation.x = THREE.MathUtils.lerp(rightArm.shoulder.rotation.x, rShX, armRate)
+    rightArm.shoulder.rotation.z = THREE.MathUtils.lerp(rightArm.shoulder.rotation.z, rShZ, armRate)
+    rightArm.elbow.rotation.x = THREE.MathUtils.lerp(rightArm.elbow.rotation.x, rElX, armRate)
+    rightArm.elbow.rotation.y = THREE.MathUtils.lerp(rightArm.elbow.rotation.y, rElY, armRate)
     rightArm.wrist.rotation.x = THREE.MathUtils.lerp(rightArm.wrist.rotation.x, rWrX, kWrist)
     rightArm.wrist.rotation.z = THREE.MathUtils.lerp(rightArm.wrist.rotation.z, rWrZ, kWrist)
 
-    leftArm.shoulder.rotation.x = THREE.MathUtils.lerp(leftArm.shoulder.rotation.x, lShX, kArm)
-    leftArm.shoulder.rotation.z = THREE.MathUtils.lerp(leftArm.shoulder.rotation.z, lShZ, kArm)
-    leftArm.elbow.rotation.x = THREE.MathUtils.lerp(leftArm.elbow.rotation.x, lElX, kArm)
-    leftArm.elbow.rotation.y = THREE.MathUtils.lerp(leftArm.elbow.rotation.y, lElY, kArm)
+    leftArm.shoulder.rotation.x = THREE.MathUtils.lerp(leftArm.shoulder.rotation.x, lShX, armRate)
+    leftArm.shoulder.rotation.z = THREE.MathUtils.lerp(leftArm.shoulder.rotation.z, lShZ, armRate)
+    leftArm.elbow.rotation.x = THREE.MathUtils.lerp(leftArm.elbow.rotation.x, lElX, armRate)
+    leftArm.elbow.rotation.y = THREE.MathUtils.lerp(leftArm.elbow.rotation.y, lElY, armRate)
     leftArm.wrist.rotation.x = THREE.MathUtils.lerp(leftArm.wrist.rotation.x, lWrX, kWrist)
     leftArm.wrist.rotation.z = THREE.MathUtils.lerp(leftArm.wrist.rotation.z, lWrZ, kWrist)
   }
@@ -1421,18 +1601,14 @@ export const CAST_LIBRARY: Record<string, ActorBlueprint> = {
     hair: { style: 'shortCrop', colorHex: 0x3b3532 },
     outfit: {
       style: 'blazer',
-      topHex: 0x574c3f, // Classic weathered detective tan-brown jacket
+      topHex: 0x574c3f,
       innerHex: 0xe2e8f0,
       bottomHex: 0x1e242b,
       shoeHex: 0x1f1916,
       metalHex: 0xcbd5e1,
     },
     accessories: { watch: true, teaCup: true },
-    voice: {
-      pitch: 0.94,
-      rate: 0.96,
-      preferredNames: ['brian', 'andrew', 'guy'],
-    },
+    voice: { pitch: 0.94, rate: 0.96, preferredNames: ['brian', 'andrew', 'guy'] },
   },
 
   vance: {
@@ -1451,18 +1627,14 @@ export const CAST_LIBRARY: Record<string, ActorBlueprint> = {
     hair: { style: 'highBun', colorHex: 0x1a1412 },
     outfit: {
       style: 'blazer',
-      topHex: 0x1e293b, // Sharp navy precinct blazer
+      topHex: 0x1e293b,
       innerHex: 0xcbd5e1,
       bottomHex: 0x0f172a,
       shoeHex: 0x171413,
       metalHex: 0xd4af37,
     },
     accessories: { earrings: true, watch: true },
-    voice: {
-      pitch: 1.0,
-      rate: 1.0,
-      preferredNames: ['aria', 'ava', 'emma'],
-    },
+    voice: { pitch: 1.0, rate: 1.0, preferredNames: ['aria', 'ava', 'emma'] },
   },
 
   ricky: {
@@ -1482,17 +1654,13 @@ export const CAST_LIBRARY: Record<string, ActorBlueprint> = {
     hair: { style: 'shortCrop', colorHex: 0x1c1614 },
     outfit: {
       style: 'studioJacket',
-      topHex: 0x991b1b, // Infamous red satin bowling-league jacket
-      innerHex: 0xfacc15, // Gold trim/tee
+      topHex: 0x991b1b,
+      innerHex: 0xfacc15,
       bottomHex: 0x1f2937,
       shoeHex: 0x111827,
       metalHex: 0xfacc15,
     },
     accessories: { necklace: true },
-    voice: {
-      pitch: 1.04,
-      rate: 1.04,
-      preferredNames: ['guy', 'andrew', 'brian'],
-    },
+    voice: { pitch: 1.04, rate: 1.04, preferredNames: ['guy', 'andrew', 'brian'] },
   },
 }

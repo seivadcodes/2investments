@@ -11,8 +11,11 @@ export type EmotionKey =
   | 'passionate'
   | 'moved'
   | 'angry'
+  | 'furious'
   | 'shocked'
   | 'guilty'
+  | 'whimpering'
+  | 'crying'
   | 'deadpan'
 
 export type PostureKey = 'standing' | 'sitting'
@@ -29,6 +32,11 @@ export type ActionKey =
   | 'shrug'
   | 'leanIn'
   | 'handsUp'
+  | 'slamTable'
+  | 'flinch'
+  | 'breakDown'
+
+export type VocalFxMode = 'normal' | 'yell' | 'whimper' | 'cry'
 
 export type HairStyle = 'shortCrop' | 'sidePart' | 'longWaves' | 'highBun' | 'messyKid' | 'headwrap'
 export type OutfitStyle =
@@ -127,6 +135,7 @@ export interface ActingFrameInput {
   posture: PostureKey
   emotion: EmotionKey
   action?: ActionKey
+  actionElapsed?: number
   moveSpeed?: number
   speechEnergy: number
   blink: number
@@ -164,7 +173,7 @@ export interface ScriptBeat {
   cameraHint?: 'wide' | 'speaker' | 'doorway' | 'twoShot'
   actions?: Record<string, ActionKey>
   listenerEmotions?: Record<string, EmotionKey>
-  gazeTargets?: Record<string, string> // actorId -> target actorId | 'doorway' | 'camera'
+  gazeTargets?: Record<string, string>
   waypoints?: Record<string, BlockingWaypoint[]>
   voiceOverride?: {
     pitch?: number

@@ -6,13 +6,14 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import {
   ActionKey,
+  ActorBlueprint,
   ActorRig,
-  BlockingWaypoint,
   EmotionKey,
   PostureKey,
   ScriptBeat,
+  VocalFxMode,
 } from '../../studio/types'
-import { buildActor, CAST_LIBRARY } from '../../studio/actorBuilder'
+import { buildActor } from '../../studio/actorBuilder'
 import { buildInterrogationSet } from '../../studio/sets/interrogationSet'
 import {
   ActorPerformanceController,
@@ -22,6 +23,7 @@ import {
   VISEME_POSES,
 } from '../../studio/animationEngine'
 import {
+  BreathCueType,
   EDGE_VOICES,
   EdgeRenderItem,
   EdgeVoiceEngine,
@@ -29,10 +31,13 @@ import {
 
 type CameraMode = 'director' | 'wide' | 'ricky' | 'miller' | 'vance'
 
-interface DramaBeat extends ScriptBeat {
-  preCue?: 'sigh' | 'sharpInhale'
+interface IntenseBeat extends ScriptBeat {
+  preCue?: BreathCueType
+  postCue?: BreathCueType
+  slamAtSec?: number
   pitchHz?: number
-  tensionLevel?: number // 0..1 drives subtle low-end ambience swell
+  vocalFx?: VocalFxMode
+  tensionLevel?: number
 }
 
 interface ActorRuntimeState {
@@ -41,293 +46,154 @@ interface ActorRuntimeState {
   yaw: number
   posture: PostureKey
   visible: boolean
-  queue: BlockingWaypoint[]
 }
 
-const DEFAULT_DRAMA_VOICES: Record<string, string> = {
+const DEFAULT_VOICES: Record<string, string> = {
   miller: 'en-US-BrianMultilingualNeural',
   vance: 'en-US-EmmaMultilingualNeural',
   ricky: 'en-US-AndrewMultilingualNeural',
 }
 
-const INITIAL_ACTOR_STATES: Record<string, Omit<ActorRuntimeState, 'queue'>> = {
-  ricky: { x: -1.0, z: -0.34, yaw: 1.12, posture: 'sitting', visible: true },
-  miller: { x: 1.0, z: -0.34, yaw: -1.12, posture: 'sitting', visible: true },
-  vance: { x: 0.35, z: -1.18, yaw: -0.45, posture: 'standing', visible: true },
+const CRIME_CAST: Record<string, ActorBlueprint> = {
+  miller: {
+    id: 'miller',
+    name: 'Det. Miller',
+    gender: 'male',
+    ageGroup: 'adult',
+    heightScale: 1.03,
+    buildScale: { shoulders: 1.06, torso: 1.06 },
+    skin: {
+      baseHex: '#d9a487',
+      blushHex: 'rgba(195, 92, 82, 0.28)',
+      lipHex: 0xa65359,
+      seed: 3104,
+    },
+    eyes: { irisInner: '#5d6b7a', irisOuter: '#27313d' },
+    hair: { style: 'shortCrop', colorHex: 0x3b3532 },
+    outfit: {
+      style: 'blazer',
+      topHex: 0x574c3f,
+      innerHex: 0xe2e8f0,
+      bottomHex: 0x1e242b,
+      shoeHex: 0x1f1916,
+      metalHex: 0xcbd5e1,
+    },
+    accessories: { watch: true },
+    voice: { pitch: 0.94, rate: 0.96, preferredNames: ['brian', 'andrew', 'guy'] },
+  },
+
+  vance: {
+    id: 'vance',
+    name: 'Det. Vance',
+    gender: 'female',
+    ageGroup: 'adult',
+    heightScale: 0.96,
+    skin: {
+      baseHex: '#c98e6b',
+      blushHex: 'rgba(198, 86, 78, 0.34)',
+      lipHex: 0xa8484f,
+      seed: 6412,
+    },
+    eyes: { irisInner: '#593b22', irisOuter: '#24160b' },
+    hair: { style: 'highBun', colorHex: 0x1a1412 },
+    outfit: {
+      style: 'blazer',
+      topHex: 0x1e293b,
+      innerHex: 0xcbd5e1,
+      bottomHex: 0x0f172a,
+      shoeHex: 0x171413,
+      metalHex: 0xd4af37,
+    },
+    accessories: { earrings: true, watch: true },
+    voice: { pitch: 1.0, rate: 1.0, preferredNames: ['aria', 'ava', 'emma'] },
+  },
+
+  ricky: {
+    id: 'ricky',
+    name: 'Ricky',
+    gender: 'male',
+    ageGroup: 'adult',
+    heightScale: 0.99,
+    buildScale: { shoulders: 0.98, torso: 1.0 },
+    skin: {
+      baseHex: '#cfa082',
+      blushHex: 'rgba(206, 94, 86, 0.36)',
+      lipHex: 0xb0545a,
+      seed: 9182,
+    },
+    eyes: { irisInner: '#614226', irisOuter: '#291a0d' },
+    hair: { style: 'shortCrop', colorHex: 0x1c1614 },
+    outfit: {
+      style: 'studioJacket',
+      topHex: 0x991b1b,
+      innerHex: 0xfacc15,
+      bottomHex: 0x1f2937,
+      shoeHex: 0x111827,
+      metalHex: 0xfacc15,
+    },
+    accessories: { necklace: true },
+    voice: { pitch: 1.04, rate: 1.04, preferredNames: ['guy', 'andrew', 'brian'] },
+  },
 }
 
-const THREE_FOURTEEN_SCRIPT: DramaBeat[] = [
+const INITIAL_ACTOR_STATES: Record<string, ActorRuntimeState> = {
+  ricky: { x: -1.0, z: -0.34, yaw: 1.12, posture: 'sitting', visible: true },
+  miller: { x: 1.0, z: -0.34, yaw: -1.12, posture: 'sitting', visible: true },
+  vance: { x: 0.25, z: -1.16, yaw: -0.42, posture: 'standing', visible: true },
+}
+
+// ~5.5s Emotional Arc: Anger + Table Slam -> Flinch + Whimper -> Breakdown + Crying
+const BREAKPOINT_SCRIPT: IntenseBeat[] = [
   {
     speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'Three fourteen A.M., Harbor Avenue. A twenty-two-year-old paramedic finishes a double shift, crosses the street, and gets left bleeding on the asphalt.',
-    pauseAfter: 0.65,
+    emotion: 'furious',
+    text: 'LOOK AT ME! STOP LYING TO MY FACE!',
+    pauseAfter: 0.08,
     cameraHint: 'speaker',
-    actions: { miller: 'leanIn', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'deadpan', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.91 },
-    pitchHz: -8,
-    tensionLevel: 0.25,
-  },
-  {
-    speakerId: 'miller',
-    emotion: 'deadpan',
-    text: 'Three minutes earlier, your car turns off Dockside. And at three eleven, that camera catches you walking away from the lot in that red jacket.',
-    pauseAfter: 0.7,
-    cameraHint: 'twoShot',
-    actions: { miller: 'pointTo', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'earnest', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.92 },
-    pitchHz: -8,
-    tensionLevel: 0.35,
-  },
-  {
-    speakerId: 'ricky',
-    emotion: 'earnest',
-    text: 'I already gave you my statement, Detective. I was driving home from the east side. Rain came down hard, I clipped something near the curb, I panicked, and I kept going.',
-    pauseAfter: 0.55,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingCalm', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'deadpan', vance: 'intrigued' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.96 },
-    pitchHz: -3,
-    preCue: 'sigh',
-    tensionLevel: 0.35,
-  },
-  {
-    speakerId: 'ricky',
-    emotion: 'deadpan',
-    text: 'Charge me, read me my rights, whatever you have to do. Just stop dragging this out.',
-    pauseAfter: 0.65,
-    cameraHint: 'speaker',
-    actions: { ricky: 'idle', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'intrigued', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: -5,
-    tensionLevel: 0.4,
-  },
-  {
-    speakerId: 'vance',
-    emotion: 'earnest',
-    text: 'That is a very neat confession, Ricky. Almost rehearsed. One problem—it did not rain last night. Not a single drop between midnight and sunrise.',
-    pauseAfter: 0.65,
-    cameraHint: 'wide',
-    actions: { vance: 'talkingCalm', ricky: 'idle', miller: 'idle' },
-    listenerEmotions: { ricky: 'guilty', miller: 'deadpan' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    waypoints: {
-      vance: [{ x: -0.15, z: -1.1, yaw: -0.58, posture: 'standing', speed: 0.85 }],
-    },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: -4,
-    tensionLevel: 0.55,
-  },
-  {
-    speakerId: 'ricky',
-    emotion: 'guilty',
-    text: 'Mist, fog, whatever—it was dark out there, my windshield was fogged up.',
-    pauseAfter: 0.45,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingCalm', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'deadpan', vance: 'deadpan' },
-    gazeTargets: { ricky: 'vance', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 1.03 },
-    pitchHz: 2,
-    tensionLevel: 0.58,
-  },
-  {
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'And your seat was pushed all the way forward, Ricky. You are six feet tall. Forensics had to slide the seat back four inches just to get behind the wheel.',
-    pauseAfter: 0.7,
-    cameraHint: 'speaker',
-    actions: { miller: 'leanIn', ricky: 'idle', vance: 'crossedArms' },
+    actions: { miller: 'slamTable', ricky: 'flinch', vance: 'crossedArms' },
     listenerEmotions: { ricky: 'shocked', vance: 'earnest' },
     gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.9 },
-    pitchHz: -9,
-    preCue: 'sigh',
-    tensionLevel: 0.68,
-  },
-  {
-    speakerId: 'vance',
-    emotion: 'earnest',
-    text: 'And we pulled your phone records. At three oh-six—eight minutes before the crash—your cell pinged a tower twelve miles north, at your apartment. Then at three sixteen, you received a forty-second call from your brother Marco.',
-    pauseAfter: 0.6,
-    cameraHint: 'speaker',
-    actions: { vance: 'talkingEmphatic', ricky: 'rubTemples', miller: 'idle' },
-    listenerEmotions: { ricky: 'guilty', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    voiceOverride: { rate: 0.95 },
-    pitchHz: -3,
-    tensionLevel: 0.78,
-  },
-  {
-    speakerId: 'ricky',
-    emotion: 'angry',
-    text: 'Leave Marco out of this! He is nineteen years old, he was not even near that street!',
-    pauseAfter: 0.42,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingEmphatic', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'deadpan', vance: 'earnest' },
-    gazeTargets: { ricky: 'vance', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 1.06 },
-    pitchHz: 6,
-    preCue: 'sharpInhale',
-    tensionLevel: 0.85,
-  },
-  {
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'You drove down there in a cab, Ricky. You wiped down the steering wheel, put your own jacket on in front of the dock camera, and walked in here hoping we would close the file before anyone looked at him.',
-    pauseAfter: 0.6,
-    cameraHint: 'twoShot',
-    actions: { miller: 'talkingCalm', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'guilty', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.91 },
-    pitchHz: -8,
-    tensionLevel: 0.88,
-  },
-  {
-    speakerId: 'ricky',
-    emotion: 'angry',
-    text: 'This conversation is over. I want a lawyer. I am not sitting here while you invent a story about my brother.',
-    pauseAfter: 0.35,
-    cameraHint: 'wide',
-    actions: { ricky: 'talkingEmphatic', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'deadpan', vance: 'earnest' },
-    gazeTargets: { ricky: 'doorway', miller: 'ricky', vance: 'ricky' },
-    waypoints: {
-      ricky: [
-        { x: -0.92, z: 0.24, yaw: 0.35, posture: 'standing', speed: 1.05 },
-        { x: 0.65, z: 0.42, yaw: 1.4, posture: 'standing', speed: 1.15 },
-      ],
-    },
-    voiceOverride: { rate: 1.02 },
-    pitchHz: 4,
-    tensionLevel: 0.92,
-  },
-  {
-    speakerId: 'vance',
-    emotion: 'earnest',
-    text: 'Sit down, Ricky. You are not under arrest for the crash—you are about to be arrested for felony obstruction. And there is something your brother did not tell you.',
-    pauseAfter: 0.7,
-    cameraHint: 'wide',
-    actions: { vance: 'pointTo', ricky: 'idle', miller: 'idle' },
-    listenerEmotions: { ricky: 'shocked', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    waypoints: {
-      vance: [
-        { x: 1.54, z: -0.95, yaw: 0.9, posture: 'standing', speed: 1.25 },
-        { x: 1.58, z: 0.12, yaw: -1.35, posture: 'standing', speed: 1.2 },
-      ],
-      ricky: [
-        { x: -0.92, z: 0.24, yaw: -1.4, posture: 'standing', speed: 0.9 },
-        { x: -1.0, z: -0.34, yaw: 1.12, posture: 'sitting', speed: 0.88 },
-      ],
-    },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: -4,
+    voiceOverride: { rate: 1.14 },
+    pitchHz: 10,
+    vocalFx: 'yell',
+    slamAtSec: 0.16,
     tensionLevel: 0.95,
   },
   {
     speakerId: 'ricky',
-    emotion: 'shocked',
-    text: 'What are you talking about? Is the paramedic... did she make it?',
-    pauseAfter: 0.5,
+    emotion: 'whimpering',
+    text: 'Please—stop—I did not mean to!',
+    pauseAfter: 0.12,
     cameraHint: 'speaker',
-    actions: { ricky: 'leanIn', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'earnest', vance: 'earnest' },
-    gazeTargets: { ricky: 'vance', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.96 },
-    pitchHz: 2,
-    preCue: 'sharpInhale',
-    tensionLevel: 0.95,
-  },
-  {
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'She came out of surgery twenty minutes ago. She is going to live. And she remembered the driver stepping out of the car for three seconds before he ran—a terrified kid with a scar over his left eyebrow.',
-    pauseAfter: 0.8,
-    cameraHint: 'twoShot',
-    actions: { miller: 'leanIn', ricky: 'rubTemples', vance: 'idle' },
-    listenerEmotions: { ricky: 'moved', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.88 },
-    pitchHz: -10,
+    actions: { ricky: 'flinch', miller: 'leanIn', vance: 'crossedArms' },
+    listenerEmotions: { miller: 'angry', vance: 'earnest' },
+    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
+    voiceOverride: { rate: 1.05 },
+    pitchHz: 14,
+    vocalFx: 'whimper',
+    preCue: 'whimper',
     tensionLevel: 1.0,
   },
   {
-    speakerId: 'vance',
-    emotion: 'deadpan',
-    text: 'A patrol unit is already parked outside Marco’s building waiting on my call. If we kick his door in right now, he goes down for aggravated flight. If you call him and tell him to walk out peacefully, the prosecutor hears he surrendered.',
+    speakerId: 'ricky',
+    emotion: 'crying',
+    text: 'I was terrified, okay?! I could not stop!',
     pauseAfter: 0.65,
-    cameraHint: 'doorway',
-    actions: { vance: 'talkingCalm', ricky: 'rubTemples', miller: 'idle' },
-    listenerEmotions: { ricky: 'guilty', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    voiceOverride: { rate: 0.93 },
-    pitchHz: -5,
-    tensionLevel: 1.0,
-  },
-  {
-    speakerId: 'vance',
-    emotion: 'deadpan',
-    text: 'I am going to the hallway to make that call in sixty seconds. Decide what kind of brother you want to be.',
-    pauseAfter: 0.9,
-    cameraHint: 'doorway',
-    actions: { vance: 'idle', ricky: 'rubTemples', miller: 'idle' },
-    listenerEmotions: { ricky: 'moved', miller: 'earnest' },
-    gazeTargets: { vance: 'doorway', ricky: 'doorway', miller: 'doorway' },
-    waypoints: {
-      vance: [
-        { x: 2.95, z: -0.05, yaw: 1.55, posture: 'standing', speed: 1.15, hideOnArrive: true },
-      ],
-    },
-    voiceOverride: { rate: 0.92 },
-    pitchHz: -6,
-    tensionLevel: 0.92,
-  },
-  {
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'You cannot take this weight for him, Ricky. Tell me where he is before she dials.',
-    pauseAfter: 0.85,
-    cameraHint: 'twoShot',
-    actions: { miller: 'leanIn', ricky: 'rubTemples', vance: 'idle' },
-    listenerEmotions: { ricky: 'moved' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller' },
-    voiceOverride: { rate: 0.87 },
-    pitchHz: -10,
-    preCue: 'sigh',
-    tensionLevel: 0.85,
-  },
-  {
-    speakerId: 'ricky',
-    emotion: 'moved',
-    text: 'Stop her. Please... tell her to wait. Give me my phone. I will bring him in myself.',
-    pauseAfter: 1.2,
     cameraHint: 'speaker',
-    actions: { ricky: 'talkingCalm', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky' },
-    voiceOverride: { rate: 0.86 },
-    pitchHz: -6,
-    preCue: 'sigh',
-    tensionLevel: 0.5,
+    actions: { ricky: 'breakDown', miller: 'idle', vance: 'crossedArms' },
+    listenerEmotions: { miller: 'earnest', vance: 'earnest' },
+    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
+    voiceOverride: { rate: 0.92 },
+    pitchHz: 8,
+    vocalFx: 'cry',
+    preCue: 'sob',
+    postCue: 'sob',
+    tensionLevel: 0.72,
   },
 ]
 
 function formatClock(sec: number): string {
-  const clamped = Math.max(0, Math.floor(sec))
-  const m = Math.floor(clamped / 60)
-  const s = clamped % 60
-  return `${m}:${String(s).padStart(2, '0')}`
+  return `${Math.max(0, sec).toFixed(1)}s`
 }
 
 function normalizeAngle(a: number): number {
@@ -337,15 +203,6 @@ function normalizeAngle(a: number): number {
   return out
 }
 
-function lerpAngle(a: number, b: number, t: number): number {
-  const diff = normalizeAngle(b - a)
-  return a + diff * t
-}
-
-/**
- * Generates subtle dark interrogation room tone + low thriller sub-drone
- * routed into the master WebAudio output so dialogue never sits in sterile silence.
- */
 class InterrogationAmbience {
   private oscLow: OscillatorNode | null = null
   private oscHum: OscillatorNode | null = null
@@ -358,7 +215,7 @@ class InterrogationAmbience {
 
     const droneGain = ctx.createGain()
     droneGain.gain.setValueAtTime(0.0001, ctx.currentTime)
-    droneGain.gain.exponentialRampToValueAtTime(0.045, ctx.currentTime + 1.2)
+    droneGain.gain.exponentialRampToValueAtTime(0.05, ctx.currentTime + 0.4)
 
     const filter = ctx.createBiquadFilter()
     filter.type = 'lowpass'
@@ -366,11 +223,11 @@ class InterrogationAmbience {
 
     const oscLow = ctx.createOscillator()
     oscLow.type = 'sine'
-    oscLow.frequency.value = 55 // Low A1 brooding thriller undertone
+    oscLow.frequency.value = 55
 
     const oscHum = ctx.createOscillator()
     oscHum.type = 'triangle'
-    oscHum.frequency.value = 110.4 // Subtle beating harmonic
+    oscHum.frequency.value = 110.5
 
     oscLow.connect(filter)
     oscHum.connect(filter)
@@ -387,8 +244,8 @@ class InterrogationAmbience {
 
   public setTension(ctx: AudioContext, level: number): void {
     if (!this.active || !this.droneGain) return
-    const targetGain = 0.025 + THREE.MathUtils.clamp(level, 0, 1) * 0.055
-    this.droneGain.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.8)
+    const targetGain = 0.025 + THREE.MathUtils.clamp(level, 0, 1) * 0.06
+    this.droneGain.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.35)
   }
 
   public stop(ctx?: AudioContext | null): void {
@@ -396,7 +253,7 @@ class InterrogationAmbience {
     this.active = false
     try {
       if (this.droneGain && ctx) {
-        this.droneGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.2)
+        this.droneGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.15)
       }
       this.oscLow?.stop()
       this.oscHum?.stop()
@@ -409,7 +266,7 @@ class InterrogationAmbience {
   }
 }
 
-export default function CrimeDramaPage() {
+export default function IntenseCrimeScenePage() {
   const canvasHostRef = useRef<HTMLDivElement | null>(null)
   const rigsRef = useRef<Record<string, ActorRig>>({})
   const voiceEngineRef = useRef<EdgeVoiceEngine | null>(null)
@@ -421,45 +278,46 @@ export default function CrimeDramaPage() {
   const [displaySec, setDisplaySec] = useState(0)
   const [cameraMode, setCameraMode] = useState<CameraMode>('director')
   const [showVoicePanel, setShowVoicePanel] = useState(false)
-  const [edgeCast, setEdgeCast] = useState<Record<string, string>>(DEFAULT_DRAMA_VOICES)
-  const [voiceStatus, setVoiceStatus] = useState<string>('Multilingual Neural TTS Ready')
+  const [edgeCast, setEdgeCast] = useState<Record<string, string>>(DEFAULT_VOICES)
+  const [voiceStatus, setVoiceStatus] = useState<string>('Ready (~5.5s Emotional Reel)')
   const [renderProgress, setRenderProgress] = useState<{
     done: number
     total: number
     msg: string
   } | null>(null)
 
-  const edgeCastRef = useRef<Record<string, string>>(DEFAULT_DRAMA_VOICES)
+  const edgeCastRef = useRef<Record<string, string>>(DEFAULT_VOICES)
   const isPlayingRef = useRef(false)
   const cameraModeRef = useRef<CameraMode>('director')
   const userDraggingCamRef = useRef(false)
+  const camShakeRef = useRef(0)
 
-  const lastSecRef = useRef(-1)
+  const lastTenthRef = useRef(-1)
   const lastWordRef = useRef(-1)
 
   const actorStatesRef = useRef<Record<string, ActorRuntimeState>>({
-    ricky: { ...INITIAL_ACTOR_STATES.ricky, queue: [] },
-    miller: { ...INITIAL_ACTOR_STATES.miller, queue: [] },
-    vance: { ...INITIAL_ACTOR_STATES.vance, queue: [] },
+    ricky: { ...INITIAL_ACTOR_STATES.ricky },
+    miller: { ...INITIAL_ACTOR_STATES.miller },
+    vance: { ...INITIAL_ACTOR_STATES.vance },
   })
 
   const playbackRef = useRef<{
     beatIdx: number
+    beatStartedAt: number
     timeline: BuiltLineTimeline
     clockMode: 'audio' | 'perf'
     audioStartTime: number
     lineStartedAt: number
-    timeOffset: number
     inPause: boolean
     sceneStartedAt: number
     sessionToken: number
   }>({
     beatIdx: 0,
-    timeline: buildLineTimeline(THREE_FOURTEEN_SCRIPT[0].text),
+    beatStartedAt: 0,
+    timeline: buildLineTimeline(BREAKPOINT_SCRIPT[0].text),
     clockMode: 'perf',
     audioStartTime: 0,
     lineStartedAt: 0,
-    timeOffset: 0,
     inPause: false,
     sceneStartedAt: 0,
     sessionToken: 0,
@@ -484,18 +342,19 @@ export default function CrimeDramaPage() {
   const resetStage = useCallback(() => {
     ;(['ricky', 'miller', 'vance'] as const).forEach((id) => {
       const init = INITIAL_ACTOR_STATES[id]
-      actorStatesRef.current[id] = { ...init, queue: [] }
+      actorStatesRef.current[id] = { ...init }
       const rig = rigsRef.current[id]
       if (rig) {
         rig.setPlacement(init.x, 0, init.z, init.yaw)
         rig.setVisible(init.visible)
       }
     })
+    camShakeRef.current = 0
   }, [])
 
   const stopAudio = useCallback(() => {
     voiceEngineRef.current?.stop()
-    ambienceRef.current.stop(voiceEngineRef.current?.getAudioContext())
+    ambienceRef.current.stop(voiceEngineRef.current?.getExistingAudioContext())
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel()
     }
@@ -508,16 +367,16 @@ export default function CrimeDramaPage() {
     isPlayingRef.current = false
     setIsPlaying(false)
     lastWordRef.current = -1
-    lastSecRef.current = 0
+    lastTenthRef.current = 0
     setActiveWordIdx(-1)
     setDisplaySec(0)
     resetStage()
   }, [resetStage, stopAudio])
 
   const buildPreRenderQueue = useCallback((): EdgeRenderItem[] => {
-    return THREE_FOURTEEN_SCRIPT.map((beat) => {
-      const speakerBp = CAST_LIBRARY[beat.speakerId] ?? CAST_LIBRARY.miller
-      const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_DRAMA_VOICES[beat.speakerId]
+    return BREAKPOINT_SCRIPT.map((beat) => {
+      const speakerBp = CRIME_CAST[beat.speakerId] ?? CRIME_CAST.miller
+      const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_VOICES[beat.speakerId]
       const rate = beat.voiceOverride?.rate ?? speakerBp.voice.rate
       const pitchHz = beat.pitchHz ?? 0
       return { text: beat.text, voiceId, rate, pitchHz, audioUrl: beat.audioUrl }
@@ -528,22 +387,25 @@ export default function CrimeDramaPage() {
     async (actorId: string) => {
       stopAudio()
       const engine = getEngine()
-      const voiceId = edgeCastRef.current[actorId] ?? DEFAULT_DRAMA_VOICES[actorId]
+      const voiceId = edgeCastRef.current[actorId] ?? DEFAULT_VOICES[actorId]
       const sample =
         actorId === 'miller'
-          ? 'You cannot take this weight for him, Ricky. Tell me where he is before she dials.'
-          : actorId === 'vance'
-            ? 'Not a single drop of rain fell between midnight and sunrise.'
-            : 'Leave Marco out of this. He is nineteen years old.'
+          ? 'LOOK AT ME! STOP LYING TO MY FACE!'
+          : actorId === 'ricky'
+            ? 'I was terrified, okay?! I could not stop!'
+            : 'Tell him the truth before this gets worse.'
+      const fx: VocalFxMode =
+        actorId === 'miller' ? 'yell' : actorId === 'ricky' ? 'cry' : 'normal'
 
       try {
-        setVoiceStatus(`Testing ${CAST_LIBRARY[actorId].name}…`)
-        const clip = await engine.synthesize(sample, voiceId, 0.94, actorId === 'miller' ? -8 : -2)
-        setVoiceStatus('Multilingual Neural TTS Ready')
+        setVoiceStatus(`Testing ${CRIME_CAST[actorId].name}…`)
+        const clip = await engine.synthesize(sample, voiceId, actorId === 'miller' ? 1.12 : 0.94, 8)
+        setVoiceStatus('Ready (~5.5s Emotional Reel)')
         engine.playClip(
           clip,
           () => undefined,
-          () => undefined
+          () => undefined,
+          fx
         )
       } catch (err) {
         console.error('Edge TTS test failed:', err)
@@ -562,27 +424,19 @@ export default function CrimeDramaPage() {
   const playBeat = useCallback(
     async (idx: number, sessionToken: number) => {
       if (playbackRef.current.sessionToken !== sessionToken) return
-      if (idx >= THREE_FOURTEEN_SCRIPT.length) {
+      if (idx >= BREAKPOINT_SCRIPT.length) {
         stopScene()
         return
       }
 
-      const beat = THREE_FOURTEEN_SCRIPT[idx]
-      const speakerBp = CAST_LIBRARY[beat.speakerId] ?? CAST_LIBRARY.miller
-      const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_DRAMA_VOICES[beat.speakerId]
+      const beat = BREAKPOINT_SCRIPT[idx]
+      const speakerBp = CRIME_CAST[beat.speakerId] ?? CRIME_CAST.miller
+      const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_VOICES[beat.speakerId]
       const rate = beat.voiceOverride?.rate ?? speakerBp.voice.rate
       const pitchHz = beat.pitchHz ?? 0
 
-      if (beat.waypoints) {
-        Object.entries(beat.waypoints).forEach(([actorId, wps]) => {
-          const st = actorStatesRef.current[actorId]
-          if (st) {
-            st.queue = wps.map((wp) => ({ ...wp }))
-          }
-        })
-      }
-
       playbackRef.current.beatIdx = idx
+      playbackRef.current.beatStartedAt = performance.now()
       playbackRef.current.inPause = true
       setBeatIndex(idx)
       lastWordRef.current = 0
@@ -591,11 +445,19 @@ export default function CrimeDramaPage() {
       const engine = getEngine()
       const ctx = engine.getAudioContext()
       ambienceRef.current.start(ctx, engine.getMasterOutputNode())
-      ambienceRef.current.setTension(ctx, beat.tensionLevel ?? 0.4)
+      ambienceRef.current.setTension(ctx, beat.tensionLevel ?? 0.7)
+
+      if (beat.slamAtSec !== undefined) {
+        setTimeout(() => {
+          if (playbackRef.current.sessionToken !== sessionToken) return
+          engine.playBreathCue('tableSlam')
+          camShakeRef.current = 1.0
+        }, beat.slamAtSec * 1000)
+      }
 
       if (beat.preCue) {
         engine.playBreathCue(beat.preCue)
-        await new Promise((r) => setTimeout(r, beat.preCue === 'sigh' ? 380 : 180))
+        await new Promise((r) => setTimeout(r, beat.preCue === 'sob' ? 240 : 180))
         if (playbackRef.current.sessionToken !== sessionToken) return
       }
 
@@ -604,6 +466,9 @@ export default function CrimeDramaPage() {
         playbackRef.current.inPause = true
         lastWordRef.current = -1
         setActiveWordIdx(-1)
+        if (beat.postCue) {
+          engine.playBreathCue(beat.postCue)
+        }
         setTimeout(() => {
           void playBeat(idx + 1, sessionToken)
         }, beat.pauseAfter * 1000)
@@ -612,14 +477,13 @@ export default function CrimeDramaPage() {
       try {
         let clip = engine.getMemoryCachedClip(beat.text, voiceId, rate, pitchHz, beat.audioUrl)
         if (!clip) {
-          setVoiceStatus(`Loading ${speakerBp.name}…`)
           clip = beat.audioUrl
             ? await engine.loadAudioUrl(beat.audioUrl, beat.text)
             : await engine.synthesize(beat.text, voiceId, rate, pitchHz)
         }
         if (playbackRef.current.sessionToken !== sessionToken) return
 
-        setVoiceStatus(`Speaking: ${speakerBp.name}`)
+        setVoiceStatus(`${speakerBp.name}: ${beat.emotion.toUpperCase()}`)
         playbackRef.current.timeline = clip.timeline
         playbackRef.current.clockMode = 'audio'
         playbackRef.current.inPause = false
@@ -630,11 +494,12 @@ export default function CrimeDramaPage() {
             if (playbackRef.current.sessionToken !== sessionToken) return
             playbackRef.current.audioStartTime = audioStartTime
           },
-          () => advanceAfterPause()
+          () => advanceAfterPause(),
+          beat.vocalFx ?? 'normal'
         )
         return
       } catch (err) {
-        console.warn('Edge TTS route failed, falling back to browser SpeechSynthesis:', err)
+        console.warn('Edge TTS route failed, falling back to SpeechSynthesis:', err)
         setVoiceStatus('Fallback: Browser SpeechSynthesis')
       }
 
@@ -643,7 +508,6 @@ export default function CrimeDramaPage() {
       playbackRef.current.timeline = fallbackTimeline
       playbackRef.current.clockMode = 'perf'
       playbackRef.current.lineStartedAt = performance.now()
-      playbackRef.current.timeOffset = 0
       playbackRef.current.inPause = false
 
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -651,11 +515,6 @@ export default function CrimeDramaPage() {
         const utterance = new SpeechSynthesisUtterance(beat.text)
         utterance.rate = rate
         utterance.pitch = speakerBp.voice.pitch
-        utterance.onstart = () => {
-          if (playbackRef.current.sessionToken !== sessionToken) return
-          playbackRef.current.lineStartedAt = performance.now()
-          playbackRef.current.timeOffset = 0
-        }
         utterance.onend = () => advanceAfterPause()
         utterance.onerror = () => setTimeout(advanceAfterPause, fallbackTimeline.totalDuration * 1000)
         window.speechSynthesis.speak(utterance)
@@ -693,7 +552,7 @@ export default function CrimeDramaPage() {
       if (!ok || playbackRef.current.sessionToken !== token) return
     } catch (err) {
       setRenderProgress(null)
-      console.warn('Edge TTS pre-render failed, proceeding with fallback:', err)
+      console.warn('Edge TTS pre-render failed:', err)
     }
 
     playbackRef.current.sceneStartedAt = performance.now()
@@ -705,29 +564,10 @@ export default function CrimeDramaPage() {
 
   const handleJumpToBeat = useCallback(
     (targetIdx: number) => {
-      const clamped = Math.max(0, Math.min(THREE_FOURTEEN_SCRIPT.length - 1, targetIdx))
+      const clamped = Math.max(0, Math.min(BREAKPOINT_SCRIPT.length - 1, targetIdx))
       stopAudio()
       getEngine().getAudioContext()
       resetStage()
-
-      for (let i = 0; i < clamped; i++) {
-        const wpsMap = THREE_FOURTEEN_SCRIPT[i].waypoints
-        if (!wpsMap) continue
-        Object.entries(wpsMap).forEach(([actorId, wps]) => {
-          const lastWp = wps[wps.length - 1]
-          const st = actorStatesRef.current[actorId]
-          const rig = rigsRef.current[actorId]
-          if (st && lastWp) {
-            st.x = lastWp.x
-            st.z = lastWp.z
-            if (lastWp.yaw !== undefined) st.yaw = lastWp.yaw
-            if (lastWp.posture) st.posture = lastWp.posture
-            if (lastWp.hideOnArrive) st.visible = false
-            rig?.setPlacement(st.x, 0, st.z, st.yaw)
-            rig?.setVisible(st.visible)
-          }
-        })
-      }
 
       const token = playbackRef.current.sessionToken + 1
       playbackRef.current.sessionToken = token
@@ -749,11 +589,11 @@ export default function CrimeDramaPage() {
     const height = Math.max(320, host.clientHeight || window.innerHeight)
 
     const scene = new THREE.Scene()
-    scene.background = new THREE.Color(0x0b1018)
-    scene.fog = new THREE.FogExp2(0x0b1018, 0.055)
+    scene.background = new THREE.Color(0x090d14)
+    scene.fog = new THREE.FogExp2(0x090d14, 0.055)
 
     const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 40)
-    camera.position.set(0.05, 1.38, 2.85)
+    camera.position.set(0.05, 1.32, 2.45)
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -762,7 +602,7 @@ export default function CrimeDramaPage() {
     renderer.setSize(width, height)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = 0.96 // Moodier dramatic contrast
+    renderer.toneMappingExposure = 0.96
     renderer.shadowMap.enabled = true
     renderer.shadowMap.type = THREE.PCFShadowMap
 
@@ -773,27 +613,26 @@ export default function CrimeDramaPage() {
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
     scene.environment = envTex
 
-    // Stark overhead interrogation pool + cold blue shadow fill
-    const overheadSpot = new THREE.PointLight(0xffebd2, 5.2, 7.2, 1.5)
+    const overheadSpot = new THREE.PointLight(0xffebd2, 5.4, 7.2, 1.5)
     overheadSpot.position.set(0, 2.08, -0.35)
     overheadSpot.castShadow = true
     overheadSpot.shadow.mapSize.set(1024, 1024)
     overheadSpot.shadow.bias = -0.0005
     scene.add(overheadSpot)
 
-    const coldFill = new THREE.DirectionalLight(0x93c5fd, 0.95)
+    const coldFill = new THREE.DirectionalLight(0x93c5fd, 1.0)
     coldFill.position.set(1.8, 2.2, 2.8)
     scene.add(coldFill)
 
-    const steelRim = new THREE.DirectionalLight(0x3b82f6, 0.75)
+    const steelRim = new THREE.DirectionalLight(0x3b82f6, 0.8)
     steelRim.position.set(-2.2, 2.0, -1.8)
     scene.add(steelRim)
 
     const interrogationSet = buildInterrogationSet(scene)
 
-    const ricky = buildActor(scene, CAST_LIBRARY.ricky)
-    const miller = buildActor(scene, CAST_LIBRARY.miller)
-    const vance = buildActor(scene, CAST_LIBRARY.vance)
+    const ricky = buildActor(scene, CRIME_CAST.ricky)
+    const miller = buildActor(scene, CRIME_CAST.miller)
+    const vance = buildActor(scene, CRIME_CAST.vance)
 
     rigsRef.current = { ricky, miller, vance }
     ;(['ricky', 'miller', 'vance'] as const).forEach((id) => {
@@ -804,9 +643,9 @@ export default function CrimeDramaPage() {
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
-    controls.target.set(0, 1.08, -0.45)
-    controls.minDistance = 0.65
-    controls.maxDistance = 5.4
+    controls.target.set(0, 1.08, -0.38)
+    controls.minDistance = 0.55
+    controls.maxDistance = 5.0
     controls.addEventListener('start', () => {
       userDraggingCamRef.current = true
     })
@@ -817,90 +656,19 @@ export default function CrimeDramaPage() {
       vance: new ActorPerformanceController(),
     }
 
-    const desiredCamPos = new THREE.Vector3(0.05, 1.38, 2.85)
-    const desiredCamTarget = new THREE.Vector3(0, 1.08, -0.45)
+    const desiredCamPos = new THREE.Vector3(0.05, 1.32, 2.45)
+    const desiredCamTarget = new THREE.Vector3(0, 1.08, -0.38)
 
     let lastNow = performance.now()
     let rafId = 0
-
-    const stepActorLocomotion = (id: string, dt: number): number => {
-      const st = actorStatesRef.current[id]
-      const rig = rigsRef.current[id]
-      if (!st || !rig || !st.visible) return 0
-
-      if (st.queue.length === 0) {
-        rig.root.rotation.y = lerpAngle(rig.root.rotation.y, st.yaw, 1 - Math.exp(-7 * dt))
-        return 0
-      }
-
-      const wp = st.queue[0]
-      if (wp.posture === 'standing' && st.posture === 'sitting') {
-        st.posture = 'standing'
-      }
-
-      const dx = wp.x - st.x
-      const dz = wp.z - st.z
-      const dist = Math.hypot(dx, dz)
-      const speed = wp.speed ?? 1.1
-
-      if (dist > 0.018) {
-        const step = Math.min(dist, speed * dt)
-        st.x += (dx / dist) * step
-        st.z += (dz / dist) * step
-        rig.root.position.set(st.x, 0, st.z)
-
-        const travelYaw = Math.atan2(dx, dz)
-        rig.root.rotation.y = lerpAngle(rig.root.rotation.y, travelYaw, 1 - Math.exp(-9 * dt))
-
-        if (wp.hideOnArrive && st.x > 2.58) {
-          st.visible = false
-          rig.setVisible(false)
-          st.queue.shift()
-          return 0
-        }
-
-        return step / Math.max(dt, 0.001)
-      } else {
-        st.x = wp.x
-        st.z = wp.z
-        if (wp.yaw !== undefined) st.yaw = wp.yaw
-        if (wp.posture) st.posture = wp.posture
-        rig.root.position.set(st.x, 0, st.z)
-
-        if (wp.hideOnArrive) {
-          st.visible = false
-          rig.setVisible(false)
-        }
-        st.queue.shift()
-        return 0
-      }
-    }
 
     const computeGazeYaw = (actorId: string, targetId?: string): number => {
       const st = actorStatesRef.current[actorId]
       const rig = rigsRef.current[actorId]
       if (!st || !rig || !targetId) return 0
-
-      let tx = 0
-      let tz = 0
-      if (targetId === 'doorway') {
-        tx = 2.45
-        tz = -0.05
-      } else if (targetId === 'camera') {
-        tx = camera.position.x
-        tz = camera.position.z
-      } else {
-        const targetSt = actorStatesRef.current[targetId]
-        if (!targetSt || !targetSt.visible) {
-          tx = 2.45
-          tz = -0.05
-        } else {
-          tx = targetSt.x
-          tz = targetSt.z
-        }
-      }
-
-      const worldAngle = Math.atan2(tx - st.x, tz - st.z)
+      const targetSt = actorStatesRef.current[targetId]
+      if (!targetSt) return 0
+      const worldAngle = Math.atan2(targetSt.x - st.x, targetSt.z - st.z)
       return normalizeAngle(worldAngle - rig.root.rotation.y)
     }
 
@@ -911,7 +679,8 @@ export default function CrimeDramaPage() {
       const t = now / 1000
 
       const pb = playbackRef.current
-      const activeBeat = THREE_FOURTEEN_SCRIPT[pb.beatIdx] ?? THREE_FOURTEEN_SCRIPT[0]
+      const activeBeat = BREAKPOINT_SCRIPT[pb.beatIdx] ?? BREAKPOINT_SCRIPT[0]
+      const actionElapsed = isPlayingRef.current ? Math.max(0, (now - pb.beatStartedAt) / 1000) : 0
 
       const targetPoses: Record<string, typeof VISEME_POSES.sil> = {
         ricky: VISEME_POSES.sil,
@@ -921,17 +690,17 @@ export default function CrimeDramaPage() {
       const energies: Record<string, number> = { ricky: 0, miller: 0, vance: 0 }
 
       if (isPlayingRef.current) {
-        const secFloor = Math.floor((now - pb.sceneStartedAt) / 1000)
-        if (secFloor !== lastSecRef.current) {
-          lastSecRef.current = secFloor
-          setDisplaySec(secFloor)
+        const tenths = Math.floor(((now - pb.sceneStartedAt) / 1000) * 10)
+        if (tenths !== lastTenthRef.current) {
+          lastTenthRef.current = tenths
+          setDisplaySec(tenths / 10)
         }
 
         if (!pb.inPause) {
           const lineElapsed =
             pb.clockMode === 'audio' && voiceEngineRef.current
               ? Math.max(0, voiceEngineRef.current.getCurrentAudioTime() - pb.audioStartTime)
-              : (now - pb.lineStartedAt) / 1000 + pb.timeOffset
+              : (now - pb.lineStartedAt) / 1000
 
           const sampled = sampleTimelinePose(pb.timeline, lineElapsed)
           if (sampled.wordIdx >= 0 && sampled.wordIdx !== lastWordRef.current) {
@@ -943,11 +712,10 @@ export default function CrimeDramaPage() {
         }
       }
 
-      const nextBeat = THREE_FOURTEEN_SCRIPT[pb.beatIdx + 1]
+      const nextBeat = BREAKPOINT_SCRIPT[pb.beatIdx + 1]
       const speaker = activeBeat.speakerId
 
       ;(['ricky', 'miller', 'vance'] as const).forEach((id) => {
-        const moveSpeed = stepActorLocomotion(id, dt)
         const st = actorStatesRef.current[id]
         const rig = rigsRef.current[id]
         if (!st.visible) return
@@ -956,13 +724,27 @@ export default function CrimeDramaPage() {
         const isSpeaking = isPlayingRef.current && !pb.inPause && speaker === id
         const isPreparing = isPlayingRef.current && pb.inPause && nextBeat?.speakerId === id
 
-        const emotion: EmotionKey =
-          speaker === id
+        const emotion: EmotionKey = isPlayingRef.current
+          ? speaker === id
             ? activeBeat.emotion
             : (activeBeat.listenerEmotions?.[id] ?? 'neutral')
+          : 'neutral'
+
         const action: ActionKey = isPlayingRef.current
           ? (activeBeat.actions?.[id] ?? 'idle')
           : 'idle'
+
+        const effectiveAction: ActionKey =
+          id === 'ricky' &&
+          action === 'flinch' &&
+          activeBeat.slamAtSec !== undefined &&
+          actionElapsed < activeBeat.slamAtSec
+            ? 'idle'
+            : action
+        const effectiveElapsed =
+          id === 'ricky' && activeBeat.slamAtSec !== undefined
+            ? Math.max(0, actionElapsed - activeBeat.slamAtSec)
+            : actionElapsed
 
         const gazeTarget = activeBeat.gazeTargets?.[id] ?? (speaker === id ? undefined : speaker)
         const gazeYaw = computeGazeYaw(id, gazeTarget)
@@ -982,8 +764,9 @@ export default function CrimeDramaPage() {
           isPreparingToSpeak: isPreparing,
           posture: st.posture,
           emotion,
-          action,
-          moveSpeed,
+          action: effectiveAction,
+          actionElapsed: effectiveElapsed,
+          moveSpeed: 0,
           speechEnergy: energies[id],
           blink: frame.blink,
           lookX: frame.lookX,
@@ -993,57 +776,55 @@ export default function CrimeDramaPage() {
         })
       })
 
-      // Thriller Camera Director (tighter framing as tension rises)
       if (!userDraggingCamRef.current) {
         const mode = cameraModeRef.current
         const rk = actorStatesRef.current.ricky
         const ml = actorStatesRef.current.miller
         const vn = actorStatesRef.current.vance
-        const tensionZoom = (activeBeat.tensionLevel ?? 0.3) * 0.14
 
         const headY = (st: ActorRuntimeState, hScale: number) =>
           (st.posture === 'sitting' ? 1.14 : 1.54) * hScale
 
         if (mode === 'wide') {
-          desiredCamPos.set(0.05, 1.4, 2.95)
-          desiredCamTarget.set(0.05, 1.06, -0.42)
+          desiredCamPos.set(0.05, 1.38, 2.75)
+          desiredCamTarget.set(0.05, 1.06, -0.38)
         } else if (mode === 'ricky') {
-          desiredCamPos.set(rk.x + 0.82, headY(rk, 0.99) + 0.06, rk.z + 0.96)
-          desiredCamTarget.set(rk.x + 0.04, headY(rk, 0.99) - 0.02, rk.z)
+          desiredCamPos.set(rk.x + 0.68, headY(rk, 0.99) + 0.04, rk.z + 0.78)
+          desiredCamTarget.set(rk.x + 0.02, headY(rk, 0.99) - 0.03, rk.z)
         } else if (mode === 'miller') {
-          desiredCamPos.set(ml.x - 0.82, headY(ml, 1.03) + 0.06, ml.z + 0.96)
-          desiredCamTarget.set(ml.x - 0.04, headY(ml, 1.03) - 0.02, ml.z)
+          desiredCamPos.set(ml.x - 0.68, headY(ml, 1.03) + 0.04, ml.z + 0.78)
+          desiredCamTarget.set(ml.x - 0.02, headY(ml, 1.03) - 0.03, ml.z)
         } else if (mode === 'vance') {
-          desiredCamPos.set(vn.x - 0.22, headY(vn, 0.96) + 0.05, vn.z + 1.3)
+          desiredCamPos.set(vn.x - 0.22, headY(vn, 0.96) + 0.05, vn.z + 1.25)
           desiredCamTarget.set(vn.x, headY(vn, 0.96) - 0.02, vn.z)
         } else {
           if (!isPlayingRef.current) {
-            desiredCamPos.set(0.05 + Math.sin(t * 0.2) * 0.12, 1.38, 2.85)
-            desiredCamTarget.set(0, 1.08, -0.45)
-          } else if (activeBeat.cameraHint === 'wide') {
-            desiredCamPos.set(0.12, 1.42, 3.0)
-            desiredCamTarget.set(0.1, 1.08, -0.35)
-          } else if (activeBeat.cameraHint === 'twoShot') {
-            desiredCamPos.set(0, 1.22, 1.88 - tensionZoom)
-            desiredCamTarget.set(0, 1.08, -0.35)
-          } else if (activeBeat.cameraHint === 'doorway') {
-            desiredCamPos.set(0.85, 1.4, 2.35)
-            desiredCamTarget.set(1.75, 1.15, -0.15)
-          } else if (speaker === 'ricky') {
-            desiredCamPos.set(rk.x + 0.88 - tensionZoom, headY(rk, 0.99) + 0.06, rk.z + 1.02 - tensionZoom)
-            desiredCamTarget.set(rk.x + 0.05, headY(rk, 0.99) - 0.02, rk.z)
+            desiredCamPos.set(0.05 + Math.sin(t * 0.25) * 0.1, 1.3, 2.45)
+            desiredCamTarget.set(0, 1.08, -0.38)
           } else if (speaker === 'miller') {
-            desiredCamPos.set(ml.x - 0.88 + tensionZoom, headY(ml, 1.03) + 0.06, ml.z + 1.02 - tensionZoom)
-            desiredCamTarget.set(ml.x - 0.05, headY(ml, 1.03) - 0.02, ml.z)
+            desiredCamPos.set(ml.x - 0.72, headY(ml, 1.03) + 0.05, ml.z + 0.88)
+            desiredCamTarget.set(ml.x - 0.1, headY(ml, 1.03) - 0.04, ml.z)
           } else {
-            desiredCamPos.set(vn.x - 0.2, headY(vn, 0.96) + 0.05, vn.z + 1.38 - tensionZoom)
-            desiredCamTarget.set(vn.x, headY(vn, 0.96) - 0.02, vn.z)
+            const closePush = activeBeat.emotion === 'crying' ? 0.12 : 0.0
+            desiredCamPos.set(
+              rk.x + 0.68 - closePush,
+              headY(rk, 0.99) + 0.03,
+              rk.z + 0.76 - closePush
+            )
+            desiredCamTarget.set(rk.x + 0.02, headY(rk, 0.99) - 0.05, rk.z)
           }
         }
 
-        const camLerp = 1 - Math.exp(-2.4 * dt) // Slower, cinematic drama camera drift
+        const camLerp = 1 - Math.exp(-5.5 * dt)
         camera.position.lerp(desiredCamPos, camLerp)
         controls.target.lerp(desiredCamTarget, camLerp)
+
+        if (camShakeRef.current > 0.005) {
+          const amp = camShakeRef.current * 0.042
+          camera.position.x += (Math.random() - 0.5) * amp
+          camera.position.y += (Math.random() - 0.5) * amp
+          camShakeRef.current *= Math.exp(-11 * dt)
+        }
       }
 
       controls.update()
@@ -1078,9 +859,9 @@ export default function CrimeDramaPage() {
     }
   }, [stopScene])
 
-  const activeBeat = THREE_FOURTEEN_SCRIPT[beatIndex] ?? THREE_FOURTEEN_SCRIPT[0]
+  const activeBeat = BREAKPOINT_SCRIPT[beatIndex] ?? BREAKPOINT_SCRIPT[0]
   const activeWords = activeBeat.text.split(/\s+/).filter(Boolean)
-  const speakerActor = CAST_LIBRARY[activeBeat.speakerId] ?? CAST_LIBRARY.miller
+  const speakerActor = CRIME_CAST[activeBeat.speakerId] ?? CRIME_CAST.miller
 
   const badgeColor =
     activeBeat.speakerId === 'ricky'
@@ -1096,7 +877,7 @@ export default function CrimeDramaPage() {
         width: '100vw',
         height: '100vh',
         overflow: 'hidden',
-        backgroundColor: '#0b1018',
+        backgroundColor: '#090d14',
         color: '#f8fafc',
         fontFamily: 'system-ui, -apple-system, sans-serif',
       }}
@@ -1106,7 +887,6 @@ export default function CrimeDramaPage() {
         style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', zIndex: 1 }}
       />
 
-      {/* Pre-Render Progress Overlay */}
       {renderProgress && (
         <div
           style={{
@@ -1122,7 +902,7 @@ export default function CrimeDramaPage() {
         >
           <div
             style={{
-              width: 'min(400px, 90vw)',
+              width: 'min(380px, 90vw)',
               backgroundColor: 'rgba(15, 23, 42, 0.96)',
               border: '1px solid rgba(255, 255, 255, 0.16)',
               borderRadius: '16px',
@@ -1134,7 +914,7 @@ export default function CrimeDramaPage() {
             }}
           >
             <div style={{ fontSize: '15px', fontWeight: 700, color: '#f8fafc' }}>
-              Preparing Episode Audio
+              Generating 3 Emotional Lines
             </div>
             <div style={{ fontSize: '13px', color: '#cbd5e1' }}>{renderProgress.msg}</div>
             <div
@@ -1155,23 +935,6 @@ export default function CrimeDramaPage() {
                 }}
               />
             </div>
-            <button
-              type="button"
-              onClick={stopScene}
-              style={{
-                alignSelf: 'center',
-                backgroundColor: 'rgba(220, 38, 38, 0.85)',
-                color: '#f8fafc',
-                border: 'none',
-                borderRadius: '999px',
-                padding: '6px 16px',
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              Cancel
-            </button>
           </div>
         </div>
       )}
@@ -1184,7 +947,7 @@ export default function CrimeDramaPage() {
           left: '50%',
           transform: 'translateX(-50%)',
           zIndex: 30,
-          width: 'min(760px, 92vw)',
+          width: 'min(740px, 92vw)',
           backgroundColor: 'rgba(10, 14, 24, 0.88)',
           backdropFilter: 'blur(12px)',
           border: '1px solid rgba(255, 255, 255, 0.12)',
@@ -1207,15 +970,13 @@ export default function CrimeDramaPage() {
           <span style={{ color: badgeColor, textTransform: 'uppercase' }}>
             {speakerActor.name}
           </span>
-          <span style={{ color: '#94a3b8', fontWeight: 600 }}>
-            EP 02: 3:14 AM • {voiceStatus}
-          </span>
+          <span style={{ color: '#94a3b8', fontWeight: 600 }}>{voiceStatus}</span>
           <span style={{ color: '#94a3b8' }}>
-            BEAT {beatIndex + 1}/{THREE_FOURTEEN_SCRIPT.length} • {formatClock(displaySec)}
+            BEAT {beatIndex + 1}/{BREAKPOINT_SCRIPT.length} • {formatClock(displaySec)}
           </span>
         </div>
 
-        <div style={{ marginTop: '8px', fontSize: '17px', lineHeight: 1.45 }}>
+        <div style={{ marginTop: '8px', fontSize: '18px', lineHeight: 1.45 }}>
           {activeWords.map((word: string, idx: number) => {
             const isCurrent = isPlaying && idx === activeWordIdx
             return (
@@ -1243,7 +1004,7 @@ export default function CrimeDramaPage() {
             left: '50%',
             transform: 'translateX(-50%)',
             zIndex: 45,
-            width: 'min(560px, 92vw)',
+            width: 'min(540px, 92vw)',
             backgroundColor: 'rgba(12, 17, 29, 0.95)',
             backdropFilter: 'blur(14px)',
             border: '1px solid rgba(255, 255, 255, 0.16)',
@@ -1264,7 +1025,7 @@ export default function CrimeDramaPage() {
               fontWeight: 600,
             }}
           >
-            <span>Cast Voices (MultilingualNeural recommended)</span>
+            <span>Cast Voices + Live WebAudio Emotion FX</span>
             <button
               type="button"
               onClick={() => void handleClearCache()}
@@ -1281,10 +1042,10 @@ export default function CrimeDramaPage() {
               Clear Cache
             </button>
           </div>
-          {(['miller', 'vance', 'ricky'] as const).map((id) => (
+          {(['miller', 'ricky', 'vance'] as const).map((id) => (
             <div key={id} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ width: '92px', fontSize: '12px', fontWeight: 700 }}>
-                {CAST_LIBRARY[id].name}
+              <span style={{ width: '88px', fontSize: '12px', fontWeight: 700 }}>
+                {CRIME_CAST[id].name}
               </span>
               <select
                 value={edgeCast[id]}
@@ -1328,7 +1089,7 @@ export default function CrimeDramaPage() {
         </div>
       )}
 
-      {/* Bottom Camera Angles, Beat Scrubber & Action Controls */}
+      {/* Bottom Camera & Playback Controls */}
       <div
         style={{
           position: 'fixed',
@@ -1340,20 +1101,9 @@ export default function CrimeDramaPage() {
           flexDirection: 'column',
           alignItems: 'center',
           gap: '10px',
-          width: 'min(680px, 94vw)',
+          width: 'min(640px, 94vw)',
         }}
       >
-        <input
-          type="range"
-          min={0}
-          max={THREE_FOURTEEN_SCRIPT.length - 1}
-          step={1}
-          value={beatIndex}
-          onChange={(e) => handleJumpToBeat(Number(e.target.value))}
-          title="Scrub scene beats"
-          style={{ width: '100%', accentColor: '#ef4444', cursor: 'pointer' }}
-        />
-
         <div
           style={{
             display: 'flex',
@@ -1372,8 +1122,8 @@ export default function CrimeDramaPage() {
             [
               ['director', 'Auto Cam'],
               ['wide', 'Room Wide'],
-              ['ricky', 'Ricky'],
               ['miller', 'Det. Miller'],
+              ['ricky', 'Ricky Close-Up'],
               ['vance', 'Det. Vance'],
             ] as [CameraMode, string][]
           ).map(([mode, label]) => (
@@ -1452,22 +1202,22 @@ export default function CrimeDramaPage() {
               boxShadow: '0 8px 24px rgba(220, 38, 38, 0.35)',
             }}
           >
-            {isPlaying ? 'Restart' : 'Action!'}
+            {isPlaying ? 'Replay 5s' : 'Action! (5s)'}
           </button>
 
           <button
             type="button"
             onClick={() => handleJumpToBeat(beatIndex + 1)}
-            disabled={beatIndex >= THREE_FOURTEEN_SCRIPT.length - 1}
+            disabled={beatIndex >= BREAKPOINT_SCRIPT.length - 1}
             style={{
               backgroundColor: 'rgba(15, 23, 42, 0.92)',
-              color: beatIndex >= THREE_FOURTEEN_SCRIPT.length - 1 ? '#475569' : '#f1f5f9',
+              color: beatIndex >= BREAKPOINT_SCRIPT.length - 1 ? '#475569' : '#f1f5f9',
               fontWeight: 600,
               fontSize: '13px',
               padding: '10px 16px',
               borderRadius: '999px',
               border: '1px solid rgba(255, 255, 255, 0.16)',
-              cursor: beatIndex >= THREE_FOURTEEN_SCRIPT.length - 1 ? 'not-allowed' : 'pointer',
+              cursor: beatIndex >= BREAKPOINT_SCRIPT.length - 1 ? 'not-allowed' : 'pointer',
             }}
           >
             Next

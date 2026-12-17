@@ -4,6 +4,7 @@ import {
   analyzeWordPhonemes,
   buildLineTimeline,
 } from './animationEngine'
+import { VocalFxMode } from './types'
 
 export interface EdgeVoiceOption {
   id: string
@@ -13,12 +14,10 @@ export interface EdgeVoiceOption {
 }
 
 export const EDGE_VOICES: EdgeVoiceOption[] = [
-  // Newer MultilingualNeural voices — significantly more natural & conversational
   { id: 'en-US-BrianMultilingualNeural', label: 'Brian Multilingual (US Male - Natural)', region: 'US', gender: 'male' },
   { id: 'en-US-AndrewMultilingualNeural', label: 'Andrew Multilingual (US Male - Natural)', region: 'US', gender: 'male' },
   { id: 'en-US-EmmaMultilingualNeural', label: 'Emma Multilingual (US Female - Natural)', region: 'US', gender: 'female' },
   { id: 'en-US-AvaMultilingualNeural', label: 'Ava Multilingual (US Female - Natural)', region: 'US', gender: 'female' },
-  // Regional & standard Neural voices
   { id: 'en-KE-AsiliaNeural', label: 'Asilia (Kenya Female)', region: 'KE', gender: 'female' },
   { id: 'en-KE-ChilembaNeural', label: 'Chilemba (Kenya Male)', region: 'KE', gender: 'male' },
   { id: 'en-TZ-ImaniNeural', label: 'Imani (Tanzania Female)', region: 'TZ', gender: 'female' },
@@ -54,6 +53,8 @@ export interface EdgeRenderItem {
   audioUrl?: string
 }
 
+export type BreathCueType = 'sigh' | 'sharpInhale' | 'whimper' | 'sob' | 'tableSlam'
+
 interface ApiWordTiming {
   text: string
   start: number
@@ -66,10 +67,6 @@ interface ApiTtsResponse {
   words: ApiWordTiming[]
   error?: string
 }
-
-// ============================================================================
-// INDEXEDDB CACHE
-// ============================================================================
 
 const DB_NAME = 'StudioEdgeTtsCacheV1'
 const STORE_NAME = 'clips'
@@ -156,6 +153,30 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
   return bytes.buffer
 }
 
+function createSoftClipCurve(drive: number) {
+  const samples = 512
+  const curve = new Float32Array(samples)
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / samples - 1
+    curve[i] = Math.tanh(x * drive) / Math.tanh(drive)
+  }
+  return curve
+}
+
+function scaleTimelineToDuration(tl: BuiltLineTimeline, targetDur: number): BuiltLineTimeline {
+  const ratio = tl.totalDuration > 0 ? targetDur / tl.totalDuration : 1
+  return {
+    words: tl.words,
+    wordStartTimes: tl.wordStartTimes.map((t) => t * ratio),
+    events: tl.events.map((e) => ({
+      ...e,
+      start: e.start * ratio,
+      end: e.end * ratio,
+    })),
+    totalDuration: targetDur,
+  }
+}
+
 function buildTimelineFromWordBoundaries(
   originalText: string,
   apiWords: ApiWordTiming[],
@@ -225,28 +246,11 @@ function buildTimelineFromWordBoundaries(
   }
 }
 
-function scaleTimelineToDuration(tl: BuiltLineTimeline, targetDur: number): BuiltLineTimeline {
-  const ratio = tl.totalDuration > 0 ? targetDur / tl.totalDuration : 1
-  return {
-    words: tl.words,
-    wordStartTimes: tl.wordStartTimes.map((t) => t * ratio),
-    events: tl.events.map((e) => ({
-      ...e,
-      start: e.start * ratio,
-      end: e.end * ratio,
-    })),
-    totalDuration: targetDur,
-  }
-}
-
-// ============================================================================
-// EDGE VOICE ENGINE (+ ELEVENLABS / CUSTOM MP3 SUPPORT + BREATH CUES)
-// ============================================================================
-
 export class EdgeVoiceEngine {
   private audioCtx: AudioContext | null = null
   private masterGain: GainNode | null = null
   private activeSource: AudioBufferSourceNode | null = null
+  private activeCleanups: Array<() => void> = []
   private cache = new Map<string, EdgeClip>()
 
   public getAudioContext(): AudioContext {
@@ -261,6 +265,10 @@ export class EdgeVoiceEngine {
     if (this.audioCtx.state === 'suspended') {
       void this.audioCtx.resume()
     }
+    return this.audioCtx
+  }
+
+  public getExistingAudioContext(): AudioContext | null {
     return this.audioCtx
   }
 
@@ -285,10 +293,6 @@ export class EdgeVoiceEngine {
     await clearClipsDB()
   }
 
-  /**
-   * Loads a real external recording (e.g. ElevenLabs MP3 with authentic sighs/laughs)
-   * and maps it to a duration-matched phoneme timeline.
-   */
   public async loadAudioUrl(audioUrl: string, text: string): Promise<EdgeClip> {
     const key = `url|${audioUrl}`
     const hit = this.cache.get(key)
@@ -305,17 +309,112 @@ export class EdgeVoiceEngine {
     return clip
   }
 
-  /**
-   * Soft synthesized breath exhale / sigh cue routed through master output
-   * for subtle dramatic punctuation between interrogation lines.
-   */
-  public playBreathCue(type: 'sigh' | 'sharpInhale'): void {
+  public playBreathCue(type: BreathCueType): void {
     const ctx = this.getAudioContext()
-    const dur = type === 'sigh' ? 0.62 : 0.28
+    const now = ctx.currentTime
+
+    if (type === 'tableSlam') {
+      const osc = ctx.createOscillator()
+      osc.type = 'triangle'
+      osc.frequency.setValueAtTime(125, now)
+      osc.frequency.exponentialRampToValueAtTime(34, now + 0.16)
+
+      const thudGain = ctx.createGain()
+      thudGain.gain.setValueAtTime(0.85, now)
+      thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22)
+
+      osc.connect(thudGain)
+      thudGain.connect(this.masterGain!)
+      osc.start(now)
+      osc.stop(now + 0.24)
+
+      const len = Math.floor(ctx.sampleRate * 0.14)
+      const noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate)
+      const d = noiseBuf.getChannelData(0)
+      for (let i = 0; i < len; i++) {
+        d[i] = (Math.random() * 2 - 1) * Math.exp((-i / len) * 8)
+      }
+      const nSrc = ctx.createBufferSource()
+      nSrc.buffer = noiseBuf
+      const bp = ctx.createBiquadFilter()
+      bp.type = 'bandpass'
+      bp.frequency.value = 680
+      bp.Q.value = 0.9
+      const nGain = ctx.createGain()
+      nGain.gain.value = 0.68
+      nSrc.connect(bp)
+      bp.connect(nGain)
+      nGain.connect(this.masterGain!)
+      nSrc.start(now)
+      return
+    }
+
+    if (type === 'whimper') {
+      const dur = 0.34
+      const osc = ctx.createOscillator()
+      osc.type = 'sawtooth'
+      osc.frequency.setValueAtTime(235, now)
+      osc.frequency.exponentialRampToValueAtTime(185, now + dur)
+
+      const lfo = ctx.createOscillator()
+      lfo.frequency.value = 8.5
+      const lfoGain = ctx.createGain()
+      lfoGain.gain.value = 14
+      lfo.connect(lfoGain)
+      lfoGain.connect(osc.frequency)
+
+      const formant = ctx.createBiquadFilter()
+      formant.type = 'bandpass'
+      formant.frequency.value = 540
+      formant.Q.value = 4.2
+
+      const g = ctx.createGain()
+      g.gain.setValueAtTime(0.001, now)
+      g.gain.linearRampToValueAtTime(0.16, now + 0.07)
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur)
+
+      osc.connect(formant)
+      formant.connect(g)
+      g.connect(this.masterGain!)
+      osc.start(now)
+      lfo.start(now)
+      osc.stop(now + dur + 0.02)
+      lfo.stop(now + dur + 0.02)
+      return
+    }
+
+    if (type === 'sob') {
+      const pulses = [0, 0.2]
+      pulses.forEach((offset, idx) => {
+        const dur = idx === 0 ? 0.16 : 0.24
+        const len = Math.floor(ctx.sampleRate * dur)
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate)
+        const data = buf.getChannelData(0)
+        for (let i = 0; i < len; i++) {
+          const u = i / len
+          data[i] = (Math.random() * 2 - 1) * Math.sin(u * Math.PI) * 0.28
+        }
+        const src = ctx.createBufferSource()
+        src.buffer = buf
+        const bp = ctx.createBiquadFilter()
+        bp.type = 'bandpass'
+        bp.frequency.setValueAtTime(idx === 0 ? 1150 : 720, now + offset)
+        bp.frequency.exponentialRampToValueAtTime(idx === 0 ? 1550 : 460, now + offset + dur)
+        bp.Q.value = 2.2
+        const g = ctx.createGain()
+        g.gain.value = idx === 0 ? 0.22 : 0.26
+        src.connect(bp)
+        bp.connect(g)
+        g.connect(this.masterGain!)
+        src.start(now + offset)
+      })
+      return
+    }
+
+    const dur = type === 'sigh' ? 0.55 : 0.24
     const len = Math.floor(ctx.sampleRate * dur)
     const buf = ctx.createBuffer(1, len, ctx.sampleRate)
     const data = buf.getChannelData(0)
-
     for (let i = 0; i < len; i++) {
       const u = i / len
       const env =
@@ -324,23 +423,19 @@ export class EdgeVoiceEngine {
           : Math.sin(u * Math.PI) * Math.pow(u, 0.5)
       data[i] = (Math.random() * 2 - 1) * env * 0.22
     }
-
     const src = ctx.createBufferSource()
     src.buffer = buf
-
     const filter = ctx.createBiquadFilter()
     filter.type = 'bandpass'
-    filter.frequency.setValueAtTime(type === 'sigh' ? 760 : 1200, ctx.currentTime)
-    filter.frequency.exponentialRampToValueAtTime(type === 'sigh' ? 420 : 1650, ctx.currentTime + dur)
+    filter.frequency.setValueAtTime(type === 'sigh' ? 760 : 1200, now)
+    filter.frequency.exponentialRampToValueAtTime(type === 'sigh' ? 420 : 1650, now + dur)
     filter.Q.value = 1.6
-
     const gain = ctx.createGain()
-    gain.gain.value = type === 'sigh' ? 0.24 : 0.16
-
+    gain.gain.value = type === 'sigh' ? 0.22 : 0.16
     src.connect(filter)
     filter.connect(gain)
     gain.connect(this.masterGain!)
-    src.start()
+    src.start(now)
   }
 
   public async synthesize(
@@ -465,18 +560,92 @@ export class EdgeVoiceEngine {
   public playClip(
     clip: EdgeClip,
     onStart: (audioStartTime: number) => void,
-    onEnded: () => void
+    onEnded: () => void,
+    fxMode: VocalFxMode = 'normal'
   ): void {
     this.stop()
     const ctx = this.getAudioContext()
     const source = ctx.createBufferSource()
     source.buffer = clip.buffer
-    source.connect(this.masterGain!)
     this.activeSource = source
+
+    const cleanups: Array<() => void> = []
+
+    if (fxMode === 'yell') {
+      const presence = ctx.createBiquadFilter()
+      presence.type = 'peaking'
+      presence.frequency.value = 2300
+      presence.Q.value = 1.1
+      presence.gain.value = 5.0
+
+      const shaper = ctx.createWaveShaper()
+      shaper.curve = createSoftClipCurve(2.4)
+      shaper.oversample = '2x'
+
+      const loudGain = ctx.createGain()
+      loudGain.gain.value = 1.28
+
+      const slapDelay = ctx.createDelay(0.1)
+      slapDelay.delayTime.value = 0.036
+      const slapGain = ctx.createGain()
+      slapGain.gain.value = 0.16
+
+      source.connect(presence)
+      presence.connect(shaper)
+      shaper.connect(loudGain)
+      loudGain.connect(this.masterGain!)
+
+      loudGain.connect(slapDelay)
+      slapDelay.connect(slapGain)
+      slapGain.connect(this.masterGain!)
+
+      cleanups.push(() => {
+        loudGain.disconnect()
+        slapGain.disconnect()
+      })
+    } else if (fxMode === 'whimper' || fxMode === 'cry') {
+      const voiceGain = ctx.createGain()
+      voiceGain.gain.value = fxMode === 'cry' ? 0.92 : 0.88
+
+      const pitchLfo = ctx.createOscillator()
+      pitchLfo.frequency.value = fxMode === 'cry' ? 6.2 : 7.4
+      const pitchDepth = ctx.createGain()
+      pitchDepth.gain.value = fxMode === 'cry' ? 24 : 16
+      pitchLfo.connect(pitchDepth)
+      pitchDepth.connect(source.detune)
+
+      const ampLfo = ctx.createOscillator()
+      ampLfo.frequency.value = fxMode === 'cry' ? 5.6 : 6.8
+      const ampDepth = ctx.createGain()
+      ampDepth.gain.value = fxMode === 'cry' ? 0.15 : 0.1
+      ampLfo.connect(ampDepth)
+      ampDepth.connect(voiceGain.gain)
+
+      source.connect(voiceGain)
+      voiceGain.connect(this.masterGain!)
+
+      pitchLfo.start()
+      ampLfo.start()
+
+      cleanups.push(() => {
+        try {
+          pitchLfo.stop()
+          ampLfo.stop()
+        } catch {
+          // Ignore
+        }
+        voiceGain.disconnect()
+      })
+    } else {
+      source.connect(this.masterGain!)
+    }
+
+    this.activeCleanups = cleanups
 
     source.onended = () => {
       if (this.activeSource === source) {
         this.activeSource = null
+        this.runCleanups()
         onEnded()
       }
     }
@@ -484,6 +653,18 @@ export class EdgeVoiceEngine {
     const startAt = ctx.currentTime + 0.02
     source.start(startAt)
     onStart(startAt)
+  }
+
+  private runCleanups(): void {
+    const list = this.activeCleanups
+    this.activeCleanups = []
+    list.forEach((fn) => {
+      try {
+        fn()
+      } catch {
+        // Ignore
+      }
+    })
   }
 
   public getCurrentAudioTime(): number {
@@ -498,9 +679,10 @@ export class EdgeVoiceEngine {
       try {
         src.stop()
       } catch {
-        // Ignore if already stopped
+        // Ignore
       }
     }
+    this.runCleanups()
   }
 
   public dispose(): void {
