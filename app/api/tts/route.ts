@@ -31,7 +31,6 @@ function parseMetadataChunks(rawText: string): WordTiming[] {
   const trimmed = rawText.trim()
   if (!trimmed) return words
 
-  // Metadata chunks can arrive as one JSON object or multiple back-to-back objects
   const candidates: string[] = []
   let depth = 0
   let startIdx = -1
@@ -71,12 +70,14 @@ function parseMetadataChunks(rawText: string): WordTiming[] {
         const wordText = item.Data.text?.Text ?? ''
         if (!wordText) continue
 
-        const start = offsetTicks / 1e7
-        const end = (offsetTicks + durTicks) / 1e7
-        words.push({ text: wordText, start, end })
+        words.push({
+          text: wordText,
+          start: offsetTicks / 1e7,
+          end: (offsetTicks + durTicks) / 1e7,
+        })
       }
     } catch {
-      // Ignore partial or non-JSON metadata frames
+      // Ignore partial frames
     }
   }
 
@@ -90,6 +91,8 @@ async function synthesizeOnce(
   pitchHz: number
 ): Promise<{ audioBuffer: Buffer; words: WordTiming[] }> {
   const tts = new MsEdgeTTS()
+  let timeoutId: ReturnType<typeof setTimeout> | null = null
+  let metaGraceId: ReturnType<typeof setTimeout> | null = null
 
   try {
     await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3, {
@@ -105,8 +108,7 @@ async function synthesizeOnce(
       prosody.pitch = `${clampedHz >= 0 ? '+' : ''}${clampedHz}Hz`
     }
 
-    const escaped = escapeXml(text)
-    const { audioStream, metadataStream } = tts.toStream(escaped, prosody)
+    const { audioStream, metadataStream } = tts.toStream(escapeXml(text), prosody)
 
     const audioChunks: Buffer[] = []
     const metaChunks: Buffer[] = []
@@ -120,31 +122,49 @@ async function synthesizeOnce(
       audioStream.on('error', (err: Error) => reject(err))
     })
 
+    let metaResolved = false
+    let resolveMeta!: () => void
     const metaDone = new Promise<void>((resolve) => {
+      resolveMeta = () => {
+        if (!metaResolved) {
+          metaResolved = true
+          resolve()
+        }
+      }
       if (!metadataStream) {
-        resolve()
+        resolveMeta()
         return
       }
       metadataStream.on('data', (chunk: Buffer) => {
         metaChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
       })
-      metadataStream.on('end', () => resolve())
-      metadataStream.on('close', () => resolve())
-      metadataStream.on('error', () => resolve())
+      metadataStream.on('end', resolveMeta)
+      metadataStream.on('close', resolveMeta)
+      metadataStream.on('error', resolveMeta)
     })
 
-    await Promise.all([audioDone, metaDone])
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('Edge TTS timed out')), 8000)
+    })
+
+    await Promise.race([
+      audioDone.then(() => {
+        metaGraceId = setTimeout(resolveMeta, 120)
+        return metaDone
+      }),
+      timeoutPromise,
+    ])
 
     const audioBuffer = Buffer.concat(audioChunks)
     if (audioBuffer.length === 0) {
-      throw new Error('Edge TTS returned an empty audio stream')
+      throw new Error('Edge TTS returned empty audio')
     }
 
-    const rawMeta = Buffer.concat(metaChunks).toString('utf8')
-    const words = parseMetadataChunks(rawMeta)
-
+    const words = parseMetadataChunks(Buffer.concat(metaChunks).toString('utf8'))
     return { audioBuffer, words }
   } finally {
+    if (timeoutId) clearTimeout(timeoutId)
+    if (metaGraceId) clearTimeout(metaGraceId)
     tts.close()
   }
 }
@@ -153,7 +173,7 @@ export async function POST(req: Request) {
   try {
     const body = (await req.json()) as TtsRequestBody
     const text = (body.text ?? '').trim()
-    const voice = (body.voice ?? 'en-US-AriaNeural').trim()
+    const voice = (body.voice ?? 'en-US-BrianMultilingualNeural').trim()
     const rate = typeof body.rate === 'number' ? body.rate : 1.0
     const pitchHz = typeof body.pitchHz === 'number' ? body.pitchHz : 0
 
@@ -172,7 +192,7 @@ export async function POST(req: Request) {
         })
       } catch (err) {
         lastErr = err
-        await new Promise((r) => setTimeout(r, 400))
+        await new Promise((r) => setTimeout(r, 250))
       }
     }
 
