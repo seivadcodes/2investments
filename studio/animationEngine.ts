@@ -364,3 +364,73 @@ export function pickVoiceForBlueprint(bp: ActorBlueprint): SpeechSynthesisVoice 
     pool[bp.gender === 'female' ? Math.min(1, pool.length - 1) : 0]
   )
 }
+
+export function autoCastVoices(
+  blueprints: ActorBlueprint[],
+  availableVoices: SpeechSynthesisVoice[]
+): Record<string, string> {
+  const enVoices = availableVoices.filter((v) => /^en/i.test(v.lang))
+  const pool = enVoices.length > 0 ? enVoices : availableVoices
+  const usedNames = new Set<string>()
+  const result: Record<string, string> = {}
+
+  const scoreVoice = (voice: SpeechSynthesisVoice, bp: ActorBlueprint): number => {
+    const name = voice.name.toLowerCase()
+    let score = 0
+
+    if (name.includes('natural')) score += 60
+    if (name.includes('online')) score += 35
+    if (name.includes('neural')) score += 45
+    if (name.includes('google')) score += 30
+
+    if (
+      name.includes('microsoft david') ||
+      name.includes('microsoft zira') ||
+      name.includes('microsoft mark')
+    ) {
+      score -= 15
+    }
+
+    const femaleHints =
+      /(female|woman|sonia|libby|aria|jenny|ava|emma|michelle|samantha|victoria|karen|moira|tessa|zira|clara|maisie|natasha)/i
+    const maleHints =
+      /(male|man|andrew|brian|guy|ryan|christopher|eric|steffan|daniel|alex|david|mark|matthew|james|william|liam)/i
+
+    if (bp.gender === 'female') {
+      if (femaleHints.test(name)) score += 40
+      if (maleHints.test(name) && !femaleHints.test(name)) score -= 50
+    } else {
+      if (maleHints.test(name) && !femaleHints.test(name)) score += 40
+      if (femaleHints.test(name)) score -= 50
+    }
+
+    bp.voice.preferredNames.forEach((pref, idx) => {
+      if (name.includes(pref.toLowerCase())) {
+        score += 35 - idx * 2
+      }
+    })
+
+    if (usedNames.has(voice.name)) {
+      score -= 45
+    }
+
+    return score
+  }
+
+  for (const bp of blueprints) {
+    if (pool.length === 0) continue
+    let bestVoice = pool[0]
+    let bestScore = -Infinity
+    for (const v of pool) {
+      const s = scoreVoice(v, bp)
+      if (s > bestScore) {
+        bestScore = s
+        bestVoice = v
+      }
+    }
+    result[bp.id] = bestVoice.name
+    usedNames.add(bestVoice.name)
+  }
+
+  return result
+}

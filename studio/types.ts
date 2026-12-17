@@ -13,18 +13,22 @@ export type EmotionKey =
   | 'angry'
   | 'shocked'
   | 'guilty'
+  | 'deadpan'
+
+export type PostureKey = 'standing' | 'sitting'
 
 export type ActionKey =
   | 'idle'
-  | 'pointAccuse'
+  | 'talkingCalm'
+  | 'talkingEmphatic'
   | 'wagFinger'
-  | 'handsUp'
-  | 'clutchTummy'
-  | 'stepBack'
-  | 'facepalm'
-  | 'inspectEvidence'
+  | 'pointTo'
   | 'crossedArms'
-  | 'runEscape'
+  | 'sipTea'
+  | 'rubTemples'
+  | 'shrug'
+  | 'leanIn'
+  | 'handsUp'
 
 export type HairStyle = 'shortCrop' | 'sidePart' | 'longWaves' | 'highBun' | 'messyKid' | 'headwrap'
 export type OutfitStyle =
@@ -33,7 +37,7 @@ export type OutfitStyle =
   | 'turtleneck'
   | 'studioJacket'
   | 'hoodie'
-  | 'auntieDress'
+  | 'auntieSuit'
 
 export interface VisemePose {
   jawOpen: number
@@ -86,8 +90,7 @@ export interface ActorBlueprint {
     necklace?: boolean
     earrings?: boolean
     glasses?: boolean
-    frostingSmudge?: boolean
-    handbag?: boolean
+    teaCup?: boolean
   }
   voice: {
     pitch: number
@@ -105,10 +108,14 @@ export interface ActorJoints {
   jawPivot: THREE.Group
   leftShoulder: THREE.Group
   leftElbow: THREE.Group
+  leftWrist: THREE.Group
   rightShoulder: THREE.Group
   rightElbow: THREE.Group
+  rightWrist: THREE.Group
   leftHip: THREE.Group
+  leftKnee: THREE.Group
   rightHip: THREE.Group
+  rightKnee: THREE.Group
 }
 
 export interface ActingFrameInput {
@@ -117,16 +124,16 @@ export interface ActingFrameInput {
   pose: VisemePose
   isSpeaking: boolean
   isPreparingToSpeak: boolean
+  posture: PostureKey
   emotion: EmotionKey
   action?: ActionKey
-  isMoving?: boolean
+  moveSpeed?: number
   speechEnergy: number
   blink: number
   lookX: number
   lookY: number
-  partnerDirection: -1 | 0 | 1
-  gazeBias?: number
-  pitchBias?: number
+  gazeYaw?: number
+  gazePitch?: number
 }
 
 export interface ActorRig {
@@ -134,15 +141,18 @@ export interface ActorRig {
   root: THREE.Group
   joints: ActorJoints
   setPlacement: (x: number, y: number, z: number, yaw: number) => void
+  setVisible: (visible: boolean) => void
   updateActing: (input: ActingFrameInput) => void
   dispose: () => void
 }
 
-export interface ActorBlocking {
+export interface BlockingWaypoint {
   x: number
   z: number
-  yaw: number
+  yaw?: number
+  posture?: PostureKey
   speed?: number
+  hideOnArrive?: boolean
 }
 
 export interface ScriptBeat {
@@ -150,10 +160,12 @@ export interface ScriptBeat {
   emotion: EmotionKey
   text: string
   pauseAfter: number
-  cameraHint?: 'wide' | 'speaker' | 'action'
+  audioUrl?: string
+  cameraHint?: 'wide' | 'speaker' | 'doorway' | 'twoShot'
   actions?: Record<string, ActionKey>
   listenerEmotions?: Record<string, EmotionKey>
-  blocking?: Record<string, ActorBlocking>
+  gazeTargets?: Record<string, string> // actorId -> target actorId | 'doorway' | 'camera'
+  waypoints?: Record<string, BlockingWaypoint[]>
   voiceOverride?: {
     pitch?: number
     rate?: number
