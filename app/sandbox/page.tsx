@@ -1907,7 +1907,7 @@ export default function WrcSandboxPage() {
                       }}
                       className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-black uppercase tracking-wider"
                     >
-                      Back to Sandbox Setup
+                      Back 
                     </button>
                     <button
                       onClick={startBoutFromSetup}

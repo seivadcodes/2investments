@@ -325,7 +325,11 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
 
   const belt = new THREE.Mesh(
     new THREE.CylinderGeometry(pelvisTopR * 0.99, pelvisTopR, 0.032, 32),
-    bp.outfit.style === 'wrapBlouse' || bp.outfit.style === 'hoodie' ? topMat : shoeMat
+    bp.outfit.style === 'wrapBlouse' ||
+      bp.outfit.style === 'hoodie' ||
+      bp.outfit.style === 'auntieDress'
+      ? innerMat
+      : shoeMat
   )
   belt.scale.set(isFemale ? 1.18 : 1.12, 1, 0.79)
   belt.position.y = 0.092
@@ -335,6 +339,24 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.034, 0.012), metalMat)
     buckle.position.set(0, 0.092, pelvisTopR * 0.8)
     hips.add(buckle)
+  }
+
+  // Flowing midi-skirt drape for Auntie's formal dress
+  if (bp.outfit.style === 'auntieDress') {
+    const skirtGeo = new THREE.CylinderGeometry(pelvisTopR * 1.02, pelvisBotR * 1.26, 0.56, 32)
+    skirtGeo.scale(1.22, 1, 0.84)
+    const skirt = new THREE.Mesh(skirtGeo, bottomMat)
+    skirt.position.set(0, -0.22, 0)
+    skirt.castShadow = true
+    hips.add(skirt)
+
+    const hemTrim = new THREE.Mesh(
+      new THREE.CylinderGeometry(pelvisBotR * 1.26, pelvisBotR * 1.28, 0.04, 32),
+      innerMat
+    )
+    hemTrim.scale.set(1.22, 1, 0.84)
+    hemTrim.position.set(0, -0.5, 0)
+    hips.add(hemTrim)
   }
 
   const buildLeg = (side: -1 | 1) => {
@@ -360,23 +382,25 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
 
     const shin = new THREE.Mesh(
       new THREE.CapsuleGeometry(isFemale ? 0.052 : 0.06, 0.35, 14, 24),
-      bottomMat
+      bp.outfit.style === 'auntieDress' ? skinMat : bottomMat
     )
     shin.position.set(0, -0.59, -0.005)
     shin.castShadow = true
     hipJoint.add(shin)
 
-    const cuff = new THREE.Mesh(
-      new THREE.CylinderGeometry(
-        isFemale ? 0.054 : 0.062,
-        isFemale ? 0.056 : 0.064,
-        0.04,
-        24
-      ),
-      bottomMat
-    )
-    cuff.position.set(0, -0.78, -0.004)
-    hipJoint.add(cuff)
+    if (bp.outfit.style !== 'auntieDress') {
+      const cuff = new THREE.Mesh(
+        new THREE.CylinderGeometry(
+          isFemale ? 0.054 : 0.062,
+          isFemale ? 0.056 : 0.064,
+          0.04,
+          24
+        ),
+        bottomMat
+      )
+      cuff.position.set(0, -0.78, -0.004)
+      hipJoint.add(cuff)
+    }
 
     const shoe = new THREE.Mesh(
       new THREE.CapsuleGeometry(isFemale ? 0.042 : 0.049, 0.115, 12, 18),
@@ -417,7 +441,11 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       0.22,
       32
     ),
-    bp.outfit.style === 'turtleneck' || bp.outfit.style === 'hoodie' ? topMat : innerMat
+    bp.outfit.style === 'turtleneck' ||
+      bp.outfit.style === 'hoodie' ||
+      bp.outfit.style === 'auntieDress'
+      ? topMat
+      : innerMat
   )
   waistMesh.scale.set(1.16, 1, 0.74)
   waistMesh.position.y = 0.11
@@ -440,7 +468,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
 
   const collarRing = new THREE.Mesh(
     new THREE.TorusGeometry(isFemale ? 0.068 : 0.078, 0.012, 12, 32),
-    topMat
+    bp.outfit.style === 'auntieDress' ? innerMat : topMat
   )
   collarRing.rotation.x = Math.PI * 0.44
   collarRing.position.set(0, 0.252, 0.008)
@@ -473,6 +501,17 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     wrapDrape.position.set(0, 0.125, 0.096 * torsoMult)
     wrapDrape.rotation.z = 0.22
     chest.add(wrapDrape)
+  } else if (bp.outfit.style === 'auntieDress') {
+    // Embroidered shoulder shawl & gold brooch
+    const shawl = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.28, 0.028), innerMat)
+    shawl.position.set(-0.12 * shoulderMult, 0.13, 0.098 * torsoMult)
+    shawl.rotation.z = -0.12
+    chest.add(shawl)
+
+    const brooch = new THREE.Mesh(new THREE.SphereGeometry(0.016, 14, 14), metalMat)
+    brooch.scale.set(1.2, 1.2, 0.45)
+    brooch.position.set(-0.11 * shoulderMult, 0.19, 0.115 * torsoMult)
+    chest.add(brooch)
   } else if (bp.outfit.style === 'studioJacket') {
     const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.25, 0.014), metalMat)
     zipper.position.set(0, 0.125, 0.118 * torsoMult)
@@ -505,7 +544,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
 
   if (bp.accessories?.necklace) {
     const necklace = new THREE.Mesh(
-      new THREE.TorusGeometry(0.068, 0.0032, 10, 32, Math.PI * 1.15),
+      new THREE.TorusGeometry(0.068, 0.0038, 10, 32, Math.PI * 1.15),
       metalMat
     )
     necklace.rotation.x = Math.PI * 0.42
@@ -513,7 +552,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     necklace.position.set(0, 0.232, 0.068 * torsoMult)
     chest.add(necklace)
 
-    const pendant = new THREE.Mesh(new THREE.SphereGeometry(0.0065, 12, 12), metalMat)
+    const pendant = new THREE.Mesh(new THREE.SphereGeometry(0.0075, 12, 12), metalMat)
     pendant.position.set(0, 0.168, 0.106 * torsoMult)
     chest.add(pendant)
   }
@@ -542,7 +581,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     elbow.position.set(0, -0.26, 0)
     shoulder.add(elbow)
 
-    const longSleeves = bp.outfit.style !== 'wrapBlouse'
+    const longSleeves = bp.outfit.style !== 'wrapBlouse' && bp.outfit.style !== 'auntieDress'
     const forearm = new THREE.Mesh(
       new THREE.CapsuleGeometry(isFemale ? 0.034 : 0.042, 0.19, 12, 20),
       longSleeves ? topMat : skinMat
@@ -603,6 +642,25 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     thumb.position.set(-side * 0.012, -0.042, 0.035)
     thumb.rotation.x = 0.55
     handGroup.add(thumb)
+
+    // Iconic Auntie Handbag carried in left hand
+    if (bp.accessories?.handbag && side === -1) {
+      const bagHandle = new THREE.Mesh(
+        new THREE.TorusGeometry(0.055, 0.006, 8, 20, Math.PI),
+        shoeMat
+      )
+      bagHandle.position.set(0, -0.095, 0)
+      handGroup.add(bagHandle)
+
+      const bagBody = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.14, 0.19), shoeMat)
+      bagBody.position.set(0, -0.165, 0)
+      bagBody.castShadow = true
+      handGroup.add(bagBody)
+
+      const bagClasp = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.022, 0.04), metalMat)
+      bagClasp.position.set(0, -0.135, 0)
+      handGroup.add(bagClasp)
+    }
 
     return { shoulder, elbow }
   }
@@ -725,7 +783,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
   headUnit.add(noseTip)
 
   if (bp.accessories?.frostingSmudge) {
-    // Chocolate frosting smudge on nose tip & left cheek
     const noseSmudge = new THREE.Mesh(new THREE.SphereGeometry(0.034, 14, 14), frostingMat)
     noseSmudge.scale.set(1.15, 0.75, 0.65)
     noseSmudge.position.set(0.012, -0.04, 0.862)
@@ -760,7 +817,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     headUnit.add(earOuter)
 
     if (bp.accessories?.earrings) {
-      const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.011, 8, 22), metalMat)
+      const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.072, 0.013, 8, 22), metalMat)
       hoop.position.set(side * 0.66, -0.09, -0.015)
       hoop.rotation.y = Math.PI / 2
       headUnit.add(hoop)
@@ -802,13 +859,13 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
 
   if (bp.accessories?.glasses) {
     for (const side of [-1, 1] as const) {
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.013, 10, 28), metalMat)
-      rim.position.set(side * 0.215, 0.165, 0.785)
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.014, 10, 28), metalMat)
+      rim.position.set(side * 0.215, 0.155, 0.785)
       rim.rotation.y = side * -0.12
       headUnit.add(rim)
     }
     const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.016, 0.016), metalMat)
-    bridge.position.set(0, 0.18, 0.8)
+    bridge.position.set(0, 0.17, 0.8)
     headUnit.add(bridge)
   }
 
@@ -860,8 +917,26 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
   chin.castShadow = true
   jawPivot.add(chin)
 
-  // Hair Styles
-  if (bp.hair.style === 'longWaves') {
+  // Hair & Headwrap Styles
+  if (bp.hair.style === 'headwrap') {
+    const wrapBase = new THREE.Mesh(new THREE.SphereGeometry(0.76, 36, 28), innerMat)
+    wrapBase.scale.set(0.99, 0.84, 1.04)
+    wrapBase.position.set(0, 0.45, -0.11)
+    wrapBase.castShadow = true
+    headUnit.add(wrapBase)
+
+    const wrapBand = new THREE.Mesh(new THREE.TorusGeometry(0.64, 0.13, 14, 36), topMat)
+    wrapBand.rotation.x = Math.PI * 0.42
+    wrapBand.position.set(0, 0.46, 0.02)
+    wrapBand.castShadow = true
+    headUnit.add(wrapBand)
+
+    const wrapKnot = new THREE.Mesh(new THREE.SphereGeometry(0.28, 22, 20), innerMat)
+    wrapKnot.scale.set(1.25, 0.85, 0.9)
+    wrapKnot.position.set(0, 0.84, 0.18)
+    wrapKnot.castShadow = true
+    headUnit.add(wrapKnot)
+  } else if (bp.hair.style === 'longWaves') {
     const hairTop = new THREE.Mesh(new THREE.SphereGeometry(0.75, 36, 28), hairMat)
     hairTop.scale.set(0.96, 0.78, 1.02)
     hairTop.position.set(0, 0.44, -0.12)
@@ -955,7 +1030,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
   }: ActingFrameInput) => {
     const k = 1 - Math.exp(-13 * dt)
 
-    // 1. Facial Emotions (including comedic 'shocked' and 'guilty')
     let targetBrow = 0
     let targetSmile = isChild ? 0.22 : isFemale ? 0.14 : 0.08
     let extraJawDrop = 0
@@ -1083,7 +1157,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       14 * dt
     )
 
-    // 2. Breathing & Head Acting
     const energyMult = isChild ? 1.35 : 1.0
     const breathPhase = time * (isChild ? 2.1 : 1.65) + bp.skin.seed * 0.01
     const inhaleBoost = isPreparingToSpeak ? 0.014 : 0
@@ -1105,6 +1178,7 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     const targetRoll =
       (emotion === 'intrigued' || emotion === 'amused' ? -effectiveDir * 0.06 : 0) +
       (action === 'facepalm' ? Math.sin(time * 4.5) * 0.12 : 0) +
+      (action === 'wagFinger' ? Math.sin(time * 5.0) * 0.07 : 0) +
       Math.sin(time * 0.95 + bp.skin.seed) * 0.022 * energyMult
 
     smoothHeadYaw = THREE.MathUtils.lerp(smoothHeadYaw, targetYaw, k)
@@ -1114,7 +1188,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
     headPivot.rotation.set(smoothHeadPitch, smoothHeadYaw, smoothHeadRoll)
     neck.rotation.y = smoothHeadYaw * 0.35
 
-    // 3. Full-Body Action Choreography (Torso, Arms & Legs)
     const innerSign = effectiveDir === 0 ? 1 : effectiveDir > 0 ? 1 : -1
     const innerArm = innerSign === 1 ? rightArm : leftArm
     const outerArm = innerSign === 1 ? leftArm : rightArm
@@ -1135,9 +1208,8 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
 
     let targetOuterShX = -0.05
     let targetOuterShZ = -innerSign * (isFemale ? 0.05 : 0.07)
-    let targetOuterElX = isFemale ? -0.32 : -0.2
+    let targetOuterElX = bp.accessories?.handbag ? -0.45 : isFemale ? -0.32 : -0.2
 
-    // Default speaking hand beats
     if (isSpeaking) {
       const beat = Math.sin(time * 4.6) * (0.08 + speechEnergy * 0.15) * energyMult
       const secondaryBeat = Math.cos(time * 3.2) * 0.075 * energyMult
@@ -1152,13 +1224,27 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       }
     }
 
-    // Override with explicit physical action poses
     if (action === 'pointAccuse') {
       targetSpineX = 0.09
       targetInnerShX = -1.32 + Math.sin(time * 8) * 0.06
       targetInnerShZ = innerSign * 0.18
       targetInnerElX = -0.14
       targetInnerElY = -innerSign * 0.15
+    } else if (action === 'wagFinger') {
+      targetSpineX = 0.07
+      targetInnerShX = -0.95
+      targetInnerShZ = innerSign * (0.24 + Math.sin(time * 14) * 0.22)
+      targetInnerElX = -1.18
+      targetInnerElY = -innerSign * 0.2
+    } else if (action === 'crossedArms') {
+      targetSpineX = -0.03
+      targetInnerShX = -0.45
+      targetInnerShZ = -innerSign * 0.24
+      targetInnerElX = -1.35
+      targetInnerElY = -innerSign * 0.55
+      targetOuterShX = -0.45
+      targetOuterShZ = innerSign * 0.24
+      targetOuterElX = -1.35
     } else if (action === 'handsUp') {
       targetSpineX = -0.06
       targetInnerShX = -2.45 + Math.sin(time * 6) * 0.08
@@ -1206,7 +1292,6 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
       targetOuterElX = -0.85
     }
 
-    // Running / Walking Locomotion (triggered by 'runEscape' or active blocking translation)
     if (action === 'runEscape' || isMoving) {
       const freq = action === 'runEscape' ? 15.0 : 9.5
       const amp = action === 'runEscape' ? 0.78 : 0.42
@@ -1307,6 +1392,37 @@ export function buildActor(scene: THREE.Scene, bp: ActorBlueprint): ActorRig {
 }
 
 export const CAST_LIBRARY: Record<string, ActorBlueprint> = {
+  auntie: {
+    id: 'auntie',
+    name: 'Auntie Grace',
+    gender: 'female',
+    ageGroup: 'adult',
+    heightScale: 0.97,
+    buildScale: { shoulders: 1.12, torso: 1.18, hips: 1.24 },
+    skin: {
+      baseHex: '#73422a',
+      blushHex: 'rgba(155, 68, 52, 0.34)',
+      lipHex: 0x7c3438,
+      seed: 8821,
+    },
+    eyes: { irisInner: '#4a2e18', irisOuter: '#1c1008' },
+    hair: { style: 'headwrap', colorHex: 0x1a1412 },
+    outfit: {
+      style: 'auntieDress',
+      topHex: 0x9a3412, // Vibrant burnt-orange kitenge/print dress
+      innerHex: 0xf59e0b, // Gold-amber shawl & headwrap trim
+      bottomHex: 0x7c2d12,
+      shoeHex: 0x1c1917,
+      metalHex: 0xd4af37,
+    },
+    accessories: { glasses: true, necklace: true, earrings: true, handbag: true },
+    voice: {
+      pitch: 0.98,
+      rate: 0.95,
+      preferredNames: ['victoria', 'moira', 'tessa', 'karen', 'samantha', 'female'],
+    },
+  },
+
   alex: {
     id: 'alex',
     name: 'Alex',
@@ -1314,13 +1430,13 @@ export const CAST_LIBRARY: Record<string, ActorBlueprint> = {
     ageGroup: 'adult',
     heightScale: 1.02,
     skin: {
-      baseHex: '#d89c80',
-      blushHex: 'rgba(205, 88, 78, 0.34)',
-      lipHex: 0xb25058,
+      baseHex: '#8d5538',
+      blushHex: 'rgba(175, 78, 66, 0.32)',
+      lipHex: 0x8f3e42,
       seed: 1337,
     },
-    eyes: { irisInner: '#5a7d4a', irisOuter: '#2d4f3a' },
-    hair: { style: 'shortCrop', colorHex: 0x211713 },
+    eyes: { irisInner: '#593a22', irisOuter: '#26170c' },
+    hair: { style: 'shortCrop', colorHex: 0x181412 },
     outfit: {
       style: 'blazer',
       topHex: 0x1e293b,
@@ -1332,7 +1448,7 @@ export const CAST_LIBRARY: Record<string, ActorBlueprint> = {
     accessories: { watch: true },
     voice: {
       pitch: 0.91,
-      rate: 0.96,
+      rate: 0.98,
       preferredNames: ['daniel', 'alex', 'david', 'guy', 'ryan', 'aaron', 'male'],
     },
   },
@@ -1344,26 +1460,26 @@ export const CAST_LIBRARY: Record<string, ActorBlueprint> = {
     ageGroup: 'adult',
     heightScale: 0.94,
     skin: {
-      baseHex: '#e2a98e',
-      blushHex: 'rgba(222, 98, 108, 0.4)',
-      lipHex: 0xc45c68,
+      baseHex: '#9e6343',
+      blushHex: 'rgba(185, 82, 74, 0.36)',
+      lipHex: 0x9c454a,
       seed: 7331,
     },
-    eyes: { irisInner: '#4f7ea6', irisOuter: '#254261' },
-    hair: { style: 'longWaves', colorHex: 0x3b2318 },
+    eyes: { irisInner: '#5c3c24', irisOuter: '#24150b' },
+    hair: { style: 'highBun', colorHex: 0x1c1412 },
     outfit: {
       style: 'wrapBlouse',
-      topHex: 0x7a263a,
-      innerHex: 0x611c2d,
+      topHex: 0x1d4ed8,
+      innerHex: 0x1e40af,
       bottomHex: 0x181e2c,
       shoeHex: 0x1c1413,
       metalHex: 0xd4af37,
     },
     accessories: { necklace: true, earrings: true },
     voice: {
-      pitch: 1.12,
-      rate: 0.99,
-      preferredNames: ['samantha', 'victoria', 'zira', 'aria', 'jenny', 'karen', 'female'],
+      pitch: 1.14,
+      rate: 1.02,
+      preferredNames: ['samantha', 'aria', 'jenny', 'zira', 'victoria', 'female'],
     },
   },
 
@@ -1389,7 +1505,6 @@ export const CAST_LIBRARY: Record<string, ActorBlueprint> = {
       shoeHex: 0xdc2626,
       metalHex: 0xcbd5e1,
     },
-    accessories: { frostingSmudge: true },
     voice: {
       pitch: 1.44,
       rate: 1.06,

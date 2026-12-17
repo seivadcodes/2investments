@@ -17,15 +17,23 @@ export type EmotionKey =
 export type ActionKey =
   | 'idle'
   | 'pointAccuse'
+  | 'wagFinger'
   | 'handsUp'
   | 'clutchTummy'
   | 'stepBack'
   | 'facepalm'
   | 'inspectEvidence'
+  | 'crossedArms'
   | 'runEscape'
 
-export type HairStyle = 'shortCrop' | 'sidePart' | 'longWaves' | 'highBun' | 'messyKid'
-export type OutfitStyle = 'blazer' | 'wrapBlouse' | 'turtleneck' | 'studioJacket' | 'hoodie'
+export type HairStyle = 'shortCrop' | 'sidePart' | 'longWaves' | 'highBun' | 'messyKid' | 'headwrap'
+export type OutfitStyle =
+  | 'blazer'
+  | 'wrapBlouse'
+  | 'turtleneck'
+  | 'studioJacket'
+  | 'hoodie'
+  | 'auntieDress'
 
 export interface VisemePose {
   jawOpen: number
@@ -79,6 +87,7 @@ export interface ActorBlueprint {
     earrings?: boolean
     glasses?: boolean
     frostingSmudge?: boolean
+    handbag?: boolean
   }
   voice: {
     pitch: number
