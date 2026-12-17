@@ -1403,4 +1403,96 @@ export const CAST_LIBRARY: Record<string, ActorBlueprint> = {
       preferredNames: ['aria', 'ava', 'jenny', 'michelle', 'google us english', 'samantha'],
     },
   },
+
+  miller: {
+    id: 'miller',
+    name: 'Det. Miller',
+    gender: 'male',
+    ageGroup: 'adult',
+    heightScale: 1.03,
+    buildScale: { shoulders: 1.06, torso: 1.06 },
+    skin: {
+      baseHex: '#d9a487',
+      blushHex: 'rgba(195, 92, 82, 0.28)',
+      lipHex: 0xa65359,
+      seed: 3104,
+    },
+    eyes: { irisInner: '#5d6b7a', irisOuter: '#27313d' },
+    hair: { style: 'shortCrop', colorHex: 0x3b3532 },
+    outfit: {
+      style: 'blazer',
+      topHex: 0x574c3f, // Classic weathered detective tan-brown jacket
+      innerHex: 0xe2e8f0,
+      bottomHex: 0x1e242b,
+      shoeHex: 0x1f1916,
+      metalHex: 0xcbd5e1,
+    },
+    accessories: { watch: true, teaCup: true },
+    voice: {
+      pitch: 0.94,
+      rate: 0.96,
+      preferredNames: ['brian', 'andrew', 'guy'],
+    },
+  },
+
+  vance: {
+    id: 'vance',
+    name: 'Det. Vance',
+    gender: 'female',
+    ageGroup: 'adult',
+    heightScale: 0.96,
+    skin: {
+      baseHex: '#c98e6b',
+      blushHex: 'rgba(198, 86, 78, 0.34)',
+      lipHex: 0xa8484f,
+      seed: 6412,
+    },
+    eyes: { irisInner: '#593b22', irisOuter: '#24160b' },
+    hair: { style: 'highBun', colorHex: 0x1a1412 },
+    outfit: {
+      style: 'blazer',
+      topHex: 0x1e293b, // Sharp navy precinct blazer
+      innerHex: 0xcbd5e1,
+      bottomHex: 0x0f172a,
+      shoeHex: 0x171413,
+      metalHex: 0xd4af37,
+    },
+    accessories: { earrings: true, watch: true },
+    voice: {
+      pitch: 1.0,
+      rate: 1.0,
+      preferredNames: ['aria', 'ava', 'emma'],
+    },
+  },
+
+  ricky: {
+    id: 'ricky',
+    name: 'Ricky',
+    gender: 'male',
+    ageGroup: 'adult',
+    heightScale: 0.99,
+    buildScale: { shoulders: 0.98, torso: 1.0 },
+    skin: {
+      baseHex: '#cfa082',
+      blushHex: 'rgba(206, 94, 86, 0.36)',
+      lipHex: 0xb0545a,
+      seed: 9182,
+    },
+    eyes: { irisInner: '#614226', irisOuter: '#291a0d' },
+    hair: { style: 'shortCrop', colorHex: 0x1c1614 },
+    outfit: {
+      style: 'studioJacket',
+      topHex: 0x991b1b, // Infamous red satin bowling-league jacket
+      innerHex: 0xfacc15, // Gold trim/tee
+      bottomHex: 0x1f2937,
+      shoeHex: 0x111827,
+      metalHex: 0xfacc15,
+    },
+    accessories: { necklace: true },
+    voice: {
+      pitch: 1.04,
+      rate: 1.04,
+      preferredNames: ['guy', 'andrew', 'brian'],
+    },
+  },
 }
