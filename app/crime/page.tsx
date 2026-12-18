@@ -1,2078 +1,1634 @@
 'use client'
 
-import React, { useEffect, useRef, useState, useCallback } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
+import { buildActor } from '../../studio/actorBuilder'
+import { EdgeVoiceEngine } from '../../studio/edgeVoiceEngine'
 import {
-  ActionKey,
   ActorBlueprint,
   ActorRig,
-  BlockingWaypoint,
   EmotionKey,
   PostureKey,
   ScriptBeat,
-  VocalFxMode,
+  VisemeKey,
+  VisemePose,
 } from '../../studio/types'
-import { buildActor } from '../../studio/actorBuilder'
-import { buildInterrogationSet } from '../../studio/sets/interrogationSet'
-import {
-  ActorPerformanceController,
-  BuiltLineTimeline,
-  buildLineTimeline,
-  sampleTimelinePose,
-  VISEME_POSES,
-} from '../../studio/animationEngine'
-import {
-  BreathCueType,
-  EDGE_VOICES,
-  EdgeRenderItem,
-  EdgeVoiceEngine,
-} from '../../studio/edgeVoiceEngine'
 
-type CameraMode = 'director' | 'wide' | 'ricky' | 'miller' | 'vance'
-
-interface DramaBeat extends ScriptBeat {
-  actLabel: string
-  preCue?: BreathCueType
-  postCue?: BreathCueType
-  slamAtSec?: number
-  pitchHz?: number
-  vocalFx?: VocalFxMode
-  tensionLevel?: number
+const VISEME_POSES: Record<VisemeKey, VisemePose> = {
+  sil: { jawOpen: 0.04, lipOpen: 0.02, lipWidth: 0, lipRound: 0, upperLipLift: 0, lowerLipDrop: 0, lowerLipTuck: 0, lipPress: 0.08, tongueRaise: 0, smile: 0.05 },
+  AA: { jawOpen: 0.72, lipOpen: 0.65, lipWidth: 0.16, lipRound: 0, upperLipLift: 0.24, lowerLipDrop: 0.45, lowerLipTuck: 0, lipPress: 0, tongueRaise: 0.1, smile: 0.08 },
+  EE: { jawOpen: 0.24, lipOpen: 0.26, lipWidth: 0.52, lipRound: 0, upperLipLift: 0.18, lowerLipDrop: 0.15, lowerLipTuck: 0, lipPress: 0, tongueRaise: 0.55, smile: 0.28 },
+  OO: { jawOpen: 0.44, lipOpen: 0.36, lipWidth: -0.35, lipRound: 0.85, upperLipLift: 0.08, lowerLipDrop: 0.1, lowerLipTuck: 0.15, lipPress: 0, tongueRaise: 0.2, smile: -0.05 },
+  BMP: { jawOpen: 0.02, lipOpen: 0, lipWidth: 0.04, lipRound: 0.12, upperLipLift: 0, lowerLipDrop: 0, lowerLipTuck: 0.18, lipPress: 0.9, tongueRaise: 0, smile: 0.04 },
+  FV: { jawOpen: 0.12, lipOpen: 0.14, lipWidth: 0.18, lipRound: 0, upperLipLift: 0.34, lowerLipDrop: 0.05, lowerLipTuck: 0.55, lipPress: 0, tongueRaise: 0.15, smile: 0.04 },
+  TH: { jawOpen: 0.24, lipOpen: 0.22, lipWidth: 0.22, lipRound: 0, upperLipLift: 0.14, lowerLipDrop: 0.16, lowerLipTuck: 0, lipPress: 0, tongueRaise: 0.85, smile: 0.05 },
+  CH: { jawOpen: 0.28, lipOpen: 0.24, lipWidth: -0.1, lipRound: 0.55, upperLipLift: 0.16, lowerLipDrop: 0.12, lowerLipTuck: 0.08, lipPress: 0, tongueRaise: 0.65, smile: 0.02 },
 }
 
-interface ActorRuntimeState {
-  x: number
-  z: number
-  yaw: number
-  posture: PostureKey
-  visible: boolean
-  queue: BlockingWaypoint[]
-}
-
-const DEFAULT_VOICES: Record<string, string> = {
-  miller: 'en-US-BrianMultilingualNeural',
-  vance: 'en-US-EmmaMultilingualNeural',
-  ricky: 'en-US-AndrewMultilingualNeural',
-}
-
-const CRIME_CAST: Record<string, ActorBlueprint> = {
-  miller: {
-    id: 'miller',
-    name: 'Det. Miller',
+// ============================================================================
+// EVERYDAY CAST (MARCUS + FRIENDS / STRANGERS)
+// ============================================================================
+const CAST: Record<string, ActorBlueprint> = {
+  marcus: {
+    id: 'marcus',
+    name: 'Marcus',
     gender: 'male',
     ageGroup: 'adult',
-    heightScale: 1.03,
-    buildScale: { shoulders: 1.06, torso: 1.06 },
-    skin: {
-      baseHex: '#d9a487',
-      blushHex: 'rgba(195, 92, 82, 0.28)',
-      lipHex: 0xa65359,
-      seed: 3104,
-    },
-    eyes: { irisInner: '#5d6b7a', irisOuter: '#27313d' },
-    hair: { style: 'shortCrop', colorHex: 0x3b3532 },
-    outfit: {
-      style: 'blazer',
-      topHex: 0x574c3f,
-      innerHex: 0xe2e8f0,
-      bottomHex: 0x1e242b,
-      shoeHex: 0x1f1916,
-      metalHex: 0xcbd5e1,
-    },
-    accessories: { watch: true, teaCup: true },
-    voice: { pitch: 0.94, rate: 0.94, preferredNames: ['brian', 'andrew', 'guy'] },
+    heightScale: 1.05,
+    buildScale: { shoulders: 1.1, torso: 1.06 },
+    skin: { baseHex: '#8d5538', blushHex: 'rgba(175, 78, 66, 0.32)', lipHex: 0x8f3e42, seed: 7404 },
+    eyes: { irisInner: '#593a22', irisOuter: '#26170c' },
+    hair: { style: 'shortCrop', colorHex: 0x161210 },
+    outfit: { style: 'studioJacket', topHex: 0x065f46, innerHex: 0xf8fafc, bottomHex: 0x111827, shoeHex: 0x1c1917, metalHex: 0xd4af37 },
+    accessories: { watch: true },
+    voice: { pitch: 0.96, rate: 1.01, preferredNames: ['andrew'] },
   },
-
-  vance: {
-    id: 'vance',
-    name: 'Det. Vance',
+  claire: {
+    id: 'claire',
+    name: 'Claire',
     gender: 'female',
     ageGroup: 'adult',
-    heightScale: 0.96,
-    skin: {
-      baseHex: '#c98e6b',
-      blushHex: 'rgba(198, 86, 78, 0.34)',
-      lipHex: 0xa8484f,
-      seed: 6412,
-    },
-    eyes: { irisInner: '#593b22', irisOuter: '#24160b' },
-    hair: { style: 'highBun', colorHex: 0x1a1412 },
-    outfit: {
-      style: 'blazer',
-      topHex: 0x1e293b,
-      innerHex: 0xcbd5e1,
-      bottomHex: 0x0f172a,
-      shoeHex: 0x171413,
-      metalHex: 0xd4af37,
-    },
-    accessories: { earrings: true, watch: true },
-    voice: { pitch: 1.0, rate: 0.95, preferredNames: ['emma', 'aria', 'ava'] },
+    heightScale: 0.95,
+    skin: { baseHex: '#e4b89c', blushHex: 'rgba(214, 98, 92, 0.34)', lipHex: 0xb54856, seed: 3022 },
+    eyes: { irisInner: '#4a76a8', irisOuter: '#1c3452' },
+    hair: { style: 'highBun', colorHex: 0x5c3c24 },
+    outfit: { style: 'wrapBlouse', topHex: 0xf8fafc, innerHex: 0xe2e8f0, bottomHex: 0x1e293b, shoeHex: 0x111827, metalHex: 0xd4af37 },
+    accessories: { earrings: true, necklace: true },
+    voice: { pitch: 1.02, rate: 1.02, preferredNames: ['ava'] },
   },
-
-  ricky: {
-    id: 'ricky',
-    name: 'Ricky',
+  chloe: {
+    id: 'chloe',
+    name: 'Chloe',
+    gender: 'female',
+    ageGroup: 'adult',
+    heightScale: 0.98,
+    skin: { baseHex: '#d8a68a', blushHex: 'rgba(205, 92, 86, 0.32)', lipHex: 0xa63c48, seed: 2011 },
+    eyes: { irisInner: '#4f7a65', irisOuter: '#1c3329' },
+    hair: { style: 'highBun', colorHex: 0x2b1d14 },
+    outfit: { style: 'blazer', topHex: 0x9f1239, innerHex: 0xf8fafc, bottomHex: 0x111827, shoeHex: 0x0f172a, metalHex: 0xfacc15 },
+    accessories: { earrings: true, necklace: true },
+    voice: { pitch: 1.0, rate: 1.04, preferredNames: ['emma'] },
+  },
+  brad: {
+    id: 'brad',
+    name: 'Brad',
+    gender: 'male',
+    ageGroup: 'adult',
+    heightScale: 1.04,
+    buildScale: { shoulders: 1.08, torso: 1.04 },
+    skin: { baseHex: '#e2b296', blushHex: 'rgba(200, 96, 86, 0.28)', lipHex: 0xa8585e, seed: 4101 },
+    eyes: { irisInner: '#4f7c9e', irisOuter: '#1e3547' },
+    hair: { style: 'shortCrop', colorHex: 0x6b4c30 },
+    outfit: { style: 'blazer', topHex: 0x1e3a8a, innerHex: 0xf8fafc, bottomHex: 0x0f172a, shoeHex: 0x291c15, metalHex: 0xcbd5e1 },
+    accessories: { watch: true },
+    voice: { pitch: 1.0, rate: 1.03, preferredNames: ['brian'] },
+  },
+  tyler: {
+    id: 'tyler',
+    name: 'Tyler',
     gender: 'male',
     ageGroup: 'adult',
     heightScale: 0.99,
-    buildScale: { shoulders: 0.98, torso: 1.0 },
-    skin: {
-      baseHex: '#cfa082',
-      blushHex: 'rgba(206, 94, 86, 0.36)',
-      lipHex: 0xb0545a,
-      seed: 9182,
-    },
-    eyes: { irisInner: '#614226', irisOuter: '#291a0d' },
-    hair: { style: 'shortCrop', colorHex: 0x1c1614 },
-    outfit: {
-      style: 'studioJacket',
-      topHex: 0x991b1b,
-      innerHex: 0xfacc15,
-      bottomHex: 0x1f2937,
-      shoeHex: 0x111827,
-      metalHex: 0xfacc15,
-    },
+    skin: { baseHex: '#d49d7e', blushHex: 'rgba(198, 92, 84, 0.3)', lipHex: 0xa15157, seed: 5202 },
+    eyes: { irisInner: '#63462d', irisOuter: '#291a0e' },
+    hair: { style: 'shortCrop', colorHex: 0x1c1715 },
+    outfit: { style: 'studioJacket', topHex: 0xb91c1c, innerHex: 0xfef08a, bottomHex: 0x1f2937, shoeHex: 0x111827, metalHex: 0xfacc15 },
     accessories: { necklace: true },
-    voice: { pitch: 1.02, rate: 0.96, preferredNames: ['andrew', 'guy', 'brian'] },
+    voice: { pitch: 1.04, rate: 1.06, preferredNames: ['guy'] },
+  },
+  derek: {
+    id: 'derek',
+    name: 'Derek',
+    gender: 'male',
+    ageGroup: 'adult',
+    heightScale: 1.01,
+    skin: { baseHex: '#cfa082', blushHex: 'rgba(196, 92, 82, 0.28)', lipHex: 0xa65359, seed: 8505 },
+    eyes: { irisInner: '#5d6b7a', irisOuter: '#27313d' },
+    hair: { style: 'shortCrop', colorHex: 0x3b3532 },
+    outfit: { style: 'blazer', topHex: 0x44403c, innerHex: 0xe2e8f0, bottomHex: 0x1c1917, shoeHex: 0x1c1917, metalHex: 0xcbd5e1 },
+    accessories: { watch: true },
+    voice: { pitch: 0.95, rate: 0.99, preferredNames: ['ryan'] },
   },
 }
 
-const INITIAL_ACTOR_STATES: Record<string, Omit<ActorRuntimeState, 'queue'>> = {
-  ricky: { x: -1.0, z: -0.34, yaw: 1.12, posture: 'sitting', visible: true },
-  miller: { x: 1.0, z: -0.34, yaw: -1.12, posture: 'sitting', visible: true },
-  vance: { x: 0.38, z: -1.18, yaw: -0.45, posture: 'standing', visible: true },
+const VOICES: Record<string, string> = {
+  marcus: 'en-US-AndrewMultilingualNeural',
+  claire: 'en-US-AvaMultilingualNeural',
+  chloe: 'en-US-EmmaMultilingualNeural',
+  brad: 'en-US-BrianMultilingualNeural',
+  tyler: 'en-US-GuyNeural',
+  derek: 'en-GB-RyanNeural',
+}
+
+function playPunchlineBoomSfx(ctx: AudioContext, destNode: AudioNode) {
+  const osc = ctx.createOscillator()
+  const gain = ctx.createGain()
+  const now = ctx.currentTime
+  osc.type = 'sine'
+  osc.frequency.setValueAtTime(135, now)
+  osc.frequency.exponentialRampToValueAtTime(36, now + 0.35)
+  gain.gain.setValueAtTime(0.65, now)
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42)
+  osc.connect(gain)
+  gain.connect(destNode)
+  osc.start(now)
+  osc.stop(now + 0.45)
 }
 
 // ============================================================================
-// ~5-MINUTE FULL DRAMATIC INTERROGATION SCRIPT (50 BEATS, 5 ACTS)
+// DYNAMIC 3D EVERYDAY SETS (BUS, CAFE, GYM, GROCERY, OFFICE, STREET)
 // ============================================================================
+type EnvType = 'bus' | 'cafe' | 'gym' | 'grocery' | 'office' | 'street'
 
-const FIVE_MINUTE_DRAMA_SCRIPT: DramaBeat[] = [
-  // -------------------- ACT 1: THE REHEARSED CONFESSION --------------------
-  {
-    actLabel: 'ACT I • 3:14 AM',
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'For the tape. Case four-one-nine. Present are Detective Miller, Detective Vance, and Ricky Delgado. Ricky, you waived counsel forty minutes ago. Do you still want to talk without a lawyer?',
-    pauseAfter: 0.6,
-    cameraHint: 'wide',
-    actions: { miller: 'talkingCalm', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'deadpan', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.92 },
-    pitchHz: -8,
-    tensionLevel: 0.2,
-  },
-  {
-    actLabel: 'ACT I • 3:14 AM',
-    speakerId: 'ricky',
-    emotion: 'deadpan',
-    text: 'I do not need a lawyer. I already told the desk sergeant everything when I walked in.',
-    pauseAfter: 0.55,
-    cameraHint: 'speaker',
-    actions: { ricky: 'idle', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'deadpan', vance: 'intrigued' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: -3,
-    tensionLevel: 0.22,
-  },
-  {
-    actLabel: 'ACT I • 3:14 AM',
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'Humor me. I want to hear it from your mouth, in order. Three fourteen this morning on Harbor Avenue. A twenty-two-year-old paramedic named Hannah Brooks finishes a fourteen-hour shift at Mercy General.',
-    pauseAfter: 0.65,
-    cameraHint: 'speaker',
-    actions: { miller: 'leanIn', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'guilty', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.89 },
-    pitchHz: -9,
-    tensionLevel: 0.28,
-  },
-  {
-    actLabel: 'ACT I • 3:14 AM',
-    speakerId: 'miller',
-    emotion: 'deadpan',
-    text: 'She steps into the crosswalk under a green light. A dark sedan hits her at forty miles an hour, drags her twenty feet, and leaves her bleeding in the gutter.',
-    pauseAfter: 0.75,
-    cameraHint: 'twoShot',
-    actions: { miller: 'pointTo', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'guilty', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.88 },
-    pitchHz: -10,
-    tensionLevel: 0.34,
-  },
-  {
-    actLabel: 'ACT I • 3:14 AM',
-    speakerId: 'ricky',
-    emotion: 'earnest',
-    text: 'I did not see her. Okay? I was coming back from the east side after a late shift at the garage. My eyes were burning, the rain was coming down sideways, and I heard a thud near the fender.',
-    pauseAfter: 0.55,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingCalm', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'deadpan', vance: 'intrigued' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.96 },
-    pitchHz: -2,
-    preCue: 'sigh',
-    tensionLevel: 0.34,
-  },
-  {
-    actLabel: 'ACT I • 3:14 AM',
-    speakerId: 'ricky',
-    emotion: 'earnest',
-    text: 'I panicked. I kept driving down to Dockside, ditched the car behind the warehouse, and walked until the sun came up. Then I came straight here to turn myself in.',
-    pauseAfter: 0.6,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingCalm', miller: 'sipTea', vance: 'idle' },
-    listenerEmotions: { miller: 'deadpan', vance: 'intrigued' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.95 },
-    pitchHz: -3,
-    tensionLevel: 0.36,
-  },
-  {
-    actLabel: 'ACT I • 3:14 AM',
-    speakerId: 'ricky',
-    emotion: 'deadpan',
-    text: 'You have my car. You have my jacket on the dock camera. Put the cuffs on me and let us stop wasting each other’s time.',
-    pauseAfter: 0.75,
-    cameraHint: 'twoShot',
-    actions: { ricky: 'handsUp', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'intrigued', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.93 },
-    pitchHz: -4,
-    tensionLevel: 0.38,
-  },
-  {
-    actLabel: 'ACT I • 3:14 AM',
-    speakerId: 'miller',
-    emotion: 'deadpan',
-    text: 'Twenty-two years on this job, Ricky, I have never met a hit-and-run driver who walks into a precinct at seven in the morning begging to go to state prison.',
-    pauseAfter: 0.65,
-    cameraHint: 'speaker',
-    actions: { miller: 'talkingCalm', ricky: 'idle', vance: 'idle' },
-    listenerEmotions: { ricky: 'earnest', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.9 },
-    pitchHz: -9,
-    tensionLevel: 0.42,
-  },
-  {
-    actLabel: 'ACT I • 3:14 AM',
-    speakerId: 'ricky',
-    emotion: 'earnest',
-    text: 'Maybe I just have a conscience. You ever consider that?',
-    pauseAfter: 0.55,
-    cameraHint: 'speaker',
-    actions: { ricky: 'shrug', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'deadpan', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.97 },
-    pitchHz: 0,
-    tensionLevel: 0.44,
-  },
+function buildEverydaySet(scene: THREE.Scene, env: EnvType): { dispose: () => void } {
+  const group = new THREE.Group()
+  scene.add(group)
 
-  // -------------------- ACT 2: DISMANTLING THE ALIBI --------------------
-  {
-    actLabel: 'ACT II • THE CRACKS',
-    speakerId: 'vance',
-    emotion: 'earnest',
-    text: 'I considered it, Ricky. Right up until I read the weather log from Harbor Station. Not a single drop of rain fell anywhere in this county between midnight and six A.M.',
-    pauseAfter: 0.65,
-    cameraHint: 'wide',
-    actions: { vance: 'talkingCalm', ricky: 'idle', miller: 'idle' },
-    listenerEmotions: { ricky: 'shocked', miller: 'deadpan' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    waypoints: {
-      vance: [{ x: -0.18, z: -1.12, yaw: -0.58, posture: 'standing', speed: 0.85 }],
+  const addBox = (
+    w: number,
+    h: number,
+    d: number,
+    color: number,
+    x: number,
+    y: number,
+    z: number,
+    roughness = 0.5,
+    metalness = 0.1
+  ) => {
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshStandardMaterial({ color, roughness, metalness })
+    )
+    mesh.position.set(x, y, z)
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    group.add(mesh)
+    return mesh
+  }
+
+  if (env === 'bus') {
+    scene.background = new THREE.Color(0x131926)
+    addBox(3.4, 0.1, 10, 0x262b33, 0, -0.05, 0, 0.7)
+    addBox(0.12, 2.5, 10, 0x334155, -1.7, 1.25, 0, 0.4, 0.3)
+    addBox(0.12, 2.5, 10, 0x334155, 1.7, 1.25, 0, 0.4, 0.3)
+    addBox(3.5, 0.12, 10, 0x1e293b, 0, 2.55, 0, 0.5)
+    for (let z = -3.5; z <= 3.5; z += 1.75) {
+      addBox(0.05, 0.95, 1.4, 0x38bdf8, -1.62, 1.65, z, 0.1, 0.2)
+      addBox(0.05, 0.95, 1.4, 0x38bdf8, 1.62, 1.65, z, 0.1, 0.2)
+    }
+    for (let z = -3.2; z <= 2.4; z += 1.35) {
+      addBox(0.75, 0.45, 0.55, 0x1d4ed8, -1.2, 0.24, z, 0.8)
+      addBox(0.75, 0.75, 0.12, 0x1e40af, -1.2, 0.65, z - 0.24, 0.8)
+      addBox(0.75, 0.45, 0.55, 0x1d4ed8, 1.2, 0.24, z, 0.8)
+      addBox(0.75, 0.75, 0.12, 0x1e40af, 1.2, 0.65, z - 0.24, 0.8)
+    }
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.25, metalness: 0.7 })
+    for (const z of [-2.0, 0.2, 2.2]) {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 2.5, 10), poleMat)
+      pole.position.set(-0.72, 1.25, z)
+      group.add(pole)
+    }
+    const topRail = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 8.5, 10), poleMat)
+    topRail.rotation.x = Math.PI / 2
+    topRail.position.set(-0.72, 2.18, 0)
+    group.add(topRail)
+  } else if (env === 'cafe') {
+    scene.background = new THREE.Color(0x1f1612)
+    addBox(12, 0.1, 12, 0x3b2618, 0, -0.05, 0, 0.6)
+    addBox(12, 4.2, 0.2, 0x291d18, 0, 2.0, -2.6, 0.8)
+    addBox(4.8, 1.02, 0.9, 0x5c3a21, 0, 0.51, -1.45, 0.45)
+    addBox(4.9, 0.06, 1.0, 0xe2e8f0, 0, 1.04, -1.45, 0.2)
+    addBox(0.85, 0.55, 0.5, 0x94a3b8, -1.1, 1.35, -1.5, 0.2, 0.85)
+    addBox(2.4, 1.1, 0.06, 0x111827, 0.2, 2.45, -2.46, 0.9)
+    addBox(0.9, 0.05, 0.9, 0x78350f, 2.1, 0.76, 0.6, 0.4)
+    addBox(0.08, 0.76, 0.08, 0x1f2937, 2.1, 0.38, 0.6, 0.4, 0.6)
+  } else if (env === 'gym') {
+    scene.background = new THREE.Color(0x0f172a)
+    addBox(14, 0.1, 14, 0x18181b, 0, -0.05, 0, 0.85)
+    addBox(14, 4.2, 0.2, 0x1e293b, 0, 2.0, -2.8, 0.7)
+    addBox(6.5, 2.2, 0.05, 0x64748b, 0, 1.5, -2.68, 0.08, 0.9)
+    addBox(2.8, 0.85, 0.55, 0x0f172a, -2.2, 0.42, -2.0, 0.4, 0.7)
+    addBox(0.1, 2.4, 0.1, 0xdc2626, 1.4, 1.2, -1.8, 0.3, 0.7)
+    addBox(0.1, 2.4, 0.1, 0xdc2626, 2.8, 1.2, -1.8, 0.3, 0.7)
+    const bar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.025, 2.2, 12),
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.9, roughness: 0.2 })
+    )
+    bar.rotation.z = Math.PI / 2
+    bar.position.set(2.1, 1.45, -1.8)
+    group.add(bar)
+    addBox(1.3, 0.12, 0.4, 0x09090b, 2.1, 0.48, -1.1, 0.6)
+  } else if (env === 'grocery') {
+    scene.background = new THREE.Color(0x18202c)
+    addBox(14, 0.1, 14, 0xcbd5e1, 0, -0.05, 0, 0.3)
+    addBox(6.0, 2.4, 0.6, 0x334155, 0, 1.2, -2.5, 0.5)
+    const boxColors = [0xef4444, 0xf59e0b, 0x10b981, 0x3b82f6, 0xec4899]
+    for (let i = 0; i < 10; i++) {
+      addBox(0.38, 0.42, 0.25, boxColors[i % boxColors.length], -2.2 + i * 0.48, 1.65, -2.2, 0.4)
+      addBox(0.38, 0.38, 0.25, boxColors[(i + 2) % boxColors.length], -2.2 + i * 0.48, 1.05, -2.2, 0.4)
+    }
+    addBox(2.4, 0.88, 0.75, 0x1e293b, 0.4, 0.44, -0.95, 0.4)
+    addBox(1.8, 0.04, 0.55, 0x09090b, 0.2, 0.9, -0.95, 0.8)
+  } else if (env === 'office') {
+    scene.background = new THREE.Color(0x111827)
+    addBox(14, 0.1, 14, 0x334155, 0, -0.05, 0, 0.25, 0.2)
+    addBox(14, 4.4, 0.2, 0x1e293b, 0, 2.1, -2.7, 0.5)
+    addBox(1.8, 2.5, 0.08, 0x94a3b8, 0, 1.25, -2.58, 0.25, 0.85)
+    addBox(0.04, 2.5, 0.1, 0x0f172a, 0, 1.25, -2.56, 0.5)
+    addBox(2.2, 1.0, 0.75, 0x0f172a, -2.4, 0.5, -1.6, 0.3, 0.2)
+    addBox(0.6, 0.38, 0.05, 0x38bdf8, -2.4, 1.22, -1.6, 0.1, 0.3)
+  } else {
+    scene.background = new THREE.Color(0x0b1120)
+    addBox(16, 0.12, 5.5, 0x475569, 0, -0.06, -0.5, 0.85)
+    addBox(16, 0.05, 8.0, 0x1e293b, 0, -0.14, 5.0, 0.9)
+    addBox(3.4, 0.1, 1.3, 0x0f172a, 0, 2.5, -1.8, 0.4, 0.6)
+    addBox(3.2, 2.3, 0.08, 0x38bdf8, 0, 1.25, -2.35, 0.15, 0.3)
+    addBox(2.2, 0.08, 0.45, 0x78350f, 0, 0.5, -1.9, 0.6)
+    const lamp = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.07, 3.8, 10),
+      new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3 })
+    )
+    lamp.position.set(2.5, 1.9, -1.6)
+    group.add(lamp)
+  }
+
+  return {
+    dispose: () => {
+      scene.remove(group)
+      group.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh
+          m.geometry.dispose()
+          if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose())
+          else m.material.dispose()
+        }
+      })
     },
-    voiceOverride: { rate: 0.93 },
-    pitchHz: -4,
-    tensionLevel: 0.52,
+  }
+}
+
+// ============================================================================
+// 12 CONTINUOUS EVERYDAY SCENES (6 MENACE COMEBACKS + 6 CHICK MAGNET)
+// ============================================================================
+type ShotType = 'wide' | 'speaker' | 'marcus'
+
+interface EverydayBeat extends ScriptBeat {
+  shot: ShotType
+  focusId?: string
+  bannerText?: string
+  bannerAtProgress?: number
+}
+
+interface EverydayScene {
+  title: string
+  env: EnvType
+  placements: Record<string, { x: number; y: number; z: number; yaw: number; posture: PostureKey }>
+  beats: EverydayBeat[]
+}
+
+const EVERYDAY_SCENES: EverydayScene[] = [
+  // --- PART 1: ABSOLUTE MENACE / KING OF COMEBACKS (6 SCENES) ---
+  {
+    title: 'Scene 1/12 · City Bus Seat Check',
+    env: 'bus',
+    placements: {
+      marcus: { x: -0.25, y: 0, z: -0.2, yaw: 0.5, posture: 'standing' },
+      brad: { x: 0.45, y: 0, z: 0.35, yaw: -2.5, posture: 'standing' },
+      claire: { x: -0.55, y: 0, z: 0.9, yaw: 2.8, posture: 'standing' },
+    },
+    beats: [
+      {
+        speakerId: 'brad',
+        emotion: 'angry',
+        text: 'Yo, move back—you’re standing way too close to me on this bus. Do I look like I want to share air with you?',
+        pauseAfter: 0.2,
+        shot: 'speaker',
+        focusId: 'brad',
+        actions: { brad: 'wagFinger', marcus: 'crossedArms' },
+        listenerEmotions: { marcus: 'deadpan', claire: 'shocked' },
+        gazeTargets: { brad: 'marcus', marcus: 'brad', claire: 'brad' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'deadpan',
+        text: 'Relax, Brad. If you wanted private air, you would’ve bought a car instead of fighting for legroom on the forty-two.',
+        pauseAfter: 0.25,
+        shot: 'marcus',
+        focusId: 'marcus',
+        bannerText: 'VIOLATION ON ROUTE 42',
+        bannerAtProgress: 0.72,
+        actions: { marcus: 'talkingCalm', brad: 'handsUp' },
+        listenerEmotions: { brad: 'shocked', claire: 'amused' },
+        gazeTargets: { marcus: 'brad', brad: 'marcus', claire: 'marcus' },
+      },
+      {
+        speakerId: 'brad',
+        emotion: 'angry',
+        text: 'Watch your mouth! My car is in the shop!',
+        pauseAfter: 0.15,
+        shot: 'speaker',
+        focusId: 'brad',
+        actions: { brad: 'talkingEmphatic' },
+        listenerEmotions: { marcus: 'amused', claire: 'amused' },
+        gazeTargets: { brad: 'marcus', marcus: 'brad', claire: 'brad' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'amused',
+        text: 'Yeah, the dealership shop—because you haven’t paid for it yet. Hold the yellow pole and humble yourself.',
+        pauseAfter: 0.55,
+        shot: 'wide',
+        focusId: 'marcus',
+        actions: { marcus: 'pointTo', brad: 'rubTemples', claire: 'idle' },
+        listenerEmotions: { brad: 'guilty', claire: 'amused' },
+        gazeTargets: { marcus: 'brad', brad: 'marcus', claire: 'marcus' },
+      },
+    ],
   },
   {
-    actLabel: 'ACT II • THE CRACKS',
-    speakerId: 'ricky',
-    emotion: 'guilty',
-    text: 'Fine—it was fog. Harbor mist. You know how thick it gets off the water at three in the morning. My windshield was smeared and my defroster has been broken for months.',
-    pauseAfter: 0.5,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingCalm', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'deadpan', vance: 'deadpan' },
-    gazeTargets: { ricky: 'vance', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 1.03 },
-    pitchHz: 2,
-    tensionLevel: 0.55,
+    title: 'Scene 2/12 · Coffee Shop Line Cutter',
+    env: 'cafe',
+    placements: {
+      marcus: { x: -0.45, y: 0, z: 0.2, yaw: 0.7, posture: 'standing' },
+      claire: { x: 0.45, y: 0, z: 0.05, yaw: -1.1, posture: 'standing' },
+      chloe: { x: 0.0, y: 0, z: -2.05, yaw: 0.0, posture: 'standing' },
+    },
+    beats: [
+      {
+        speakerId: 'claire',
+        emotion: 'deadpan',
+        text: 'Excuse me, I’m cutting in front of you. I have eighty thousand followers and I’m late for a brunch shoot.',
+        pauseAfter: 0.2,
+        shot: 'speaker',
+        focusId: 'claire',
+        actions: { claire: 'crossedArms', marcus: 'idle' },
+        listenerEmotions: { marcus: 'deadpan', chloe: 'shocked' },
+        gazeTargets: { claire: 'marcus', marcus: 'claire', chloe: 'claire' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'warm',
+        text: 'Eighty thousand followers? That’s crazy—and not a single one of them could pick up your iced latte for you?',
+        pauseAfter: 0.25,
+        shot: 'marcus',
+        focusId: 'marcus',
+        bannerText: 'INFLUENCER HUMBLED',
+        bannerAtProgress: 0.75,
+        actions: { marcus: 'talkingCalm', claire: 'handsUp' },
+        listenerEmotions: { claire: 'shocked', chloe: 'amused' },
+        gazeTargets: { marcus: 'claire', claire: 'marcus', chloe: 'marcus' },
+      },
+      {
+        speakerId: 'claire',
+        emotion: 'angry',
+        text: 'Do you even know who I am?!',
+        pauseAfter: 0.15,
+        shot: 'speaker',
+        focusId: 'claire',
+        actions: { claire: 'wagFinger' },
+        listenerEmotions: { marcus: 'amused', chloe: 'amused' },
+        gazeTargets: { claire: 'marcus', marcus: 'claire', chloe: 'claire' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'deadpan',
+        text: 'Yeah—you’re the person standing at the back of the line in three seconds. Chloe, make mine a double espresso.',
+        pauseAfter: 0.55,
+        shot: 'wide',
+        focusId: 'marcus',
+        actions: { marcus: 'pointTo', claire: 'rubTemples', chloe: 'talkingCalm' },
+        listenerEmotions: { claire: 'angry', chloe: 'amused' },
+        gazeTargets: { marcus: 'chloe', claire: 'marcus', chloe: 'marcus' },
+      },
+    ],
   },
   {
-    actLabel: 'ACT II • THE CRACKS',
-    speakerId: 'vance',
-    emotion: 'deadpan',
-    text: 'Visibility at the port was nine miles. Clear sky, dry pavement. Want to try a third weather condition, or should we talk about the driver’s seat?',
-    pauseAfter: 0.6,
-    cameraHint: 'speaker',
-    actions: { vance: 'talkingCalm', ricky: 'idle', miller: 'idle' },
-    listenerEmotions: { ricky: 'guilty', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: -4,
-    tensionLevel: 0.58,
+    title: 'Scene 3/12 · Gym Bro Bench Hog',
+    env: 'gym',
+    placements: {
+      marcus: { x: -0.5, y: 0, z: 0.15, yaw: 0.85, posture: 'standing' },
+      tyler: { x: 0.55, y: 0, z: 0.15, yaw: -0.85, posture: 'standing' },
+      derek: { x: 0.0, y: 0, z: -1.1, yaw: 0.0, posture: 'standing' },
+    },
+    beats: [
+      {
+        speakerId: 'tyler',
+        emotion: 'amused',
+        text: 'Bro, step off the bench. I’m filming a fitness reel and you don’t really match the aesthetic of my channel.',
+        pauseAfter: 0.2,
+        shot: 'speaker',
+        focusId: 'tyler',
+        actions: { tyler: 'pointTo', marcus: 'crossedArms' },
+        listenerEmotions: { marcus: 'amused', derek: 'shocked' },
+        gazeTargets: { tyler: 'marcus', marcus: 'tyler', derek: 'tyler' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'deadpan',
+        text: 'Tyler, you’ve been resting between sets for twenty-five minutes. Your channel isn’t fitness, it’s a podcast.',
+        pauseAfter: 0.25,
+        shot: 'marcus',
+        focusId: 'marcus',
+        bannerText: 'GYM BRO COOKED',
+        bannerAtProgress: 0.72,
+        actions: { marcus: 'talkingCalm', tyler: 'handsUp' },
+        listenerEmotions: { tyler: 'shocked', derek: 'amused' },
+        gazeTargets: { marcus: 'tyler', tyler: 'marcus', derek: 'marcus' },
+      },
+      {
+        speakerId: 'tyler',
+        emotion: 'angry',
+        text: 'Bro, I lift heavy! Look at these arms!',
+        pauseAfter: 0.15,
+        shot: 'speaker',
+        focusId: 'tyler',
+        actions: { tyler: 'talkingEmphatic' },
+        listenerEmotions: { marcus: 'deadpan', derek: 'amused' },
+        gazeTargets: { tyler: 'marcus', marcus: 'tyler', derek: 'tyler' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'amused',
+        text: 'The only heavy thing you lifted today is that tripod. Move it before I bench-press you and the ring light.',
+        pauseAfter: 0.55,
+        shot: 'wide',
+        focusId: 'marcus',
+        actions: { marcus: 'shrug', tyler: 'rubTemples', derek: 'handsUp' },
+        listenerEmotions: { tyler: 'guilty', derek: 'amused' },
+        gazeTargets: { marcus: 'tyler', tyler: 'marcus', derek: 'marcus' },
+      },
+    ],
   },
   {
-    actLabel: 'ACT II • THE CRACKS',
-    speakerId: 'ricky',
-    emotion: 'earnest',
-    text: 'What about my seat?',
-    pauseAfter: 0.4,
-    cameraHint: 'speaker',
-    actions: { ricky: 'idle', miller: 'leanIn', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'earnest', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.98 },
-    pitchHz: 1,
-    tensionLevel: 0.6,
+    title: 'Scene 4/12 · Express Lane Police',
+    env: 'grocery',
+    placements: {
+      marcus: { x: -0.45, y: 0, z: 0.35, yaw: 0.8, posture: 'standing' },
+      claire: { x: 0.55, y: 0, z: 0.35, yaw: -0.8, posture: 'standing' },
+      derek: { x: 0.05, y: 0, z: -1.45, yaw: 0.0, posture: 'standing' },
+    },
+    beats: [
+      {
+        speakerId: 'claire',
+        emotion: 'angry',
+        text: 'Excuse me! This is the ten-items-or-less lane and I just counted eleven things in your basket!',
+        pauseAfter: 0.2,
+        shot: 'speaker',
+        focusId: 'claire',
+        actions: { claire: 'wagFinger', marcus: 'idle' },
+        listenerEmotions: { marcus: 'deadpan', derek: 'deadpan' },
+        gazeTargets: { claire: 'marcus', marcus: 'claire', derek: 'claire' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'deadpan',
+        text: 'Wow, you counted my groceries in three seconds? With math skills like that, how are you still unemployed on a Tuesday afternoon?',
+        pauseAfter: 0.25,
+        shot: 'marcus',
+        focusId: 'marcus',
+        bannerText: 'AISLE 4 VIOLATION',
+        bannerAtProgress: 0.74,
+        actions: { marcus: 'talkingCalm', claire: 'handsUp' },
+        listenerEmotions: { claire: 'shocked', derek: 'amused' },
+        gazeTargets: { marcus: 'claire', claire: 'marcus', derek: 'marcus' },
+      },
+      {
+        speakerId: 'claire',
+        emotion: 'angry',
+        text: 'I am calling the manager right now!',
+        pauseAfter: 0.15,
+        shot: 'speaker',
+        focusId: 'claire',
+        actions: { claire: 'talkingEmphatic' },
+        listenerEmotions: { marcus: 'amused', derek: 'amused' },
+        gazeTargets: { claire: 'derek', marcus: 'claire', derek: 'claire' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'warm',
+        text: 'Tell him to bring a badge and a whistle so you can finally get paid for patrolling the produce section.',
+        pauseAfter: 0.55,
+        shot: 'wide',
+        focusId: 'marcus',
+        actions: { marcus: 'shrug', claire: 'rubTemples', derek: 'idle' },
+        listenerEmotions: { claire: 'angry', derek: 'amused' },
+        gazeTargets: { marcus: 'claire', claire: 'marcus', derek: 'marcus' },
+      },
+    ],
   },
   {
-    actLabel: 'ACT II • THE CRACKS',
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'You are six-foot-one, Ricky. When forensics processed your sedan behind Dockside Warehouse, the seat track was locked four inches forward. Our crime-scene tech is five-foot-seven and her knees hit the dash.',
-    pauseAfter: 0.7,
-    cameraHint: 'twoShot',
-    actions: { miller: 'leanIn', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'shocked', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.9 },
-    pitchHz: -9,
-    preCue: 'sigh',
-    tensionLevel: 0.65,
+    title: 'Scene 5/12 · Office Snitch Shutdown',
+    env: 'office',
+    placements: {
+      marcus: { x: -0.5, y: 0, z: 0.2, yaw: 0.85, posture: 'standing' },
+      derek: { x: 0.55, y: 0, z: 0.2, yaw: -0.85, posture: 'standing' },
+      chloe: { x: -1.8, y: 0, z: -1.1, yaw: 0.5, posture: 'standing' },
+    },
+    beats: [
+      {
+        speakerId: 'derek',
+        emotion: 'deadpan',
+        text: 'Nice of you to join us, Marcus. It’s nine-oh-two. Some of us actually care about company culture.',
+        pauseAfter: 0.2,
+        shot: 'speaker',
+        focusId: 'derek',
+        actions: { derek: 'crossedArms', marcus: 'idle' },
+        listenerEmotions: { marcus: 'amused', chloe: 'deadpan' },
+        gazeTargets: { derek: 'marcus', marcus: 'derek', chloe: 'derek' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'deadpan',
+        text: 'Derek, you’ve been here since seven-thirty and you still haven’t closed a single deal this quarter. Being early doesn’t fix being useless.',
+        pauseAfter: 0.25,
+        shot: 'marcus',
+        focusId: 'marcus',
+        bannerText: 'HR CANNOT SAVE HIM',
+        bannerAtProgress: 0.76,
+        actions: { marcus: 'talkingCalm', derek: 'handsUp' },
+        listenerEmotions: { derek: 'shocked', chloe: 'amused' },
+        gazeTargets: { marcus: 'derek', derek: 'marcus', chloe: 'marcus' },
+      },
+      {
+        speakerId: 'derek',
+        emotion: 'shocked',
+        text: 'I’m—I’m putting that in an email to the director!',
+        pauseAfter: 0.15,
+        shot: 'speaker',
+        focusId: 'derek',
+        actions: { derek: 'wagFinger' },
+        listenerEmotions: { marcus: 'amused', chloe: 'amused' },
+        gazeTargets: { derek: 'marcus', marcus: 'derek', chloe: 'derek' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'warm',
+        text: 'CC me on it, bro. It’ll be the first productive thing you’ve sent all week.',
+        pauseAfter: 0.55,
+        shot: 'wide',
+        focusId: 'marcus',
+        actions: { marcus: 'pointTo', derek: 'rubTemples', chloe: 'handsUp' },
+        listenerEmotions: { derek: 'guilty', chloe: 'amused' },
+        gazeTargets: { marcus: 'derek', derek: 'marcus', chloe: 'marcus' },
+      },
+    ],
   },
   {
-    actLabel: 'ACT II • THE CRACKS',
-    speakerId: 'ricky',
-    emotion: 'guilty',
-    text: 'I sit close when I am tired! Keeps me awake! Is that illegal now, Detective?',
-    pauseAfter: 0.45,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingEmphatic', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'deadpan', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 1.05 },
-    pitchHz: 4,
-    tensionLevel: 0.68,
-  },
-  {
-    actLabel: 'ACT II • THE CRACKS',
-    speakerId: 'miller',
-    emotion: 'deadpan',
-    text: 'No. Lying to a homicide and vehicular-assault unit is. Especially when the steering wheel has fresh bleach residue on the leather, and zero prints—not even yours.',
-    pauseAfter: 0.65,
-    cameraHint: 'speaker',
-    actions: { miller: 'talkingCalm', ricky: 'rubTemples', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'guilty', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.9 },
-    pitchHz: -9,
-    tensionLevel: 0.72,
-  },
-  {
-    actLabel: 'ACT II • THE CRACKS',
-    speakerId: 'vance',
-    emotion: 'earnest',
-    text: 'And then there is this little problem in the folder. While you were sitting in the lobby waiting to confess, we ran an emergency ping on your cell phone.',
-    pauseAfter: 0.55,
-    cameraHint: 'speaker',
-    actions: { vance: 'pointTo', ricky: 'idle', miller: 'idle' },
-    listenerEmotions: { ricky: 'shocked', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: -3,
-    tensionLevel: 0.75,
-  },
-  {
-    actLabel: 'ACT II • THE CRACKS',
-    speakerId: 'vance',
-    emotion: 'earnest',
-    text: 'At three oh-eight—six minutes before Hannah Brooks was struck—your phone was connected to your home Wi-Fi twelve miles north. You were asleep in your apartment, Ricky.',
-    pauseAfter: 0.65,
-    cameraHint: 'wide',
-    actions: { vance: 'talkingEmphatic', ricky: 'rubTemples', miller: 'idle' },
-    listenerEmotions: { ricky: 'guilty', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: -3,
-    tensionLevel: 0.78,
-  },
-  {
-    actLabel: 'ACT II • THE CRACKS',
-    speakerId: 'ricky',
-    emotion: 'angry',
-    text: 'I left my phone on the charger! People forget their phones!',
-    pauseAfter: 0.4,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingEmphatic', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'deadpan', vance: 'deadpan' },
-    gazeTargets: { ricky: 'vance', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 1.07 },
-    pitchHz: 6,
-    vocalFx: 'yell',
-    preCue: 'sharpInhale',
-    tensionLevel: 0.82,
-  },
-  {
-    actLabel: 'ACT II • THE CRACKS',
-    speakerId: 'vance',
-    emotion: 'deadpan',
-    text: 'Then explain who answered a forty-two-second phone call on your charger at three sixteen A.M. From your nineteen-year-old brother, Marco.',
-    pauseAfter: 0.75,
-    cameraHint: 'speaker',
-    actions: { vance: 'leanIn', ricky: 'idle', miller: 'idle' },
-    listenerEmotions: { ricky: 'shocked', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    voiceOverride: { rate: 0.91 },
-    pitchHz: -5,
-    tensionLevel: 0.86,
+    title: 'Scene 6/12 · Bus Stop Shoe Roast',
+    env: 'street',
+    placements: {
+      marcus: { x: -0.55, y: 0, z: 0.25, yaw: 0.75, posture: 'standing' },
+      brad: { x: 0.45, y: 0, z: 0.25, yaw: -0.75, posture: 'standing' },
+      claire: { x: 1.25, y: 0, z: -0.1, yaw: -1.1, posture: 'standing' },
+    },
+    beats: [
+      {
+        speakerId: 'brad',
+        emotion: 'amused',
+        text: 'Yo Claire, look at this dude’s shoes. Bro, where’d you get those—lost and found?',
+        pauseAfter: 0.2,
+        shot: 'speaker',
+        focusId: 'brad',
+        actions: { brad: 'pointTo', marcus: 'idle' },
+        listenerEmotions: { marcus: 'amused', claire: 'guilty' },
+        gazeTargets: { brad: 'claire', marcus: 'brad', claire: 'marcus' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'deadpan',
+        text: 'Brad, you’re wearing three-hundred-dollar sneakers while waiting for a two-dollar bus. Priorities are screaming for help.',
+        pauseAfter: 0.25,
+        shot: 'marcus',
+        focusId: 'marcus',
+        bannerText: 'EMOTIONAL DAMAGE',
+        bannerAtProgress: 0.75,
+        actions: { marcus: 'talkingCalm', brad: 'handsUp' },
+        listenerEmotions: { brad: 'shocked', claire: 'amused' },
+        gazeTargets: { marcus: 'brad', brad: 'marcus', claire: 'marcus' },
+      },
+      {
+        speakerId: 'brad',
+        emotion: 'angry',
+        text: 'Man, shut up! At least I got drip!',
+        pauseAfter: 0.15,
+        shot: 'speaker',
+        focusId: 'brad',
+        actions: { brad: 'talkingEmphatic' },
+        listenerEmotions: { marcus: 'amused', claire: 'deadpan' },
+        gazeTargets: { brad: 'marcus', marcus: 'brad', claire: 'brad' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'amused',
+        text: 'The only drip you have is rainwater when you miss this bus. Keep walking, champ.',
+        pauseAfter: 0.6,
+        shot: 'wide',
+        focusId: 'marcus',
+        actions: { marcus: 'shrug', brad: 'rubTemples', claire: 'idle' },
+        listenerEmotions: { brad: 'guilty', claire: 'amused' },
+        gazeTargets: { marcus: 'brad', brad: 'marcus', claire: 'marcus' },
+      },
+    ],
   },
 
-  // -------------------- ACT 3: FURY, ESCALATION & THE TABLE SLAM --------------------
+  // --- PART 2: CHICK MAGNET / EFFORTLESS RIZZ (6 SCENES) ---
   {
-    actLabel: 'ACT III • BREAKING POINT',
-    speakerId: 'ricky',
-    emotion: 'furious',
-    text: 'KEEP MARCO’S NAME OUT OF YOUR MOUTH! HE IS A KID! HE WAS NOT EVEN NEAR THAT CAR!',
-    pauseAfter: 0.35,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingEmphatic', miller: 'leanIn', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'angry', vance: 'earnest' },
-    gazeTargets: { ricky: 'vance', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 1.12 },
-    pitchHz: 10,
-    vocalFx: 'yell',
-    preCue: 'sharpInhale',
-    tensionLevel: 0.92,
-  },
-  {
-    actLabel: 'ACT III • BREAKING POINT',
-    speakerId: 'miller',
-    emotion: 'angry',
-    text: 'You took a rideshare down to Dockside at three twenty-two! We already pulled the driver’s receipt off your debit card!',
-    pauseAfter: 0.4,
-    cameraHint: 'speaker',
-    actions: { miller: 'pointTo', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'angry', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 1.04 },
-    pitchHz: 2,
-    vocalFx: 'yell',
-    tensionLevel: 0.94,
-  },
-  {
-    actLabel: 'ACT III • BREAKING POINT',
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'You brought bleach from your kitchen sink, wiped down your own steering wheel, threw on that bright red jacket so the warehouse camera would be sure to see you, and told your little brother to run.',
-    pauseAfter: 0.55,
-    cameraHint: 'twoShot',
-    actions: { miller: 'talkingEmphatic', ricky: 'rubTemples', vance: 'idle' },
-    listenerEmotions: { ricky: 'angry', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.95 },
-    pitchHz: -5,
-    tensionLevel: 0.95,
-  },
-  {
-    actLabel: 'ACT III • BREAKING POINT',
-    speakerId: 'ricky',
-    emotion: 'furious',
-    text: 'You have got nothing! You are guessing! I am done talking—I want a lawyer and I am walking out that door right now!',
-    pauseAfter: 0.25,
-    cameraHint: 'wide',
-    actions: { ricky: 'talkingEmphatic', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'furious', vance: 'earnest' },
-    gazeTargets: { ricky: 'doorway', miller: 'ricky', vance: 'ricky' },
-    waypoints: {
-      ricky: [
-        { x: -0.92, z: 0.24, yaw: 0.35, posture: 'standing', speed: 1.1 },
-        { x: 0.65, z: 0.42, yaw: 1.4, posture: 'standing', speed: 1.2 },
-      ],
+    title: 'Scene 7/12 · City Bus Instant Fold',
+    env: 'bus',
+    placements: {
+      marcus: { x: 0.0, y: 0, z: -0.25, yaw: 0.1, posture: 'standing' },
+      claire: { x: -0.55, y: 0, z: 0.65, yaw: 2.5, posture: 'standing' },
+      chloe: { x: 0.55, y: 0, z: 0.65, yaw: -2.5, posture: 'standing' },
     },
-    voiceOverride: { rate: 1.08 },
-    pitchHz: 8,
-    vocalFx: 'yell',
-    tensionLevel: 0.98,
+    beats: [
+      {
+        speakerId: 'marcus',
+        emotion: 'warm',
+        text: 'Careful—driver hits the brakes hard at the next light. Grab my arm if you need to.',
+        pauseAfter: 0.25,
+        shot: 'marcus',
+        focusId: 'marcus',
+        actions: { marcus: 'talkingCalm' },
+        listenerEmotions: { claire: 'warm', chloe: 'intrigued' },
+        gazeTargets: { marcus: 'claire', claire: 'marcus', chloe: 'marcus' },
+      },
+      {
+        speakerId: 'claire',
+        emotion: 'warm',
+        text: 'Oh! Thank you… honestly, I might just hold on until my stop. Or—actually, what stop are you getting off at?',
+        pauseAfter: 0.2,
+        shot: 'speaker',
+        focusId: 'claire',
+        actions: { claire: 'handsUp' },
+        listenerEmotions: { marcus: 'amused', chloe: 'angry' },
+        gazeTargets: { claire: 'marcus', marcus: 'claire', chloe: 'claire' },
+      },
+      {
+        speakerId: 'chloe',
+        emotion: 'warm',
+        text: 'Wait, I’m losing my balance too! Marcus—whatever your name is—do you have another arm? Because I’m suddenly dizzy.',
+        pauseAfter: 0.2,
+        shot: 'speaker',
+        focusId: 'chloe',
+        bannerText: '100% RIZZ RATE',
+        bannerAtProgress: 0.72,
+        actions: { chloe: 'talkingEmphatic', claire: 'crossedArms' },
+        listenerEmotions: { marcus: 'amused', claire: 'shocked' },
+        gazeTargets: { chloe: 'marcus', marcus: 'chloe', claire: 'chloe' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'amused',
+        text: 'Easy, ladies. One coffee shop at the next stop, and I’ve got time to hear why you’re both missing your stops.',
+        pauseAfter: 0.55,
+        shot: 'wide',
+        focusId: 'marcus',
+        actions: { marcus: 'shrug', claire: 'idle', chloe: 'idle' },
+        listenerEmotions: { claire: 'warm', chloe: 'warm' },
+        gazeTargets: { marcus: 'camera', claire: 'marcus', chloe: 'marcus' },
+      },
+    ],
   },
   {
-    actLabel: 'ACT III • BREAKING POINT',
-    speakerId: 'miller',
-    emotion: 'furious',
-    text: 'SIT DOWN, RICKY! LOOK AT ME AND STOP LYING TO MY FACE!',
-    pauseAfter: 0.35,
-    cameraHint: 'speaker',
-    actions: { miller: 'slamTable', ricky: 'flinch', vance: 'idle' },
-    listenerEmotions: { ricky: 'shocked', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 1.14 },
-    pitchHz: 9,
-    vocalFx: 'yell',
-    slamAtSec: 0.16,
-    tensionLevel: 1.0,
-  },
-  {
-    actLabel: 'ACT III • BREAKING POINT',
-    speakerId: 'vance',
-    emotion: 'angry',
-    text: 'Back in the chair! You are not walking anywhere—you just handed us felony obstruction, tampering with physical evidence, and aiding a fugitive! Sit down before I put you in holding myself!',
-    pauseAfter: 0.75,
-    cameraHint: 'wide',
-    actions: { vance: 'pointTo', ricky: 'flinch', miller: 'leanIn' },
-    listenerEmotions: { ricky: 'whimpering', miller: 'angry' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    waypoints: {
-      vance: [
-        { x: 1.54, z: -0.95, yaw: 0.9, posture: 'standing', speed: 1.35 },
-        { x: 1.56, z: 0.14, yaw: -1.35, posture: 'standing', speed: 1.3 },
-      ],
-      ricky: [
-        { x: -0.92, z: 0.24, yaw: -1.4, posture: 'standing', speed: 0.92 },
-        { x: -1.0, z: -0.34, yaw: 1.12, posture: 'sitting', speed: 0.88 },
-      ],
+    title: 'Scene 8/12 · Free Coffee & Bidding War',
+    env: 'cafe',
+    placements: {
+      marcus: { x: 0.0, y: 0, z: 0.15, yaw: 3.14, posture: 'standing' },
+      chloe: { x: 0.0, y: 0, z: -2.0, yaw: 0.0, posture: 'standing' },
+      claire: { x: 0.85, y: 0, z: 0.35, yaw: -1.3, posture: 'standing' },
     },
-    voiceOverride: { rate: 1.03 },
-    pitchHz: 4,
-    vocalFx: 'yell',
-    tensionLevel: 1.0,
+    beats: [
+      {
+        speakerId: 'chloe',
+        emotion: 'warm',
+        text: 'Hey handsome—your oat latte is on the house today. Oh, and I accidentally wrote my phone number on the cup.',
+        pauseAfter: 0.25,
+        shot: 'speaker',
+        focusId: 'chloe',
+        actions: { chloe: 'talkingCalm' },
+        listenerEmotions: { marcus: 'warm', claire: 'shocked' },
+        gazeTargets: { chloe: 'marcus', marcus: 'chloe', claire: 'chloe' },
+      },
+      {
+        speakerId: 'claire',
+        emotion: 'angry',
+        text: 'Excuse me? I’ve been coming here for two years and never got a free napkin! Put his pastry on my card—and take my number instead.',
+        pauseAfter: 0.2,
+        shot: 'speaker',
+        focusId: 'claire',
+        bannerText: 'COFFEE SHOP CHAOS',
+        bannerAtProgress: 0.72,
+        actions: { claire: 'wagFinger', chloe: 'crossedArms' },
+        listenerEmotions: { marcus: 'amused', chloe: 'shocked' },
+        gazeTargets: { claire: 'chloe', marcus: 'claire', chloe: 'claire' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'warm',
+        text: 'I literally just walked in to order water. You two are making my morning way too easy.',
+        pauseAfter: 0.55,
+        shot: 'marcus',
+        focusId: 'marcus',
+        actions: { marcus: 'shrug' },
+        listenerEmotions: { claire: 'warm', chloe: 'warm' },
+        gazeTargets: { marcus: 'claire', claire: 'marcus', chloe: 'marcus' },
+      },
+    ],
   },
   {
-    actLabel: 'ACT III • BREAKING POINT',
-    speakerId: 'ricky',
-    emotion: 'whimpering',
-    text: 'Okay—okay, I am sitting! Just stop yelling at me, please!',
-    pauseAfter: 0.55,
-    cameraHint: 'speaker',
-    actions: { ricky: 'handsUp', miller: 'leanIn', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'angry', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 1.02 },
-    pitchHz: 11,
-    vocalFx: 'whimper',
-    preCue: 'whimper',
-    tensionLevel: 0.94,
-  },
-  {
-    actLabel: 'ACT III • BREAKING POINT',
-    speakerId: 'miller',
-    emotion: 'angry',
-    text: 'You think you are being a hero right now? You think throwing your own life into a furnace is going to protect him?',
-    pauseAfter: 0.65,
-    cameraHint: 'twoShot',
-    actions: { miller: 'leanIn', ricky: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'whimpering', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: -4,
-    preCue: 'sigh',
-    tensionLevel: 0.9,
-  },
-  {
-    actLabel: 'ACT III • BREAKING POINT',
-    speakerId: 'ricky',
-    emotion: 'earnest',
-    text: 'You do not know what he has been through! Our dad took off when Marco was eight. I raised him. He finally got accepted into trade school for the fall—one felony and everything we fought for is gone.',
-    pauseAfter: 0.65,
-    cameraHint: 'speaker',
-    actions: { ricky: 'talkingEmphatic', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'earnest', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.98 },
-    pitchHz: 4,
-    vocalFx: 'whimper',
-    tensionLevel: 0.88,
-  },
-  {
-    actLabel: 'ACT III • BREAKING POINT',
-    speakerId: 'ricky',
-    emotion: 'whimpering',
-    text: 'I am already twenty-nine with a dead-end job. Nobody is waiting on me. Just let me take the sentence.',
-    pauseAfter: 0.75,
-    cameraHint: 'speaker',
-    actions: { ricky: 'rubTemples', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'earnest', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.92 },
-    pitchHz: 6,
-    vocalFx: 'whimper',
-    preCue: 'sigh',
-    tensionLevel: 0.84,
-  },
-
-  // -------------------- ACT 4: THE SURVIVOR & THE COLLAPSE --------------------
-  {
-    actLabel: 'ACT IV • THE WITNESS',
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'Ricky... look up at me. You keep talking like this is already over, like nobody saw his face. There is something Marco did not tell you on that forty-second phone call.',
-    pauseAfter: 0.65,
-    cameraHint: 'twoShot',
-    actions: { miller: 'leanIn', ricky: 'idle', vance: 'idle' },
-    listenerEmotions: { ricky: 'shocked', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.89 },
-    pitchHz: -9,
-    tensionLevel: 0.88,
-  },
-  {
-    actLabel: 'ACT IV • THE WITNESS',
-    speakerId: 'ricky',
-    emotion: 'shocked',
-    text: 'Wait... the paramedic. Hannah. Did she... is she alive?',
-    pauseAfter: 0.55,
-    cameraHint: 'speaker',
-    actions: { ricky: 'leanIn', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'earnest', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: 5,
-    preCue: 'sharpInhale',
-    tensionLevel: 0.9,
-  },
-  {
-    actLabel: 'ACT IV • THE WITNESS',
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'She came out of surgery twenty minutes ago. Broken femur, collapsed lung, bruised ribs—but she is awake, and she is going to live.',
-    pauseAfter: 0.7,
-    cameraHint: 'speaker',
-    actions: { miller: 'talkingCalm', ricky: 'rubTemples', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'moved', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.89 },
-    pitchHz: -9,
-    tensionLevel: 0.86,
-  },
-  {
-    actLabel: 'ACT IV • THE WITNESS',
-    speakerId: 'ricky',
-    emotion: 'whimpering',
-    text: 'Thank God... oh thank God. Marco thought he killed her. He was screaming into the phone that she was not moving.',
-    pauseAfter: 0.6,
-    cameraHint: 'speaker',
-    actions: { ricky: 'breakDown', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'earnest', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.92 },
-    pitchHz: 10,
-    vocalFx: 'whimper',
-    preCue: 'sob',
-    tensionLevel: 0.84,
-  },
-  {
-    actLabel: 'ACT IV • THE WITNESS',
-    speakerId: 'vance',
-    emotion: 'earnest',
-    text: 'She was awake on the asphalt, Ricky. She heard the driver’s door open. She told us a teenager got out, stood over her under the streetlight for three seconds, dropped his keys, picked them up, and ran.',
-    pauseAfter: 0.7,
-    cameraHint: 'speaker',
-    actions: { vance: 'talkingCalm', ricky: 'breakDown', miller: 'idle' },
-    listenerEmotions: { ricky: 'crying', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    voiceOverride: { rate: 0.92 },
-    pitchHz: -4,
-    tensionLevel: 0.9,
-  },
-  {
-    actLabel: 'ACT IV • THE WITNESS',
-    speakerId: 'vance',
-    emotion: 'deadpan',
-    text: 'She gave our sketch artist every detail. Thin build, black hoodie, and a pale crescent scar splitting his left eyebrow. The exact scar on Marco’s DMV photo.',
-    pauseAfter: 0.75,
-    cameraHint: 'twoShot',
-    actions: { vance: 'pointTo', ricky: 'breakDown', miller: 'idle' },
-    listenerEmotions: { ricky: 'crying', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    voiceOverride: { rate: 0.91 },
-    pitchHz: -5,
-    tensionLevel: 0.94,
-  },
-  {
-    actLabel: 'ACT IV • THE WITNESS',
-    speakerId: 'ricky',
-    emotion: 'crying',
-    text: 'No... no, please... he got that scar falling off a bike when he was ten. He is not a criminal! He borrowed my car without asking and he froze!',
-    pauseAfter: 0.6,
-    cameraHint: 'speaker',
-    actions: { ricky: 'breakDown', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'earnest', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: 11,
-    vocalFx: 'cry',
-    preCue: 'sob',
-    tensionLevel: 0.92,
-  },
-  {
-    actLabel: 'ACT IV • THE WITNESS',
-    speakerId: 'ricky',
-    emotion: 'crying',
-    text: 'When I found him in that alley by the docks, he could not even breathe. His hands were shaking so hard he could not hold his phone. What was I supposed to do?! Tell me what you would have done!',
-    pauseAfter: 0.7,
-    cameraHint: 'speaker',
-    actions: { ricky: 'breakDown', miller: 'idle', vance: 'crossedArms' },
-    listenerEmotions: { miller: 'earnest', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.95 },
-    pitchHz: 12,
-    vocalFx: 'cry',
-    preCue: 'sob',
-    postCue: 'whimper',
-    tensionLevel: 0.9,
-  },
-  {
-    actLabel: 'ACT IV • THE WITNESS',
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'I would have put him in the passenger seat, driven him back to Harbor Avenue, and called nine-one-one before that girl almost bled out alone in the street.',
-    pauseAfter: 0.75,
-    cameraHint: 'speaker',
-    actions: { miller: 'leanIn', ricky: 'breakDown', vance: 'crossedArms' },
-    listenerEmotions: { ricky: 'crying', vance: 'earnest' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller', vance: 'ricky' },
-    voiceOverride: { rate: 0.88 },
-    pitchHz: -9,
-    tensionLevel: 0.92,
-  },
-  {
-    actLabel: 'ACT IV • THE WITNESS',
-    speakerId: 'ricky',
-    emotion: 'crying',
-    text: 'I know... I know, I messed everything up! I was terrified they were going to lock him away for twenty years and I just—I could not think straight!',
-    pauseAfter: 0.7,
-    cameraHint: 'speaker',
-    actions: { ricky: 'breakDown', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'earnest', vance: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky', vance: 'ricky' },
-    voiceOverride: { rate: 0.93 },
-    pitchHz: 10,
-    vocalFx: 'cry',
-    preCue: 'sob',
-    tensionLevel: 0.88,
-  },
-
-  // -------------------- ACT 5: THE ULTIMATUM & SURRENDER --------------------
-  {
-    actLabel: 'ACT V • SIXTY SECONDS',
-    speakerId: 'vance',
-    emotion: 'earnest',
-    text: 'Listen carefully, Ricky, because this is the last chance you get to actually help him. We already traced Marco’s burner SIM to his girlfriend’s apartment on Fourth Street.',
-    pauseAfter: 0.6,
-    cameraHint: 'wide',
-    actions: { vance: 'talkingCalm', ricky: 'flinch', miller: 'idle' },
-    listenerEmotions: { ricky: 'shocked', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: -4,
-    tensionLevel: 0.96,
-  },
-  {
-    actLabel: 'ACT V • SIXTY SECONDS',
-    speakerId: 'vance',
-    emotion: 'deadpan',
-    text: 'Two patrol cars and a warrant team are parked around the corner right now waiting on my go-ahead. If they kick that door down, Marco runs out the fire escape, somebody gets hurt, and the district attorney throws the book at both of you.',
-    pauseAfter: 0.65,
-    cameraHint: 'speaker',
-    actions: { vance: 'talkingEmphatic', ricky: 'breakDown', miller: 'idle' },
-    listenerEmotions: { ricky: 'crying', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    voiceOverride: { rate: 0.94 },
-    pitchHz: -4,
-    tensionLevel: 1.0,
-  },
-  {
-    actLabel: 'ACT V • SIXTY SECONDS',
-    speakerId: 'vance',
-    emotion: 'earnest',
-    text: 'Or you tell us which apartment he is in, you get him on speakerphone, and he walks down those stairs with his hands up. Voluntary surrender. First offense. No one dies today.',
-    pauseAfter: 0.65,
-    cameraHint: 'doorway',
-    actions: { vance: 'talkingCalm', ricky: 'breakDown', miller: 'idle' },
-    listenerEmotions: { ricky: 'crying', miller: 'earnest' },
-    gazeTargets: { vance: 'ricky', ricky: 'vance', miller: 'ricky' },
-    voiceOverride: { rate: 0.93 },
-    pitchHz: -4,
-    tensionLevel: 0.98,
-  },
-  {
-    actLabel: 'ACT V • SIXTY SECONDS',
-    speakerId: 'vance',
-    emotion: 'deadpan',
-    text: 'I am stepping into the hall. In sixty seconds, I call the sergeant on Fourth Street and tell them to breach. Decide what kind of older brother you want to be.',
-    pauseAfter: 0.95,
-    cameraHint: 'doorway',
-    actions: { vance: 'idle', ricky: 'breakDown', miller: 'idle' },
-    listenerEmotions: { ricky: 'crying', miller: 'earnest' },
-    gazeTargets: { vance: 'doorway', ricky: 'doorway', miller: 'doorway' },
-    waypoints: {
-      vance: [
-        { x: 2.95, z: -0.05, yaw: 1.55, posture: 'standing', speed: 1.15, hideOnArrive: true },
-      ],
+    title: 'Scene 9/12 · One Question at the Gym',
+    env: 'gym',
+    placements: {
+      marcus: { x: -0.45, y: 0, z: 0.2, yaw: 0.85, posture: 'standing' },
+      claire: { x: 0.5, y: 0, z: 0.2, yaw: -0.85, posture: 'standing' },
+      tyler: { x: 1.4, y: 0, z: -0.8, yaw: -0.6, posture: 'standing' },
     },
-    voiceOverride: { rate: 0.92 },
-    pitchHz: -6,
-    tensionLevel: 0.94,
+    beats: [
+      {
+        speakerId: 'marcus',
+        emotion: 'warm',
+        text: 'Hey—quick question. How many sets do you have left on that bench?',
+        pauseAfter: 0.2,
+        shot: 'marcus',
+        focusId: 'marcus',
+        actions: { marcus: 'talkingCalm' },
+        listenerEmotions: { claire: 'shocked', tyler: 'deadpan' },
+        gazeTargets: { marcus: 'claire', claire: 'marcus', tyler: 'claire' },
+      },
+      {
+        speakerId: 'claire',
+        emotion: 'warm',
+        text: 'Zero! I’m done! Actually—I can spot you! Or we can work in together! Wait, what day is it?',
+        pauseAfter: 0.25,
+        shot: 'speaker',
+        focusId: 'claire',
+        bannerText: 'FORGOT HOW TO COUNT REPS',
+        bannerAtProgress: 0.72,
+        actions: { claire: 'handsUp' },
+        listenerEmotions: { marcus: 'amused', tyler: 'shocked' },
+        gazeTargets: { claire: 'marcus', marcus: 'claire', tyler: 'marcus' },
+      },
+      {
+        speakerId: 'tyler',
+        emotion: 'deadpan',
+        text: 'Bro, I asked her the exact same question five minutes ago and she told me to get lost. What kind of witchcraft is this?',
+        pauseAfter: 0.55,
+        shot: 'wide',
+        focusId: 'tyler',
+        actions: { tyler: 'rubTemples', marcus: 'shrug', claire: 'idle' },
+        listenerEmotions: { marcus: 'amused', claire: 'warm' },
+        gazeTargets: { tyler: 'marcus', marcus: 'tyler', claire: 'marcus' },
+      },
+    ],
   },
   {
-    actLabel: 'ACT V • SIXTY SECONDS',
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'She is not bluffing, Ricky. She has got her thumb on the dial button right outside that glass. Look at me.',
-    pauseAfter: 0.65,
-    cameraHint: 'twoShot',
-    actions: { miller: 'leanIn', ricky: 'breakDown', vance: 'idle' },
-    listenerEmotions: { ricky: 'crying' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller' },
-    voiceOverride: { rate: 0.88 },
-    pitchHz: -9,
-    preCue: 'sigh',
-    tensionLevel: 0.88,
+    title: 'Scene 10/12 · Top Shelf Rizz',
+    env: 'grocery',
+    placements: {
+      marcus: { x: -0.45, y: 0, z: 0.3, yaw: 0.85, posture: 'standing' },
+      claire: { x: 0.5, y: 0, z: 0.3, yaw: -0.85, posture: 'standing' },
+    },
+    beats: [
+      {
+        speakerId: 'marcus',
+        emotion: 'warm',
+        text: 'Here you go—grabbed the pasta sauce off the top shelf for you. Good choice, by the way.',
+        pauseAfter: 0.2,
+        shot: 'marcus',
+        focusId: 'marcus',
+        actions: { marcus: 'talkingCalm' },
+        listenerEmotions: { claire: 'warm' },
+        gazeTargets: { marcus: 'claire', claire: 'marcus' },
+      },
+      {
+        speakerId: 'claire',
+        emotion: 'warm',
+        text: 'Wait… you’re tall, you smell incredible, AND you know good pasta sauce? Are you free tonight at seven?',
+        pauseAfter: 0.25,
+        shot: 'speaker',
+        focusId: 'claire',
+        bannerText: 'SPEEDRUN TO DINNER',
+        bannerAtProgress: 0.75,
+        actions: { claire: 'handsUp' },
+        listenerEmotions: { marcus: 'amused' },
+        gazeTargets: { claire: 'marcus', marcus: 'claire' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'amused',
+        text: 'Only if you let me cook it. Grab the garlic bread—we’re doing this right.',
+        pauseAfter: 0.55,
+        shot: 'wide',
+        focusId: 'marcus',
+        actions: { marcus: 'pointTo', claire: 'idle' },
+        listenerEmotions: { claire: 'warm' },
+        gazeTargets: { marcus: 'claire', claire: 'marcus' },
+      },
+    ],
   },
   {
-    actLabel: 'ACT V • SIXTY SECONDS',
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'You kept him alive since he was eight years old. Do not let a scared nineteen-year-old face a tactical team alone in a hallway because you were too proud to let him grow up and face what he did.',
-    pauseAfter: 0.8,
-    cameraHint: 'twoShot',
-    actions: { miller: 'leanIn', ricky: 'breakDown', vance: 'idle' },
-    listenerEmotions: { ricky: 'crying' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller' },
-    voiceOverride: { rate: 0.86 },
-    pitchHz: -10,
-    tensionLevel: 0.82,
+    title: 'Scene 11/12 · Office Elevator Magnet',
+    env: 'office',
+    placements: {
+      marcus: { x: 0.0, y: 0, z: 0.15, yaw: 0.0, posture: 'standing' },
+      chloe: { x: -0.75, y: 0, z: 0.4, yaw: 1.2, posture: 'standing' },
+      claire: { x: 0.75, y: 0, z: 0.4, yaw: -1.2, posture: 'standing' },
+    },
+    beats: [
+      {
+        speakerId: 'chloe',
+        emotion: 'warm',
+        text: 'Marcus! Thank goodness—I urgently need your help reviewing my presentation over lunch today. My treat.',
+        pauseAfter: 0.2,
+        shot: 'speaker',
+        focusId: 'chloe',
+        actions: { chloe: 'talkingCalm' },
+        listenerEmotions: { marcus: 'warm', claire: 'angry' },
+        gazeTargets: { chloe: 'marcus', marcus: 'chloe', claire: 'chloe' },
+      },
+      {
+        speakerId: 'claire',
+        emotion: 'earnest',
+        text: 'Chloe, you’re in accounting—you don’t even have a presentation! Marcus, my Wi-Fi is acting up, can you walk me to my car?',
+        pauseAfter: 0.2,
+        shot: 'speaker',
+        focusId: 'claire',
+        bannerText: 'OFFICE PRODUCTIVITY: 0%',
+        bannerAtProgress: 0.72,
+        actions: { claire: 'wagFinger', chloe: 'crossedArms' },
+        listenerEmotions: { marcus: 'amused', chloe: 'shocked' },
+        gazeTargets: { claire: 'chloe', marcus: 'claire', chloe: 'claire' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'amused',
+        text: 'Ladies, I’m just trying to get to the fourth floor. Tell you what—whoever presses the elevator button first gets lunch.',
+        pauseAfter: 0.55,
+        shot: 'wide',
+        focusId: 'marcus',
+        actions: { marcus: 'shrug', chloe: 'handsUp', claire: 'handsUp' },
+        listenerEmotions: { chloe: 'warm', claire: 'warm' },
+        gazeTargets: { marcus: 'camera', chloe: 'marcus', claire: 'marcus' },
+      },
+    ],
   },
   {
-    actLabel: 'ACT V • SIXTY SECONDS',
-    speakerId: 'ricky',
-    emotion: 'crying',
-    text: 'Stop her... Detective, please, go tell her to stop!',
-    pauseAfter: 0.55,
-    cameraHint: 'speaker',
-    actions: { ricky: 'breakDown', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky' },
-    voiceOverride: { rate: 0.92 },
-    pitchHz: 11,
-    vocalFx: 'cry',
-    preCue: 'sob',
-    tensionLevel: 0.72,
-  },
-  {
-    actLabel: 'ACT V • SIXTY SECONDS',
-    speakerId: 'ricky',
-    emotion: 'crying',
-    text: 'He is not even at his girlfriend’s place—he left his phone there so nobody could track him. He is at our uncle’s auto shop on Mercer Street, sleeping in the back office. Please do not send guns in there, he is just a scared kid!',
-    pauseAfter: 0.75,
-    cameraHint: 'speaker',
-    actions: { ricky: 'breakDown', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky' },
-    voiceOverride: { rate: 0.9 },
-    pitchHz: 9,
-    vocalFx: 'cry',
-    preCue: 'sob',
-    postCue: 'whimper',
-    tensionLevel: 0.6,
-  },
-  {
-    actLabel: 'ACT V • SIXTY SECONDS',
-    speakerId: 'miller',
-    emotion: 'earnest',
-    text: 'Mercer Street. I have got it. I am calling Vance off Fourth Street right now, and I will drive over there myself—unmarked car, no sirens. Give me his number so he hears your voice first.',
-    pauseAfter: 0.7,
-    cameraHint: 'twoShot',
-    actions: { miller: 'talkingCalm', ricky: 'breakDown', vance: 'idle' },
-    listenerEmotions: { ricky: 'crying' },
-    gazeTargets: { miller: 'ricky', ricky: 'miller' },
-    voiceOverride: { rate: 0.89 },
-    pitchHz: -8,
-    tensionLevel: 0.42,
-  },
-  {
-    actLabel: 'ACT V • SIXTY SECONDS',
-    speakerId: 'ricky',
-    emotion: 'crying',
-    text: 'Just promise me you will not hurt him... please. He is all I have left.',
-    pauseAfter: 1.4,
-    cameraHint: 'speaker',
-    actions: { ricky: 'breakDown', miller: 'idle', vance: 'idle' },
-    listenerEmotions: { miller: 'earnest' },
-    gazeTargets: { ricky: 'miller', miller: 'ricky' },
-    voiceOverride: { rate: 0.84 },
-    pitchHz: 6,
-    vocalFx: 'cry',
-    preCue: 'sob',
-    postCue: 'sigh',
-    tensionLevel: 0.2,
+    title: 'Scene 12/12 · Canceled Her Uber on Sight',
+    env: 'street',
+    placements: {
+      marcus: { x: -0.5, y: 0, z: 0.25, yaw: 0.85, posture: 'standing' },
+      claire: { x: 0.55, y: 0, z: 0.25, yaw: -0.85, posture: 'standing' },
+    },
+    beats: [
+      {
+        speakerId: 'marcus',
+        emotion: 'warm',
+        text: 'Cold night to be standing out here without a jacket. You waiting on a ride, or just trying to make the street look better?',
+        pauseAfter: 0.25,
+        shot: 'marcus',
+        focusId: 'marcus',
+        actions: { marcus: 'talkingCalm' },
+        listenerEmotions: { claire: 'warm' },
+        gazeTargets: { marcus: 'claire', claire: 'marcus' },
+      },
+      {
+        speakerId: 'claire',
+        emotion: 'warm',
+        text: 'Okay, stop—my Uber is literally two minutes away and I just hit cancel. Tell me there’s a warm restaurant around the corner.',
+        pauseAfter: 0.25,
+        shot: 'speaker',
+        focusId: 'claire',
+        bannerText: 'UBER CANCELED IN 2 SECONDS',
+        bannerAtProgress: 0.72,
+        actions: { claire: 'handsUp' },
+        listenerEmotions: { marcus: 'amused' },
+        gazeTargets: { claire: 'marcus', marcus: 'claire' },
+      },
+      {
+        speakerId: 'marcus',
+        emotion: 'warm',
+        text: 'Right down the block. And don’t worry—I already know the chef.',
+        pauseAfter: 0.6,
+        shot: 'wide',
+        focusId: 'marcus',
+        actions: { marcus: 'pointTo', claire: 'idle' },
+        listenerEmotions: { claire: 'warm' },
+        gazeTargets: { marcus: 'claire', claire: 'marcus' },
+      },
+    ],
   },
 ]
 
-function formatClock(sec: number): string {
-  const clamped = Math.max(0, Math.floor(sec))
-  const m = Math.floor(clamped / 60)
-  const s = clamped % 60
-  return `${m}:${String(s).padStart(2, '0')}`
+interface ContinuousBeat extends EverydayBeat {
+  sceneIndex: number
+  sceneTitle: string
+  env: EnvType
+  placements: EverydayScene['placements']
 }
 
-function normalizeAngle(a: number): number {
-  let out = a
-  while (out > Math.PI) out -= Math.PI * 2
-  while (out < -Math.PI) out += Math.PI * 2
-  return out
+const CONTINUOUS_SCRIPT: ContinuousBeat[] = EVERYDAY_SCENES.flatMap((sc, sceneIndex) =>
+  sc.beats.map((b) => ({
+    ...b,
+    sceneIndex,
+    sceneTitle: sc.title,
+    env: sc.env,
+    placements: sc.placements,
+  }))
+)
+
+interface RuntimeActorState {
+  rig: ActorRig
+  x: number
+  y: number
+  z: number
+  yaw: number
+  posture: PostureKey
+  blinkTimer: number
+  blinkValue: number
 }
 
-function lerpAngle(a: number, b: number, t: number): number {
-  const diff = normalizeAngle(b - a)
-  return a + diff * t
-}
-
-class InterrogationAmbience {
-  private oscLow: OscillatorNode | null = null
-  private oscHum: OscillatorNode | null = null
-  private droneGain: GainNode | null = null
-  private active = false
-
-  public start(ctx: AudioContext, destination: AudioNode): void {
-    if (this.active) return
-    this.active = true
-
-    const droneGain = ctx.createGain()
-    droneGain.gain.setValueAtTime(0.0001, ctx.currentTime)
-    droneGain.gain.exponentialRampToValueAtTime(0.04, ctx.currentTime + 1.0)
-
-    const filter = ctx.createBiquadFilter()
-    filter.type = 'lowpass'
-    filter.frequency.value = 140
-
-    const oscLow = ctx.createOscillator()
-    oscLow.type = 'sine'
-    oscLow.frequency.value = 55
-
-    const oscHum = ctx.createOscillator()
-    oscHum.type = 'triangle'
-    oscHum.frequency.value = 110.45
-
-    oscLow.connect(filter)
-    oscHum.connect(filter)
-    filter.connect(droneGain)
-    droneGain.connect(destination)
-
-    oscLow.start()
-    oscHum.start()
-
-    this.oscLow = oscLow
-    this.oscHum = oscHum
-    this.droneGain = droneGain
-  }
-
-  public setTension(ctx: AudioContext, level: number): void {
-    if (!this.active || !this.droneGain) return
-    const targetGain = 0.02 + THREE.MathUtils.clamp(level, 0, 1) * 0.06
-    this.droneGain.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.7)
-  }
-
-  public stop(ctx?: AudioContext | null): void {
-    if (!this.active) return
-    this.active = false
-    try {
-      if (this.droneGain && ctx) {
-        this.droneGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.2)
-      }
-      this.oscLow?.stop()
-      this.oscHum?.stop()
-    } catch {
-      // Ignore
-    }
-    this.oscLow = null
-    this.oscHum = null
-    this.droneGain = null
-  }
-}
-
-export default function FiveMinuteCrimeDramaPage() {
-  const canvasHostRef = useRef<HTMLDivElement | null>(null)
-  const rigsRef = useRef<Record<string, ActorRig>>({})
+export default function EverydayContinuous3DPage() {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const sceneRef = useRef<THREE.Scene | null>(null)
+  const envHandleRef = useRef<{ dispose: () => void } | null>(null)
+  const mountedSceneIndexRef = useRef<number>(-1)
   const voiceEngineRef = useRef<EdgeVoiceEngine | null>(null)
-  const ambienceRef = useRef<InterrogationAmbience>(new InterrogationAmbience())
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null)
+  const audioDestRef = useRef<MediaStreamAudioDestinationNode | null>(null)
 
-  const [isPlaying, setIsPlaying] = useState(false)
   const [beatIndex, setBeatIndex] = useState(0)
-  const [activeWordIdx, setActiveWordIdx] = useState(-1)
-  const [displaySec, setDisplaySec] = useState(0)
-  const [cameraMode, setCameraMode] = useState<CameraMode>('director')
-  const [showVoicePanel, setShowVoicePanel] = useState(false)
-  const [edgeCast, setEdgeCast] = useState<Record<string, string>>(DEFAULT_VOICES)
-  const [voiceStatus, setVoiceStatus] = useState<string>('ACT I • 3:14 AM')
+  const [isPlaying, setIsPlaying] = useState(false)
+  const [isPreparing, setIsPreparing] = useState(false)
+  const [isRecording, setIsRecording] = useState(false)
+  const [statusMsg, setStatusMsg] = useState('Ready — hit Play Full Clip (or Rec 1080p + 720p) for all 12 scenes back-to-back.')
+  const [banner, setBanner] = useState<string | null>(null)
 
-  const edgeCastRef = useRef<Record<string, string>>(DEFAULT_VOICES)
+  const beatIndexRef = useRef(0)
   const isPlayingRef = useRef(false)
-  const cameraModeRef = useRef<CameraMode>('director')
-  const userDraggingCamRef = useRef(false)
-  const camShakeRef = useRef(0)
+  const isRecordingRef = useRef(false)
+  const bannerRef = useRef<string | null>(null)
+  const runTokenRef = useRef(0)
 
-  const lastSecRef = useRef(-1)
-  const lastWordRef = useRef(-1)
-
-  const actorStatesRef = useRef<Record<string, ActorRuntimeState>>({
-    ricky: { ...INITIAL_ACTOR_STATES.ricky, queue: [] },
-    miller: { ...INITIAL_ACTOR_STATES.miller, queue: [] },
-    vance: { ...INITIAL_ACTOR_STATES.vance, queue: [] },
-  })
-
-  const playbackRef = useRef<{
-    beatIdx: number
-    beatStartedAt: number
-    timeline: BuiltLineTimeline
-    clockMode: 'audio' | 'perf'
+  const activeSpeakerRef = useRef<string | null>(null)
+  const activeClipRef = useRef<{
+    events: Array<{ start: number; end: number; viseme: VisemeKey; isStressedVowel: boolean }>
     audioStartTime: number
-    lineStartedAt: number
-    inPause: boolean
-    sceneStartedAt: number
-    sessionToken: number
+    duration: number
+    bannerTriggered: boolean
+  } | null>(null)
+
+  const runtimeActorsRef = useRef<Record<string, RuntimeActorState>>({})
+  const controlsRef = useRef<OrbitControls | null>(null)
+
+  const recRefs = useRef<{
+    landCanvas: HTMLCanvasElement | null
+    landCtx: CanvasRenderingContext2D | null
+    vertCanvas: HTMLCanvasElement | null
+    vertCtx: CanvasRenderingContext2D | null
+    landRec: MediaRecorder | null
+    vertRec: MediaRecorder | null
+    landChunks: Blob[]
+    vertChunks: Blob[]
+    clones: MediaStreamTrack[]
   }>({
-    beatIdx: 0,
-    beatStartedAt: 0,
-    timeline: buildLineTimeline(FIVE_MINUTE_DRAMA_SCRIPT[0].text),
-    clockMode: 'perf',
-    audioStartTime: 0,
-    lineStartedAt: 0,
-    inPause: false,
-    sceneStartedAt: 0,
-    sessionToken: 0,
+    landCanvas: null,
+    landCtx: null,
+    vertCanvas: null,
+    vertCtx: null,
+    landRec: null,
+    vertRec: null,
+    landChunks: [],
+    vertChunks: [],
+    clones: [],
   })
 
-  useEffect(() => {
-    edgeCastRef.current = edgeCast
-  }, [edgeCast])
+  const camCutRef = useRef<{
+    pos: THREE.Vector3
+    target: THREE.Vector3
+    pushDir: THREE.Vector3
+    needsSnap: boolean
+  }>({
+    pos: new THREE.Vector3(0.0, 1.65, 3.2),
+    target: new THREE.Vector3(0.0, 1.25, 0.0),
+    pushDir: new THREE.Vector3(0, 0, -0.04),
+    needsSnap: true,
+  })
 
-  useEffect(() => {
-    cameraModeRef.current = cameraMode
-    userDraggingCamRef.current = false
-  }, [cameraMode])
+  const castIds = useMemo(() => ['marcus', 'claire', 'chloe', 'brad', 'tyler', 'derek'], [])
 
-  const getEngine = useCallback((): EdgeVoiceEngine => {
-    if (!voiceEngineRef.current) {
-      voiceEngineRef.current = new EdgeVoiceEngine()
+  const mountSceneForBeat = (beat: ContinuousBeat) => {
+    if (mountedSceneIndexRef.current === beat.sceneIndex) return
+    mountedSceneIndexRef.current = beat.sceneIndex
+
+    if (sceneRef.current) {
+      envHandleRef.current?.dispose()
+      envHandleRef.current = buildEverydaySet(sceneRef.current, beat.env)
     }
-    return voiceEngineRef.current
-  }, [])
 
-  const toRenderItem = useCallback((beat: DramaBeat): EdgeRenderItem => {
-    const speakerBp = CRIME_CAST[beat.speakerId] ?? CRIME_CAST.miller
-    const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_VOICES[beat.speakerId]
-    const rate = beat.voiceOverride?.rate ?? speakerBp.voice.rate
-    const pitchHz = beat.pitchHz ?? 0
-    return { text: beat.text, voiceId, rate, pitchHz, audioUrl: beat.audioUrl }
-  }, [])
-
-  // Silently pre-warm Beat 1 on page open so clicking Action! starts immediately
-  useEffect(() => {
-    const first = FIVE_MINUTE_DRAMA_SCRIPT[0]
-    if (!first) return
-    const item = toRenderItem(first)
-    void getEngine()
-      .synthesize(item.text, item.voiceId, item.rate, item.pitchHz ?? 0)
-      .catch(() => undefined)
-  }, [getEngine, toRenderItem])
-
-  const resetStage = useCallback(() => {
-    ;(['ricky', 'miller', 'vance'] as const).forEach((id) => {
-      const init = INITIAL_ACTOR_STATES[id]
-      actorStatesRef.current[id] = { ...init, queue: [] }
-      const rig = rigsRef.current[id]
-      if (rig) {
-        rig.setPlacement(init.x, 0, init.z, init.yaw)
-        rig.setVisible(init.visible)
-      }
-    })
-    camShakeRef.current = 0
-  }, [])
-
-  const stopAudio = useCallback(() => {
-    voiceEngineRef.current?.stop()
-    ambienceRef.current.stop(voiceEngineRef.current?.getExistingAudioContext())
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel()
-    }
-  }, [])
-
-  const stopScene = useCallback(() => {
-    playbackRef.current.sessionToken += 1
-    stopAudio()
-    isPlayingRef.current = false
-    setIsPlaying(false)
-    lastWordRef.current = -1
-    lastSecRef.current = 0
-    setActiveWordIdx(-1)
-    setDisplaySec(0)
-    resetStage()
-  }, [resetStage, stopAudio])
-
-  const testEdgeVoice = useCallback(
-    async (actorId: string) => {
-      stopAudio()
-      const engine = getEngine()
-      const voiceId = edgeCastRef.current[actorId] ?? DEFAULT_VOICES[actorId]
-      const sample =
-        actorId === 'miller'
-          ? 'SIT DOWN, RICKY! STOP LYING TO MY FACE!'
-          : actorId === 'ricky'
-            ? 'Just promise me you will not hurt him... please.'
-            : 'I am stepping into the hall. You have sixty seconds.'
-      const fx: VocalFxMode =
-        actorId === 'miller' ? 'yell' : actorId === 'ricky' ? 'cry' : 'normal'
-
-      try {
-        setVoiceStatus(`Testing ${CRIME_CAST[actorId].name}…`)
-        const clip = await engine.synthesize(
-          sample,
-          voiceId,
-          actorId === 'miller' ? 1.08 : 0.92,
-          actorId === 'ricky' ? 8 : 0
-        )
-        setVoiceStatus('ACT I • 3:14 AM')
-        engine.playClip(
-          clip,
-          () => undefined,
-          () => undefined,
-          fx
-        )
-      } catch (err) {
-        console.error('Edge TTS test failed:', err)
-        setVoiceStatus('TTS API error — check terminal')
-      }
-    },
-    [getEngine, stopAudio]
-  )
-
-  const handleClearCache = useCallback(async () => {
-    stopScene()
-    await getEngine().clearAllCache()
-    setVoiceStatus('Voice cache cleared')
-  }, [getEngine, stopScene])
-
-  const playBeat = useCallback(
-    async (idx: number, sessionToken: number) => {
-      if (playbackRef.current.sessionToken !== sessionToken) return
-      if (idx >= FIVE_MINUTE_DRAMA_SCRIPT.length) {
-        stopScene()
-        return
-      }
-
-      const beat = FIVE_MINUTE_DRAMA_SCRIPT[idx]
-      const speakerBp = CRIME_CAST[beat.speakerId] ?? CRIME_CAST.miller
-      const voiceId = edgeCastRef.current[beat.speakerId] ?? DEFAULT_VOICES[beat.speakerId]
-      const rate = beat.voiceOverride?.rate ?? speakerBp.voice.rate
-      const pitchHz = beat.pitchHz ?? 0
-
-      if (beat.waypoints) {
-        Object.entries(beat.waypoints).forEach(([actorId, wps]) => {
-          const st = actorStatesRef.current[actorId]
-          if (st) {
-            st.queue = wps.map((wp) => ({ ...wp }))
-          }
-        })
-      }
-
-      playbackRef.current.beatIdx = idx
-      playbackRef.current.beatStartedAt = performance.now()
-      playbackRef.current.inPause = true
-      setBeatIndex(idx)
-      lastWordRef.current = 0
-      setActiveWordIdx(0)
-
-      const engine = getEngine()
-      const ctx = engine.getAudioContext()
-      ambienceRef.current.start(ctx, engine.getMasterOutputNode())
-      ambienceRef.current.setTension(ctx, beat.tensionLevel ?? 0.5)
-
-      const advanceAfterPause = () => {
-        if (playbackRef.current.sessionToken !== sessionToken) return
-        playbackRef.current.inPause = true
-        lastWordRef.current = -1
-        setActiveWordIdx(-1)
-        if (beat.postCue) {
-          engine.playBreathCue(beat.postCue)
-        }
-        setTimeout(() => {
-          void playBeat(idx + 1, sessionToken)
-        }, beat.pauseAfter * 1000)
-      }
-
-      const scheduleSlam = () => {
-        if (beat.slamAtSec === undefined) return
-        setTimeout(() => {
-          if (playbackRef.current.sessionToken !== sessionToken) return
-          engine.playBreathCue('tableSlam')
-          camShakeRef.current = 1.0
-        }, beat.slamAtSec * 1000)
-      }
-
-      try {
-        let clip = engine.getMemoryCachedClip(beat.text, voiceId, rate, pitchHz, beat.audioUrl)
-        if (!clip) {
-          clip = beat.audioUrl
-            ? await engine.loadAudioUrl(beat.audioUrl, beat.text)
-            : await engine.synthesize(beat.text, voiceId, rate, pitchHz)
-        }
-        if (playbackRef.current.sessionToken !== sessionToken) return
-
-        if (beat.preCue) {
-          engine.playBreathCue(beat.preCue)
-          const cueDelayMs =
-            beat.preCue === 'sigh' ? 320 : beat.preCue === 'sob' ? 240 : 180
-          await new Promise((r) => setTimeout(r, cueDelayMs))
-          if (playbackRef.current.sessionToken !== sessionToken) return
-        }
-
-        setVoiceStatus(`${beat.actLabel} • ${beat.emotion.toUpperCase()}`)
-        playbackRef.current.beatStartedAt = performance.now()
-        playbackRef.current.timeline = clip.timeline
-        playbackRef.current.clockMode = 'audio'
-        playbackRef.current.inPause = false
-        scheduleSlam()
-
-        engine.playClip(
-          clip,
-          (audioStartTime) => {
-            if (playbackRef.current.sessionToken !== sessionToken) return
-            playbackRef.current.audioStartTime = audioStartTime
-          },
-          () => advanceAfterPause(),
-          beat.vocalFx ?? 'normal'
-        )
-        return
-      } catch (err) {
-        console.warn('Edge TTS route failed, falling back to SpeechSynthesis:', err)
-        setVoiceStatus('Fallback: Browser SpeechSynthesis')
-      }
-
-      if (playbackRef.current.sessionToken !== sessionToken) return
-      const fallbackTimeline = buildLineTimeline(beat.text)
-      playbackRef.current.beatStartedAt = performance.now()
-      playbackRef.current.timeline = fallbackTimeline
-      playbackRef.current.clockMode = 'perf'
-      playbackRef.current.lineStartedAt = performance.now()
-      playbackRef.current.inPause = false
-      scheduleSlam()
-
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel()
-        const utterance = new SpeechSynthesisUtterance(beat.text)
-        utterance.rate = rate
-        utterance.pitch = speakerBp.voice.pitch
-        utterance.onend = () => advanceAfterPause()
-        utterance.onerror = () =>
-          setTimeout(advanceAfterPause, fallbackTimeline.totalDuration * 1000)
-        window.speechSynthesis.speak(utterance)
+    const actors = runtimeActorsRef.current
+    for (const id of castIds) {
+      const st = actors[id]
+      if (!st) continue
+      const p = beat.placements[id]
+      if (p) {
+        st.x = p.x
+        st.y = p.y
+        st.z = p.z
+        st.yaw = p.yaw
+        st.posture = p.posture
+        st.rig.setPlacement(p.x, p.y, p.z, p.yaw)
       } else {
-        setTimeout(advanceAfterPause, fallbackTimeline.totalDuration * 1000)
+        st.x = 0
+        st.y = -100
+        st.z = 0
+        st.rig.setPlacement(0, -100, 0, 0)
       }
-    },
-    [getEngine, stopScene]
-  )
+    }
+  }
 
-  const handleStart = useCallback(() => {
-    stopScene()
-    const engine = getEngine()
-    engine.getAudioContext()
+  const applyBeatCamera = (beat: ContinuousBeat) => {
+    const actors = runtimeActorsRef.current
+    const focusKey = beat.focusId ?? beat.speakerId
+    const focus = actors[focusKey]
 
-    const token = playbackRef.current.sessionToken + 1
-    playbackRef.current.sessionToken = token
+    let pos = new THREE.Vector3(0.15, 1.68, beat.env === 'bus' ? 2.55 : 3.25)
+    let target = new THREE.Vector3(0.0, 1.28, 0.0)
 
-    playbackRef.current.sceneStartedAt = performance.now()
-    isPlayingRef.current = true
-    setIsPlaying(true)
-    setCameraMode('director')
+    if ((beat.shot === 'speaker' || beat.shot === 'marcus') && focus && beat.placements[focusKey]) {
+      const sign = focus.x >= 0 ? -0.45 : 0.45
+      const zDist = beat.env === 'bus' ? 1.45 : 1.75
+      pos = new THREE.Vector3(focus.x + sign, 1.48, focus.z + zDist)
+      target = new THREE.Vector3(focus.x, 1.38, focus.z)
+    }
 
-    // Start Beat 1 immediately with zero blocking overlay
-    void playBeat(0, token)
+    const pushDir = target.clone().sub(pos).normalize().multiplyScalar(0.045)
+    camCutRef.current = { pos, target, pushDir, needsSnap: true }
+  }
 
-    // Silently cache Beats 2-50 in the background while Act I plays
-    const restBatch = FIVE_MINUTE_DRAMA_SCRIPT.slice(1).map(toRenderItem)
-    setTimeout(() => {
-      if (playbackRef.current.sessionToken !== token) return
-      void engine
-        .preRenderBatch(restBatch, undefined, () => playbackRef.current.sessionToken !== token)
-        .catch(() => undefined)
-    }, 350)
-  }, [getEngine, playBeat, stopScene, toRenderItem])
+  const applyBeatSetup = (idx: number) => {
+    const safeIdx = ((idx % CONTINUOUS_SCRIPT.length) + CONTINUOUS_SCRIPT.length) % CONTINUOUS_SCRIPT.length
+    const beat = CONTINUOUS_SCRIPT[safeIdx]
+    beatIndexRef.current = safeIdx
+    setBeatIndex(safeIdx)
+    bannerRef.current = null
+    setBanner(null)
+    mountSceneForBeat(beat)
+    applyBeatCamera(beat)
+  }
 
-  const handleJumpToBeat = useCallback(
-    (targetIdx: number) => {
-      const clamped = Math.max(0, Math.min(FIVE_MINUTE_DRAMA_SCRIPT.length - 1, targetIdx))
-      stopAudio()
-      const engine = getEngine()
-      engine.getAudioContext()
-      resetStage()
+  const triggerBannerNow = (text: string) => {
+    bannerRef.current = text
+    setBanner(text)
+    if (voiceEngineRef.current) {
+      const ctx = voiceEngineRef.current.getAudioContext()
+      playPunchlineBoomSfx(ctx, voiceEngineRef.current.getMasterOutputNode())
+    }
+  }
 
-      for (let i = 0; i < clamped; i++) {
-        const wpsMap = FIVE_MINUTE_DRAMA_SCRIPT[i].waypoints
-        if (!wpsMap) continue
-        Object.entries(wpsMap).forEach(([actorId, wps]) => {
-          const lastWp = wps[wps.length - 1]
-          const st = actorStatesRef.current[actorId]
-          const rig = rigsRef.current[actorId]
-          if (st && lastWp) {
-            st.x = lastWp.x
-            st.z = lastWp.z
-            if (lastWp.yaw !== undefined) st.yaw = lastWp.yaw
-            if (lastWp.posture) st.posture = lastWp.posture
-            if (lastWp.hideOnArrive) st.visible = false
-            rig?.setPlacement(st.x, 0, st.z, st.yaw)
-            rig?.setVisible(st.visible)
-          }
-        })
-      }
+  const drawCompositeFrame = (
+    ctx: CanvasRenderingContext2D,
+    webgl: HTMLCanvasElement,
+    W: number,
+    H: number,
+    centerCrop: boolean
+  ) => {
+    if (centerCrop) {
+      const srcW = webgl.width
+      const srcH = webgl.height
+      const cropW = Math.min(srcW, Math.round(srcH * (W / H)))
+      const cropX = Math.round((srcW - cropW) / 2)
+      ctx.drawImage(webgl, cropX, 0, cropW, srcH, 0, 0, W, H)
+    } else {
+      ctx.drawImage(webgl, 0, 0, W, H)
+    }
 
-      const token = playbackRef.current.sessionToken + 1
-      playbackRef.current.sessionToken = token
+    const beat = CONTINUOUS_SCRIPT[beatIndexRef.current] ?? CONTINUOUS_SCRIPT[0]
+    const speakerName = CAST[beat.speakerId]?.name ?? beat.speakerId
 
-      const lookahead = FIVE_MINUTE_DRAMA_SCRIPT.slice(clamped + 1, clamped + 10).map(toRenderItem)
-      if (lookahead.length > 0) {
-        void engine
-          .preRenderBatch(lookahead, undefined, () => playbackRef.current.sessionToken !== token)
-          .catch(() => undefined)
-      }
+    // Top-left scene pill
+    ctx.save()
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.65)'
+    ctx.beginPath()
+    ctx.roundRect(24, 24, Math.min(W - 48, 380), 36, 18)
+    ctx.fill()
+    ctx.font = 'bold 14px sans-serif'
+    ctx.fillStyle = '#34d399'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(beat.sceneTitle.toUpperCase(), 40, 42)
+    ctx.restore()
 
-      if (!isPlayingRef.current) {
-        playbackRef.current.sceneStartedAt = performance.now()
-        isPlayingRef.current = true
-        setIsPlaying(true)
-      }
-      void playBeat(clamped, token)
-    },
-    [getEngine, playBeat, resetStage, stopAudio, toRenderItem]
-  )
+    if (bannerRef.current) {
+      ctx.save()
+      const bw = Math.min(W - 48, 560)
+      ctx.fillStyle = 'rgba(225, 29, 72, 0.92)'
+      ctx.beginPath()
+      ctx.roundRect((W - bw) / 2, 74, bw, 46, 23)
+      ctx.fill()
+      ctx.font = 'bold 20px sans-serif'
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(bannerRef.current, W / 2, 97)
+      ctx.restore()
+    }
+
+    ctx.save()
+    const cardW = Math.min(W - 48, 920)
+    const cardH = 110
+    const cx = (W - cardW) / 2
+    const cy = H - cardH - 36
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.78)'
+    ctx.beginPath()
+    ctx.roundRect(cx, cy, cardW, cardH, 14)
+    ctx.fill()
+    ctx.font = 'bold 18px sans-serif'
+    ctx.fillStyle = '#34d399'
+    ctx.textAlign = 'center'
+    ctx.fillText(speakerName.toUpperCase(), W / 2, cy + 28)
+    ctx.font = '600 22px sans-serif'
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(beat.text.slice(0, 78), W / 2, cy + 62, cardW - 40)
+    if (beat.text.length > 78) {
+      ctx.fillText(beat.text.slice(78, 156), W / 2, cy + 90, cardW - 40)
+    }
+    ctx.restore()
+  }
+
+  const downloadBlob = (chunks: Blob[], mime: string, name: string) => {
+    if (chunks.length === 0) return
+    const ext = mime.includes('webm') ? 'webm' : 'mp4'
+    const url = URL.createObjectURL(new Blob(chunks, { type: mime }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${name}.${ext}`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    setTimeout(() => URL.revokeObjectURL(url), 8000)
+  }
+
+  const startDualRecording = () => {
+    if (isRecordingRef.current || !voiceEngineRef.current) return
+    const engine = voiceEngineRef.current
+    const audioCtx = engine.getAudioContext()
+
+    if (!audioDestRef.current) {
+      const dest = audioCtx.createMediaStreamDestination()
+      engine.getMasterOutputNode().connect(dest)
+      audioDestRef.current = dest
+    }
+
+    const landCanvas = document.createElement('canvas')
+    landCanvas.width = 1920
+    landCanvas.height = 1080
+    const landCtx = landCanvas.getContext('2d')!
+
+    const vertCanvas = document.createElement('canvas')
+    vertCanvas.width = 720
+    vertCanvas.height = 1280
+    const vertCtx = vertCanvas.getContext('2d')!
+
+    const audioTracks = audioDestRef.current.stream.getAudioTracks()
+    const clones = audioTracks.map((t) => t.clone())
+
+    const mime =
+      ['video/mp4;codecs=avc1,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm'].find((m) =>
+        MediaRecorder.isTypeSupported(m)
+      ) ?? ''
+
+    const landStream = new MediaStream([...landCanvas.captureStream(30).getVideoTracks(), ...audioTracks])
+    const vertStream = new MediaStream([...vertCanvas.captureStream(30).getVideoTracks(), ...clones])
+
+    const landChunks: Blob[] = []
+    const vertChunks: Blob[] = []
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+
+    const landRec = new MediaRecorder(landStream, {
+      videoBitsPerSecond: 14_000_000,
+      ...(mime ? { mimeType: mime } : {}),
+    })
+    landRec.ondataavailable = (e) => e.data.size > 0 && landChunks.push(e.data)
+    landRec.onstop = () => downloadBlob(landChunks, landRec.mimeType || mime, `marcus-12-scenes-1080p-${stamp}`)
+
+    const vertRec = new MediaRecorder(vertStream, {
+      videoBitsPerSecond: 9_000_000,
+      ...(mime ? { mimeType: mime } : {}),
+    })
+    vertRec.ondataavailable = (e) => e.data.size > 0 && vertChunks.push(e.data)
+    vertRec.onstop = () =>
+      setTimeout(() => downloadBlob(vertChunks, vertRec.mimeType || mime, `marcus-12-scenes-720p-vertical-${stamp}`), 350)
+
+    recRefs.current = { landCanvas, landCtx, vertCanvas, vertCtx, landRec, vertRec, landChunks, vertChunks, clones }
+    isRecordingRef.current = true
+    setIsRecording(true)
+    landRec.start(250)
+    vertRec.start(250)
+  }
+
+  const stopDualRecording = () => {
+    if (!isRecordingRef.current) return
+    isRecordingRef.current = false
+    setIsRecording(false)
+    const r = recRefs.current
+    if (r.landRec && r.landRec.state !== 'inactive') r.landRec.stop()
+    if (r.vertRec && r.vertRec.state !== 'inactive') r.vertRec.stop()
+    r.clones.forEach((t) => t.stop())
+  }
 
   useEffect(() => {
-    const host = canvasHostRef.current
-    if (!host) return
+    const container = containerRef.current
+    if (!container) return
 
-    const width = Math.max(320, host.clientWidth || window.innerWidth)
-    const height = Math.max(320, host.clientHeight || window.innerHeight)
+    const getSize = () => ({
+      w: Math.max(container.clientWidth || window.innerWidth, 320),
+      h: Math.max(container.clientHeight || window.innerHeight - 52, 240),
+    })
+    const { w: initW, h: initH } = getSize()
 
     const scene = new THREE.Scene()
-    scene.background = new THREE.Color(0x090d14)
-    scene.fog = new THREE.FogExp2(0x090d14, 0.052)
+    scene.background = new THREE.Color(0x131926)
+    sceneRef.current = scene
 
-    const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 40)
-    camera.position.set(0.05, 1.38, 2.8)
+    const camera = new THREE.PerspectiveCamera(42, initW / initH, 0.1, 60)
+    camera.position.copy(camCutRef.current.pos)
+    camera.lookAt(camCutRef.current.target)
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: 'high-performance',
-    })
-    renderer.setSize(width, height)
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
-    renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = 0.96
+    renderer.setSize(initW, initH)
+    renderer.domElement.style.display = 'block'
+    renderer.domElement.style.width = '100%'
+    renderer.domElement.style.height = '100%'
     renderer.shadowMap.enabled = true
-    renderer.shadowMap.type = THREE.PCFShadowMap
-
-    host.innerHTML = ''
-    host.appendChild(renderer.domElement)
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    renderer.toneMapping = THREE.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1.15
+    container.appendChild(renderer.domElement)
+    rendererRef.current = renderer
 
     const pmrem = new THREE.PMREMGenerator(renderer)
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
     scene.environment = envTex
 
-    const overheadSpot = new THREE.PointLight(0xffebd2, 5.4, 7.2, 1.5)
-    overheadSpot.position.set(0, 2.08, -0.35)
-    overheadSpot.castShadow = true
-    overheadSpot.shadow.mapSize.set(1024, 1024)
-    overheadSpot.shadow.bias = -0.0005
-    scene.add(overheadSpot)
-
-    const coldFill = new THREE.DirectionalLight(0x93c5fd, 1.0)
-    coldFill.position.set(1.8, 2.2, 2.8)
-    scene.add(coldFill)
-
-    const steelRim = new THREE.DirectionalLight(0x3b82f6, 0.8)
-    steelRim.position.set(-2.2, 2.0, -1.8)
-    scene.add(steelRim)
-
-    const interrogationSet = buildInterrogationSet(scene)
-
-    const ricky = buildActor(scene, CRIME_CAST.ricky)
-    const miller = buildActor(scene, CRIME_CAST.miller)
-    const vance = buildActor(scene, CRIME_CAST.vance)
-
-    rigsRef.current = { ricky, miller, vance }
-    ;(['ricky', 'miller', 'vance'] as const).forEach((id) => {
-      const init = INITIAL_ACTOR_STATES[id]
-      rigsRef.current[id].setPlacement(init.x, 0, init.z, init.yaw)
-      rigsRef.current[id].setVisible(init.visible)
-    })
-
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
-    controls.target.set(0, 1.08, -0.4)
-    controls.minDistance = 0.55
-    controls.maxDistance = 5.4
-    controls.addEventListener('start', () => {
-      userDraggingCamRef.current = true
-    })
+    controls.target.copy(camCutRef.current.target)
+    controlsRef.current = controls
 
-    const perfs: Record<string, ActorPerformanceController> = {
-      ricky: new ActorPerformanceController(),
-      miller: new ActorPerformanceController(),
-      vance: new ActorPerformanceController(),
-    }
+    scene.add(new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.7))
 
-    const desiredCamPos = new THREE.Vector3(0.05, 1.38, 2.8)
-    const desiredCamTarget = new THREE.Vector3(0, 1.08, -0.4)
+    const keyLight = new THREE.DirectionalLight(0xfff4e6, 2.0)
+    keyLight.position.set(3.0, 5.2, 4.2)
+    keyLight.castShadow = true
+    keyLight.shadow.mapSize.set(1024, 1024)
+    const d = 5.5
+    keyLight.shadow.camera.left = -d
+    keyLight.shadow.camera.right = d
+    keyLight.shadow.camera.top = d
+    keyLight.shadow.camera.bottom = -d
+    scene.add(keyLight)
 
-    let lastNow = performance.now()
-    let rafId = 0
-
-    const stepActorLocomotion = (id: string, dt: number): number => {
-      const st = actorStatesRef.current[id]
-      const rig = rigsRef.current[id]
-      if (!st || !rig || !st.visible) return 0
-
-      if (st.queue.length === 0) {
-        rig.root.rotation.y = lerpAngle(rig.root.rotation.y, st.yaw, 1 - Math.exp(-7 * dt))
-        return 0
-      }
-
-      const wp = st.queue[0]
-      if (wp.posture === 'standing' && st.posture === 'sitting') {
-        st.posture = 'standing'
-      }
-
-      const dx = wp.x - st.x
-      const dz = wp.z - st.z
-      const dist = Math.hypot(dx, dz)
-      const speed = wp.speed ?? 1.1
-
-      if (dist > 0.018) {
-        const step = Math.min(dist, speed * dt)
-        st.x += (dx / dist) * step
-        st.z += (dz / dist) * step
-        rig.root.position.set(st.x, 0, st.z)
-
-        const travelYaw = Math.atan2(dx, dz)
-        rig.root.rotation.y = lerpAngle(rig.root.rotation.y, travelYaw, 1 - Math.exp(-9 * dt))
-
-        if (wp.hideOnArrive && st.x > 2.58) {
-          st.visible = false
-          rig.setVisible(false)
-          st.queue.shift()
-          return 0
-        }
-
-        return step / Math.max(dt, 0.001)
-      } else {
-        st.x = wp.x
-        st.z = wp.z
-        if (wp.yaw !== undefined) st.yaw = wp.yaw
-        if (wp.posture) st.posture = wp.posture
-        rig.root.position.set(st.x, 0, st.z)
-
-        if (wp.hideOnArrive) {
-          st.visible = false
-          rig.setVisible(false)
-        }
-        st.queue.shift()
-        return 0
+    const actors: Record<string, RuntimeActorState> = {}
+    for (const id of castIds) {
+      const bp = CAST[id]
+      if (!bp) continue
+      const rig = buildActor(scene, bp)
+      actors[id] = {
+        rig,
+        x: 0,
+        y: -100,
+        z: 0,
+        yaw: 0,
+        posture: 'standing',
+        blinkTimer: 1.5 + Math.random() * 2.5,
+        blinkValue: 0,
       }
     }
+    runtimeActorsRef.current = actors
 
-    const computeGazeYaw = (actorId: string, targetId?: string): number => {
-      const st = actorStatesRef.current[actorId]
-      const rig = rigsRef.current[actorId]
-      if (!st || !rig || !targetId) return 0
+    // Mount Scene 1 immediately
+    mountedSceneIndexRef.current = -1
+    mountSceneForBeat(CONTINUOUS_SCRIPT[0])
+    applyBeatCamera(CONTINUOUS_SCRIPT[0])
 
-      let tx = 0
-      let tz = 0
-      if (targetId === 'doorway') {
-        tx = 2.45
-        tz = -0.05
-      } else if (targetId === 'camera') {
-        tx = camera.position.x
-        tz = camera.position.z
-      } else {
-        const targetSt = actorStatesRef.current[targetId]
-        if (!targetSt || !targetSt.visible) {
-          tx = 2.45
-          tz = -0.05
-        } else {
-          tx = targetSt.x
-          tz = targetSt.z
-        }
-      }
-
-      const worldAngle = Math.atan2(tx - st.x, tz - st.z)
-      return normalizeAngle(worldAngle - rig.root.rotation.y)
-    }
-
-    const loop = (now: number) => {
-      rafId = requestAnimationFrame(loop)
-      const dt = Math.min(0.05, (now - lastNow) / 1000)
-      lastNow = now
-      const t = now / 1000
-
-      const pb = playbackRef.current
-      const activeBeat = FIVE_MINUTE_DRAMA_SCRIPT[pb.beatIdx] ?? FIVE_MINUTE_DRAMA_SCRIPT[0]
-      const actionElapsed =
-        isPlayingRef.current && !pb.inPause ? Math.max(0, (now - pb.beatStartedAt) / 1000) : 0
-
-      const targetPoses: Record<string, typeof VISEME_POSES.sil> = {
-        ricky: VISEME_POSES.sil,
-        miller: VISEME_POSES.sil,
-        vance: VISEME_POSES.sil,
-      }
-      const energies: Record<string, number> = { ricky: 0, miller: 0, vance: 0 }
-
-      if (isPlayingRef.current) {
-        const secFloor = Math.floor((now - pb.sceneStartedAt) / 1000)
-        if (secFloor !== lastSecRef.current) {
-          lastSecRef.current = secFloor
-          setDisplaySec(secFloor)
-        }
-
-        if (!pb.inPause) {
-          const lineElapsed =
-            pb.clockMode === 'audio' && voiceEngineRef.current
-              ? Math.max(0, voiceEngineRef.current.getCurrentAudioTime() - pb.audioStartTime)
-              : (now - pb.lineStartedAt) / 1000
-
-          const sampled = sampleTimelinePose(pb.timeline, lineElapsed)
-          if (sampled.wordIdx >= 0 && sampled.wordIdx !== lastWordRef.current) {
-            lastWordRef.current = sampled.wordIdx
-            setActiveWordIdx(sampled.wordIdx)
-          }
-          targetPoses[activeBeat.speakerId] = sampled.targetPose
-          energies[activeBeat.speakerId] = sampled.energy
-        }
-      }
-
-      const nextBeat = FIVE_MINUTE_DRAMA_SCRIPT[pb.beatIdx + 1]
-      const speaker = activeBeat.speakerId
-
-      ;(['ricky', 'miller', 'vance'] as const).forEach((id) => {
-        const moveSpeed = stepActorLocomotion(id, dt)
-        const st = actorStatesRef.current[id]
-        const rig = rigsRef.current[id]
-        if (!st.visible) return
-
-        const frame = perfs[id].step(t, dt, targetPoses[id])
-        const isSpeaking = isPlayingRef.current && !pb.inPause && speaker === id
-        const isPreparing = isPlayingRef.current && pb.inPause && nextBeat?.speakerId === id
-
-        const emotion: EmotionKey = isPlayingRef.current
-          ? speaker === id
-            ? activeBeat.emotion
-            : (activeBeat.listenerEmotions?.[id] ?? 'neutral')
-          : 'neutral'
-
-        const action: ActionKey = isPlayingRef.current
-          ? (activeBeat.actions?.[id] ?? 'idle')
-          : 'idle'
-
-        const effectiveAction: ActionKey =
-          id === 'ricky' &&
-          action === 'flinch' &&
-          activeBeat.slamAtSec !== undefined &&
-          actionElapsed < activeBeat.slamAtSec
-            ? 'idle'
-            : action
-        const effectiveElapsed =
-          id === 'ricky' && activeBeat.slamAtSec !== undefined
-            ? Math.max(0, actionElapsed - activeBeat.slamAtSec)
-            : actionElapsed
-
-        const gazeTarget = activeBeat.gazeTargets?.[id] ?? (speaker === id ? undefined : speaker)
-        const gazeYaw = computeGazeYaw(id, gazeTarget)
-
-        let gazePitch = 0
-        if (gazeTarget && actorStatesRef.current[gazeTarget]) {
-          const targetPosture = actorStatesRef.current[gazeTarget].posture
-          if (st.posture === 'sitting' && targetPosture === 'standing') gazePitch = -0.18
-          else if (st.posture === 'standing' && targetPosture === 'sitting') gazePitch = 0.16
-        }
-
-        rig.updateActing({
-          time: t,
-          dt,
-          pose: frame.pose,
-          isSpeaking,
-          isPreparingToSpeak: isPreparing,
-          posture: st.posture,
-          emotion,
-          action: effectiveAction,
-          actionElapsed: effectiveElapsed,
-          moveSpeed,
-          speechEnergy: energies[id],
-          blink: frame.blink,
-          lookX: frame.lookX,
-          lookY: frame.lookY,
-          gazeYaw,
-          gazePitch,
-        })
-      })
-
-      if (!userDraggingCamRef.current) {
-        const mode = cameraModeRef.current
-        const rk = actorStatesRef.current.ricky
-        const ml = actorStatesRef.current.miller
-        const vn = actorStatesRef.current.vance
-        const tensionZoom = (activeBeat.tensionLevel ?? 0.3) * 0.18
-
-        const headY = (st: ActorRuntimeState, hScale: number) =>
-          (st.posture === 'sitting' ? 1.14 : 1.54) * hScale
-
-        if (mode === 'wide') {
-          desiredCamPos.set(0.05, 1.4, 2.95)
-          desiredCamTarget.set(0.05, 1.06, -0.4)
-        } else if (mode === 'ricky') {
-          desiredCamPos.set(rk.x + 0.68, headY(rk, 0.99) + 0.04, rk.z + 0.78)
-          desiredCamTarget.set(rk.x + 0.02, headY(rk, 0.99) - 0.03, rk.z)
-        } else if (mode === 'miller') {
-          desiredCamPos.set(ml.x - 0.68, headY(ml, 1.03) + 0.04, ml.z + 0.78)
-          desiredCamTarget.set(ml.x - 0.02, headY(ml, 1.03) - 0.03, ml.z)
-        } else if (mode === 'vance') {
-          desiredCamPos.set(vn.x - 0.22, headY(vn, 0.96) + 0.05, vn.z + 1.25)
-          desiredCamTarget.set(vn.x, headY(vn, 0.96) - 0.02, vn.z)
-        } else {
-          if (!isPlayingRef.current) {
-            desiredCamPos.set(0.05 + Math.sin(t * 0.2) * 0.12, 1.38, 2.8)
-            desiredCamTarget.set(0, 1.08, -0.4)
-          } else if (activeBeat.cameraHint === 'wide') {
-            desiredCamPos.set(0.12, 1.42, 3.0)
-            desiredCamTarget.set(0.1, 1.08, -0.35)
-          } else if (activeBeat.cameraHint === 'twoShot') {
-            desiredCamPos.set(0, 1.22, 1.88 - tensionZoom)
-            desiredCamTarget.set(0, 1.08, -0.35)
-          } else if (activeBeat.cameraHint === 'doorway') {
-            desiredCamPos.set(0.85, 1.4, 2.35)
-            desiredCamTarget.set(1.75, 1.15, -0.15)
-          } else if (speaker === 'miller') {
-            const extraClose = activeBeat.emotion === 'furious' ? 0.14 : 0
-            desiredCamPos.set(
-              ml.x - 0.86 + tensionZoom + extraClose,
-              headY(ml, 1.03) + 0.05,
-              ml.z + 1.02 - tensionZoom - extraClose
-            )
-            desiredCamTarget.set(ml.x - 0.06, headY(ml, 1.03) - 0.03, ml.z)
-          } else if (speaker === 'ricky') {
-            const cryingPush =
-              activeBeat.emotion === 'crying' || activeBeat.emotion === 'whimpering' ? 0.16 : 0
-            desiredCamPos.set(
-              rk.x + 0.84 - tensionZoom - cryingPush,
-              headY(rk, 0.99) + 0.04,
-              rk.z + 0.98 - tensionZoom - cryingPush
-            )
-            desiredCamTarget.set(rk.x + 0.03, headY(rk, 0.99) - 0.04, rk.z)
-          } else {
-            desiredCamPos.set(vn.x - 0.2, headY(vn, 0.96) + 0.05, vn.z + 1.38 - tensionZoom)
-            desiredCamTarget.set(vn.x, headY(vn, 0.96) - 0.02, vn.z)
-          }
-        }
-
-        const camLerp = 1 - Math.exp(-2.8 * dt)
-        camera.position.lerp(desiredCamPos, camLerp)
-        controls.target.lerp(desiredCamTarget, camLerp)
-
-        if (camShakeRef.current > 0.005) {
-          const amp = camShakeRef.current * 0.045
-          camera.position.x += (Math.random() - 0.5) * amp
-          camera.position.y += (Math.random() - 0.5) * amp
-          camShakeRef.current *= Math.exp(-10.5 * dt)
-        }
-      }
-
-      controls.update()
-      renderer.render(scene, camera)
-    }
-
-    rafId = requestAnimationFrame(loop)
+    const engine = new EdgeVoiceEngine()
+    voiceEngineRef.current = engine
 
     const handleResize = () => {
-      if (!host) return
-      const w = Math.max(320, host.clientWidth || window.innerWidth)
-      const h = Math.max(320, host.clientHeight || window.innerHeight)
+      const { w, h } = getSize()
       camera.aspect = w / h
       camera.updateProjectionMatrix()
       renderer.setSize(w, h)
     }
+
+    const resizeObserver = new ResizeObserver(handleResize)
+    resizeObserver.observe(container)
     window.addEventListener('resize', handleResize)
+
+    let rafId = 0
+    let lastNow = performance.now()
+    const startTime = lastNow
+
+    const computeGaze = (actorId: string, beat: ContinuousBeat) => {
+      const actor = actors[actorId]
+      if (!actor) return { yaw: 0, pitch: 0 }
+      const targetKey = beat.gazeTargets?.[actorId]
+      if (!targetKey || targetKey === 'camera') return { yaw: 0, pitch: 0 }
+      const targetActor = actors[targetKey]
+      if (!targetActor || targetActor.y < -50) return { yaw: 0, pitch: 0 }
+
+      const dx = targetActor.x - actor.x
+      const dz = targetActor.z - actor.z
+      const worldYaw = Math.atan2(dx, dz)
+      const relYaw = Math.atan2(Math.sin(worldYaw - actor.yaw), Math.cos(worldYaw - actor.yaw))
+      return { yaw: relYaw, pitch: 0 }
+    }
+
+    const animate = (now: number) => {
+      rafId = requestAnimationFrame(animate)
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000))
+      lastNow = now
+      const elapsed = (now - startTime) / 1000
+
+      const currentBeat = CONTINUOUS_SCRIPT[beatIndexRef.current] ?? CONTINUOUS_SCRIPT[0]
+      const speakerId = activeSpeakerRef.current
+      const clipData = activeClipRef.current
+      const audioNow = engine.getCurrentAudioTime()
+
+      if (isPlayingRef.current && clipData && currentBeat.bannerText && !clipData.bannerTriggered) {
+        const progress = Math.max(0, audioNow - clipData.audioStartTime) / Math.max(0.1, clipData.duration)
+        if (progress >= (currentBeat.bannerAtProgress ?? 0.65)) {
+          clipData.bannerTriggered = true
+          triggerBannerNow(currentBeat.bannerText)
+        }
+      }
+
+      for (const id of castIds) {
+        const st = actors[id]
+        if (!st || st.y < -50) continue
+
+        st.blinkTimer -= dt
+        if (st.blinkTimer <= 0) {
+          st.blinkValue = Math.min(1, st.blinkValue + dt * 11)
+          if (st.blinkValue >= 1) st.blinkTimer = 2.0 + Math.random() * 3.0
+        } else {
+          st.blinkValue = Math.max(0, st.blinkValue - dt * 9)
+        }
+
+        const isSpeaking = Boolean(isPlayingRef.current && speakerId === id && clipData)
+        let pose: VisemePose = VISEME_POSES.sil
+        let speechEnergy = 0
+
+        if (isSpeaking && clipData) {
+          const tInClip = Math.max(0, audioNow - clipData.audioStartTime)
+          const ev = clipData.events.find((e) => tInClip >= e.start && tInClip <= e.end)
+          if (ev) {
+            pose = VISEME_POSES[ev.viseme] ?? VISEME_POSES.sil
+            speechEnergy = ev.viseme === 'sil' ? 0.15 : ev.isStressedVowel ? 1.0 : 0.72
+          }
+        }
+
+        const emotion: EmotionKey = isSpeaking
+          ? currentBeat.emotion
+          : currentBeat.listenerEmotions?.[id] ?? 'neutral'
+        const action = currentBeat.actions?.[id] ?? (isSpeaking ? 'talkingCalm' : 'idle')
+        const { yaw: gazeYaw, pitch: gazePitch } = computeGaze(id, currentBeat)
+
+        st.rig.updateActing({
+          time: elapsed,
+          dt,
+          pose,
+          isSpeaking,
+          isPreparingToSpeak: false,
+          posture: st.posture,
+          emotion,
+          action,
+          moveSpeed: 0,
+          speechEnergy,
+          blink: st.blinkValue,
+          lookX: 0,
+          lookY: 0,
+          gazeYaw,
+          gazePitch,
+        })
+      }
+
+      controls.enabled = !isPlayingRef.current
+      if (isPlayingRef.current || camCutRef.current.needsSnap) {
+        if (camCutRef.current.needsSnap) {
+          camera.position.copy(camCutRef.current.pos)
+          controls.target.copy(camCutRef.current.target)
+          camera.lookAt(camCutRef.current.target)
+          camCutRef.current.needsSnap = false
+        } else {
+          camera.position.addScaledVector(camCutRef.current.pushDir, dt)
+          camera.lookAt(camCutRef.current.target)
+        }
+      } else {
+        controls.update()
+      }
+
+      renderer.render(scene, camera)
+
+      if (isRecordingRef.current && recRefs.current.landCtx && recRefs.current.vertCtx) {
+        drawCompositeFrame(recRefs.current.landCtx, renderer.domElement, 1920, 1080, false)
+        drawCompositeFrame(recRefs.current.vertCtx, renderer.domElement, 720, 1280, true)
+      }
+    }
+
+    rafId = requestAnimationFrame(animate)
 
     return () => {
       cancelAnimationFrame(rafId)
+      stopDualRecording()
+      resizeObserver.disconnect()
       window.removeEventListener('resize', handleResize)
-      stopScene()
-      voiceEngineRef.current?.dispose()
-      voiceEngineRef.current = null
       controls.dispose()
-      ricky.dispose()
-      miller.dispose()
-      vance.dispose()
-      interrogationSet.dispose()
-      envTex.dispose()
       pmrem.dispose()
+      envTex.dispose()
+      engine.dispose()
+      Object.values(actors).forEach((a) => a.rig.dispose())
+      envHandleRef.current?.dispose()
       renderer.dispose()
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement)
+      }
     }
-  }, [stopScene])
+  }, [castIds])
 
-  const activeBeat = FIVE_MINUTE_DRAMA_SCRIPT[beatIndex] ?? FIVE_MINUTE_DRAMA_SCRIPT[0]
-  const activeWords = activeBeat.text.split(/\s+/).filter(Boolean)
-  const speakerActor = CRIME_CAST[activeBeat.speakerId] ?? CRIME_CAST.miller
+  const stopPlayback = () => {
+    runTokenRef.current += 1
+    isPlayingRef.current = false
+    setIsPlaying(false)
+    activeSpeakerRef.current = null
+    activeClipRef.current = null
+    voiceEngineRef.current?.stop()
+    setStatusMsg('Paused — drag with mouse to orbit the 3D scene.')
+  }
 
-  const badgeColor =
-    activeBeat.speakerId === 'ricky'
-      ? '#f87171'
-      : activeBeat.speakerId === 'miller'
-        ? '#fbbf24'
-        : '#38bdf8'
+  const playFromBeat = async (startIdx: number, autoRecord = false) => {
+    const engine = voiceEngineRef.current
+    if (!engine) return
+
+    stopPlayback()
+    const token = runTokenRef.current
+    isPlayingRef.current = true
+    setIsPlaying(true)
+    setIsPreparing(true)
+
+    const items = CONTINUOUS_SCRIPT.map((beat) => {
+      const bp = CAST[beat.speakerId]
+      const voiceId = VOICES[beat.speakerId] ?? 'en-US-AndrewMultilingualNeural'
+      const rate = beat.voiceOverride?.rate ?? bp?.voice.rate ?? 1.0
+      return { text: beat.text, voiceId, rate, audioUrl: beat.audioUrl }
+    })
+
+    const ok = await engine.preRenderBatch(
+      items,
+      (_done, _total, msg) => {
+        if (runTokenRef.current === token) setStatusMsg(msg)
+      },
+      () => runTokenRef.current !== token
+    )
+
+    setIsPreparing(false)
+    if (!ok || runTokenRef.current !== token) return
+
+    if (autoRecord) startDualRecording()
+
+    for (let idx = startIdx; idx < CONTINUOUS_SCRIPT.length; idx++) {
+      if (runTokenRef.current !== token) return
+      applyBeatSetup(idx)
+      const beat = CONTINUOUS_SCRIPT[idx]
+      const bp = CAST[beat.speakerId]
+      const voiceId = VOICES[beat.speakerId] ?? 'en-US-AndrewMultilingualNeural'
+      const rate = beat.voiceOverride?.rate ?? bp?.voice.rate ?? 1.0
+
+      setStatusMsg(`${beat.sceneTitle} · Beat ${idx + 1}/${CONTINUOUS_SCRIPT.length}`)
+
+      const clip = beat.audioUrl
+        ? await engine.loadAudioUrl(beat.audioUrl, beat.text)
+        : await engine.synthesize(beat.text, voiceId, rate)
+
+      if (runTokenRef.current !== token) return
+
+      await new Promise<void>((resolve) => {
+        engine.playClip(
+          clip,
+          (audioStartTime) => {
+            activeSpeakerRef.current = beat.speakerId
+            activeClipRef.current = {
+              events: clip.timeline.events,
+              audioStartTime,
+              duration: clip.buffer.duration,
+              bannerTriggered: false,
+            }
+          },
+          () => {
+            if (beat.bannerText && activeClipRef.current && !activeClipRef.current.bannerTriggered) {
+              triggerBannerNow(beat.bannerText)
+            }
+            activeSpeakerRef.current = null
+            activeClipRef.current = null
+            resolve()
+          }
+        )
+      })
+
+      if (runTokenRef.current !== token) return
+      if (beat.pauseAfter > 0) {
+        await new Promise((r) => setTimeout(r, beat.pauseAfter * 1000))
+      }
+    }
+
+    if (runTokenRef.current === token) {
+      isPlayingRef.current = false
+      setIsPlaying(false)
+      if (isRecordingRef.current) stopDualRecording()
+      setStatusMsg('All 12 scenes finished!')
+    }
+  }
+
+  const activeBeat = CONTINUOUS_SCRIPT[beatIndex] ?? CONTINUOUS_SCRIPT[0]
 
   return (
-    <main
-      style={{
-        position: 'relative',
-        width: '100vw',
-        height: '100vh',
-        overflow: 'hidden',
-        backgroundColor: '#090d14',
-        color: '#f8fafc',
-        fontFamily: 'system-ui, -apple-system, sans-serif',
-      }}
-    >
-      <div
-        ref={canvasHostRef}
-        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', zIndex: 1 }}
-      />
-
-      {/* Top Dialogue HUD */}
-      <div
-        style={{
-          position: 'fixed',
-          top: '18px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          zIndex: 30,
-          width: 'min(780px, 92vw)',
-          backgroundColor: 'rgba(10, 14, 24, 0.88)',
-          backdropFilter: 'blur(12px)',
-          border: '1px solid rgba(255, 255, 255, 0.12)',
-          borderRadius: '16px',
-          padding: '14px 22px',
-          textAlign: 'center',
-          pointerEvents: 'none',
-        }}
-      >
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '8px',
-            fontSize: '11px',
-            letterSpacing: '0.1em',
-            fontWeight: 700,
-          }}
-        >
-          <span style={{ color: badgeColor, textTransform: 'uppercase' }}>
-            {speakerActor.name}
-          </span>
-          <span style={{ color: '#94a3b8', fontWeight: 600 }}>{voiceStatus}</span>
-          <span style={{ color: '#94a3b8' }}>
-            BEAT {beatIndex + 1}/{FIVE_MINUTE_DRAMA_SCRIPT.length} • {formatClock(displaySec)}
-          </span>
-        </div>
-
-        <div style={{ marginTop: '8px', fontSize: '17px', lineHeight: 1.45 }}>
-          {activeWords.map((word: string, idx: number) => {
-            const isCurrent = isPlaying && idx === activeWordIdx
-            return (
-              <span
-                key={idx}
-                style={{
-                  margin: '0 3.5px',
-                  color: isCurrent ? '#fcd34d' : '#f1f5f9',
-                  fontWeight: isCurrent ? 700 : 400,
-                }}
-              >
-                {word}
-              </span>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* Voice Casting Panel */}
-      {showVoicePanel && (
-        <div
-          style={{
-            position: 'fixed',
-            bottom: '138px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            zIndex: 45,
-            width: 'min(540px, 92vw)',
-            backgroundColor: 'rgba(12, 17, 29, 0.95)',
-            backdropFilter: 'blur(14px)',
-            border: '1px solid rgba(255, 255, 255, 0.16)',
-            borderRadius: '14px',
-            padding: '14px 16px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px',
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              fontSize: '12px',
-              color: '#94a3b8',
-              fontWeight: 600,
-            }}
-          >
-            <span>Cast Voices + Live WebAudio Emotion FX</span>
-            <button
-              type="button"
-              onClick={() => void handleClearCache()}
-              style={{
-                backgroundColor: 'rgba(239, 68, 68, 0.2)',
-                color: '#fca5a5',
-                border: 'none',
-                borderRadius: '6px',
-                padding: '3px 8px',
-                fontSize: '11px',
-                cursor: 'pointer',
-              }}
-            >
-              Clear Cache
-            </button>
-          </div>
-          {(['miller', 'ricky', 'vance'] as const).map((id) => (
-            <div key={id} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ width: '88px', fontSize: '12px', fontWeight: 700 }}>
-                {CRIME_CAST[id].name}
-              </span>
-              <select
-                value={edgeCast[id]}
-                onChange={(e) =>
-                  setEdgeCast((prev) => ({ ...prev, [id]: e.target.value }))
-                }
-                style={{
-                  flex: 1,
-                  backgroundColor: '#1e293b',
-                  color: '#f8fafc',
-                  border: '1px solid rgba(255,255,255,0.16)',
-                  borderRadius: '8px',
-                  padding: '5px 8px',
-                  fontSize: '12px',
-                }}
-              >
-                {EDGE_VOICES.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => void testEdgeVoice(id)}
-                style={{
-                  backgroundColor: 'rgba(239, 68, 68, 0.25)',
-                  color: '#fca5a5',
-                  border: 'none',
-                  borderRadius: '8px',
-                  padding: '5px 10px',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                Test
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Bottom Scrubber, Camera Angles & Playback Controls */}
-      <div
-        style={{
-          position: 'fixed',
-          bottom: '20px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          zIndex: 40,
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          gap: '10px',
-          width: 'min(700px, 94vw)',
-        }}
-      >
-        <input
-          type="range"
-          min={0}
-          max={FIVE_MINUTE_DRAMA_SCRIPT.length - 1}
-          step={1}
-          value={beatIndex}
-          onChange={(e) => handleJumpToBeat(Number(e.target.value))}
-          title="Scrub 5-minute episode beats"
-          style={{ width: '100%', accentColor: '#ef4444', cursor: 'pointer' }}
-        />
-
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: 'center',
-            alignItems: 'center',
-            gap: '6px',
-            backgroundColor: 'rgba(12, 17, 29, 0.88)',
-            backdropFilter: 'blur(12px)',
-            border: '1px solid rgba(255, 255, 255, 0.14)',
-            borderRadius: '999px',
-            padding: '5px 12px',
-          }}
-        >
-          {(
-            [
-              ['director', 'Auto Cam'],
-              ['wide', 'Room Wide'],
-              ['miller', 'Det. Miller'],
-              ['ricky', 'Ricky'],
-              ['vance', 'Det. Vance'],
-            ] as [CameraMode, string][]
-          ).map(([mode, label]) => (
-            <button
-              key={mode}
-              type="button"
-              onClick={() => setCameraMode(mode)}
-              style={{
-                fontSize: '12px',
-                fontWeight: 600,
-                padding: '5px 11px',
-                borderRadius: '999px',
-                border: 'none',
-                cursor: 'pointer',
-                backgroundColor:
-                  cameraMode === mode ? 'rgba(239, 68, 68, 0.25)' : 'transparent',
-                color: cameraMode === mode ? '#f87171' : '#cbd5e1',
-              }}
-            >
-              {label}
-            </button>
-          ))}
-
-          <div style={{ width: '1px', height: '16px', backgroundColor: 'rgba(255,255,255,0.16)' }} />
-
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-neutral-950 text-neutral-100">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-neutral-800 bg-neutral-900 px-4 py-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowVoicePanel((v) => !v)}
-            style={{
-              fontSize: '12px',
-              fontWeight: 600,
-              padding: '5px 11px',
-              borderRadius: '999px',
-              border: 'none',
-              cursor: 'pointer',
-              backgroundColor: showVoicePanel ? 'rgba(56, 189, 248, 0.25)' : 'transparent',
-              color: showVoicePanel ? '#38bdf8' : '#cbd5e1',
-            }}
+            disabled={isPreparing}
+            onClick={() => (isPlaying ? stopPlayback() : void playFromBeat(beatIndex, false))}
+            className="rounded bg-emerald-500 px-3.5 py-1.5 text-sm font-semibold text-neutral-950 hover:bg-emerald-400 disabled:opacity-50"
           >
-            Voices
+            {isPreparing ? 'Preparing Voices…' : isPlaying ? 'Pause' : 'Play Full Clip'}
           </button>
-        </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <button
             type="button"
-            onClick={() => handleJumpToBeat(beatIndex - 1)}
-            disabled={beatIndex === 0}
-            style={{
-              backgroundColor: 'rgba(15, 23, 42, 0.92)',
-              color: beatIndex === 0 ? '#475569' : '#f1f5f9',
-              fontWeight: 600,
-              fontSize: '13px',
-              padding: '10px 16px',
-              borderRadius: '999px',
-              border: '1px solid rgba(255, 255, 255, 0.16)',
-              cursor: beatIndex === 0 ? 'not-allowed' : 'pointer',
+            disabled={isPreparing}
+            onClick={() => (isRecording ? stopDualRecording() : void playFromBeat(0, true))}
+            className={`rounded px-3 py-1.5 text-sm font-semibold ${
+              isRecording
+                ? 'bg-red-600 text-white hover:bg-red-500'
+                : 'border border-emerald-500/60 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+            } disabled:opacity-50`}
+          >
+            {isRecording ? 'Stop & Save Dual MP4' : 'Rec 1080p + 720p'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              stopPlayback()
+              applyBeatSetup(beatIndex - 1)
             }}
+            className="rounded border border-neutral-700 bg-neutral-800 px-2.5 py-1.5 text-sm hover:bg-neutral-700"
           >
             Prev
           </button>
 
           <button
             type="button"
-            onClick={handleStart}
-            style={{
-              backgroundColor: '#dc2626',
-              color: '#f8fafc',
-              fontWeight: 700,
-              fontSize: '15px',
-              padding: '11px 28px',
-              borderRadius: '999px',
-              border: 'none',
-              cursor: 'pointer',
-              boxShadow: '0 8px 24px rgba(220, 38, 38, 0.35)',
+            onClick={() => {
+              stopPlayback()
+              applyBeatSetup(beatIndex + 1)
             }}
-          >
-            {isPlaying ? 'Restart (5m)' : 'Action! (5m)'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleJumpToBeat(beatIndex + 1)}
-            disabled={beatIndex >= FIVE_MINUTE_DRAMA_SCRIPT.length - 1}
-            style={{
-              backgroundColor: 'rgba(15, 23, 42, 0.92)',
-              color: beatIndex >= FIVE_MINUTE_DRAMA_SCRIPT.length - 1 ? '#475569' : '#f1f5f9',
-              fontWeight: 600,
-              fontSize: '13px',
-              padding: '10px 16px',
-              borderRadius: '999px',
-              border: '1px solid rgba(255, 255, 255, 0.16)',
-              cursor: beatIndex >= FIVE_MINUTE_DRAMA_SCRIPT.length - 1 ? 'not-allowed' : 'pointer',
-            }}
+            className="rounded border border-neutral-700 bg-neutral-800 px-2.5 py-1.5 text-sm hover:bg-neutral-700"
           >
             Next
           </button>
 
-          {isPlaying && (
-            <button
-              type="button"
-              onClick={stopScene}
-              style={{
-                backgroundColor: 'rgba(15, 23, 42, 0.92)',
-                color: '#f8fafc',
-                fontWeight: 600,
-                fontSize: '13px',
-                padding: '10px 18px',
-                borderRadius: '999px',
-                border: '1px solid rgba(255, 255, 255, 0.2)',
-                cursor: 'pointer',
-              }}
-            >
-              Cut
-            </button>
-          )}
+          <span className="ml-1 rounded bg-neutral-800 px-2.5 py-1 text-xs font-medium text-emerald-300">
+            {activeBeat.sceneTitle}
+          </span>
+        </div>
+
+        <div className="text-xs text-neutral-300">{statusMsg}</div>
+      </div>
+
+      <div ref={containerRef} className="relative min-h-0 flex-1 overflow-hidden">
+        {banner && (
+          <div className="pointer-events-none absolute inset-x-0 top-5 z-10 flex justify-center px-4">
+            <div className="rounded-full border border-rose-400/50 bg-rose-600/90 px-4 py-1.5 text-xs font-bold uppercase tracking-wider text-white shadow-lg">
+              {banner}
+            </div>
+          </div>
+        )}
+
+        <div className="pointer-events-none absolute inset-x-0 bottom-5 z-10 flex justify-center px-4">
+          <div className="max-w-2xl rounded-lg border border-white/10 bg-black/75 px-4 py-2.5 text-center backdrop-blur-sm">
+            <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+              {CAST[activeBeat.speakerId]?.name ?? activeBeat.speakerId} · Beat{' '}
+              {beatIndex + 1}/{CONTINUOUS_SCRIPT.length}
+            </div>
+            <p className="mt-1 text-sm leading-snug text-white">{activeBeat.text}</p>
+          </div>
         </div>
       </div>
-    </main>
+    </div>
   )
 }
