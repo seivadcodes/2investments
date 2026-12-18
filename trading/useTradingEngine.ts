@@ -38,12 +38,13 @@ export interface AccountConfig {
 }
 
 // ============================================================================
-// 1. SHARED LIVE MARKET FEED (call once at page level)
+// 1. SHARED LIVE MARKET FEED + LIVE CLOCK
 // ============================================================================
 
 export function useMarketFeed() {
   const [feedStatus, setFeedStatus] = useState<FeedStatus>("connecting");
   const [lastUpdated, setLastUpdated] = useState<string>("--:--:--");
+  const [clockTime, setClockTime] = useState<string>("--:--");
 
   const [quotes, setQuotes] = useState<Record<SymbolKey, Quote>>(() => {
     const initial = {} as Record<SymbolKey, Quote>;
@@ -66,6 +67,15 @@ export function useMarketFeed() {
     let isMounted = true;
 
     const tickMarket = async () => {
+      const now = new Date();
+      setClockTime(
+        now.toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        })
+      );
+
       let liveXau: XauTick | null = null;
 
       try {
@@ -97,7 +107,7 @@ export function useMarketFeed() {
               : null;
 
       setFeedStatus(xauLiveMid !== null ? "live" : "simulated");
-      setLastUpdated(new Date().toLocaleTimeString("en-US", { hour12: false }));
+      setLastUpdated(now.toLocaleTimeString("en-US", { hour12: false }));
 
       setQuotes((prev) => {
         const next = { ...prev };
@@ -168,11 +178,11 @@ export function useMarketFeed() {
     };
   }, []);
 
-  return { quotes, feedStatus, lastUpdated };
+  return { quotes, feedStatus, lastUpdated, clockTime };
 }
 
 // ============================================================================
-// 2. INDEPENDENT PER-ACCOUNT ENGINE (call once per phone)
+// 2. INDEPENDENT PER-ACCOUNT ENGINE
 // ============================================================================
 
 export function useAccountEngine(
@@ -220,7 +230,6 @@ export function useAccountEngine(
     }, 3000);
   };
 
-  // Rebuild historical candles when symbol or timeframe changes
   useEffect(() => {
     const anchor = quotesRef.current[activeSymbol].mid;
     setCandles(
@@ -228,7 +237,6 @@ export function useAccountEngine(
     );
   }, [activeSymbol, timeframe]);
 
-  // Update active candle on each tick
   useEffect(() => {
     const price = activeQuote.mid;
     const stepSec = TF_SECONDS[timeframe];
@@ -260,7 +268,6 @@ export function useAccountEngine(
     });
   }, [activeQuote.mid, timeframe]);
 
-  // Auto-trigger pending orders & SL/TP
   useEffect(() => {
     setPendingOrders((prevPending) => {
       if (prevPending.length === 0) return prevPending;
@@ -357,7 +364,6 @@ export function useAccountEngine(
     });
   }, [quotes]);
 
-  // Portfolio metrics
   const portfolio = useMemo(() => {
     let floatingPnl = 0;
     let usedMargin = 0;
@@ -380,7 +386,13 @@ export function useAccountEngine(
     return { floatingPnl, usedMargin, equity, freeMargin };
   }, [positions, quotes, balance]);
 
-  // Order actions
+  // Edit Equity directly -> back-calculates Balance while keeping live market P&L intact
+  const setTargetEquity = (targetEquity: number) => {
+    if (Number.isNaN(targetEquity) || targetEquity < 0) return;
+    setBalance(targetEquity - portfolio.floatingPnl);
+    showToast(`Equity set to ${formatCurrency(targetEquity)}`);
+  };
+
   const placeOrder = ({
     side,
     orderType,
@@ -491,15 +503,12 @@ export function useAccountEngine(
     tradeHistory,
     portfolio,
     toast,
+    setTargetEquity,
     placeOrder,
     closePosition,
     cancelOrder,
   };
 }
-
-// ============================================================================
-// 3. BACKWARD-COMPATIBLE COMBINED HOOK (for app/page.tsx)
-// ============================================================================
 
 export function useTradingEngine(config?: AccountConfig) {
   const feed = useMarketFeed();

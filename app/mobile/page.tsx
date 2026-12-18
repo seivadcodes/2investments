@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useMarketFeed } from "@/trading/useTradingEngine";
 import { DeviceModel, MobilePhone, PhoneProfile } from "@/trading/MobilePhone";
 
@@ -91,9 +91,103 @@ const INITIAL_PHONES: PhoneProfile[] = [
 ];
 
 export default function MobileTestLabPage() {
-  const { quotes, feedStatus, lastUpdated } = useMarketFeed();
+  const { quotes, feedStatus, lastUpdated, clockTime } = useMarketFeed();
   const [phones, setPhones] = useState<PhoneProfile[]>(INITIAL_PHONES);
   const [focusedId, setFocusedId] = useState<string | null>(null);
+
+  // Trading Recorder state
+  const stageRef = useRef<HTMLElement | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [recordingTarget, setRecordingTarget] = useState<string | null>(null);
+
+  const stopRecording = () => {
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.stop();
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setRecordingTarget(null);
+  };
+
+  const handleToggleRecord = async (
+    targetId: string,
+    element: HTMLElement | null,
+    filename: string
+  ) => {
+    if (recordingTarget === targetId) {
+      stopRecording();
+      return;
+    }
+    if (recordingTarget !== null) {
+      stopRecording();
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: 30 },
+        audio: false,
+        // @ts-expect-error preferCurrentTab is supported in Chromium
+        preferCurrentTab: true,
+      });
+
+      const [videoTrack] = stream.getVideoTracks();
+
+      // Crop strictly to the chosen phone (or stage) in Chrome/Edge
+      const win = window as unknown as {
+        CropTarget?: { fromElement: (el: HTMLElement) => Promise<unknown> };
+      };
+      if (
+        element &&
+        win.CropTarget &&
+        "cropTo" in videoTrack &&
+        typeof (videoTrack as unknown as { cropTo: (t: unknown) => Promise<void> })
+          .cropTo === "function"
+      ) {
+        try {
+          const cropTarget = await win.CropTarget.fromElement(element);
+          await (
+            videoTrack as unknown as { cropTo: (t: unknown) => Promise<void> }
+          ).cropTo(cropTarget);
+        } catch {
+          // Falls back to full tab capture if user picked a different window
+        }
+      }
+
+      const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+        ? "video/webm;codecs=vp9"
+        : "video/webm";
+
+      const recorder = new MediaRecorder(stream, { mimeType });
+      const chunks: BlobPart[] = [];
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+
+      recorder.onstop = () => {
+        const blob = new Blob(chunks, { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${filename}-${Date.now()}.webm`;
+        a.click();
+        URL.revokeObjectURL(url);
+        setRecordingTarget(null);
+      };
+
+      videoTrack.onended = () => stopRecording();
+
+      streamRef.current = stream;
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecordingTarget(targetId);
+    } catch {
+      setRecordingTarget(null);
+    }
+  };
 
   const handleAddPhone = (device: DeviceModel, balance: number) => {
     const id = `phone-${Date.now()}`;
@@ -136,14 +230,28 @@ export default function MobileTestLabPage() {
             </h1>
             <p className="font-mono text-[10px] text-zinc-400">
               Shared Feed:{" "}
-              <span className="uppercase text-emerald-400">{feedStatus}</span> •
-              Last tick {lastUpdated} • {phones.length} active devices
+              <span className="uppercase text-emerald-400">{feedStatus}</span> •{" "}
+              {lastUpdated} • {phones.length} active devices
             </p>
           </div>
         </div>
 
-        {/* View Mode & Spawn Controls */}
         <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+          <button
+            onClick={() =>
+              handleToggleRecord("all", stageRef.current, "trading-lab-all")
+            }
+            className={`rounded-md px-3 py-1.5 font-bold ${
+              recordingTarget === "all"
+                ? "animate-pulse bg-rose-600 text-white"
+                : "border border-rose-500/50 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20"
+            }`}
+          >
+            {recordingTarget === "all" ? "■ Stop Recording" : "● Record All"}
+          </button>
+
+          <span className="mx-1 h-4 w-px bg-zinc-800" />
+
           <button
             onClick={() => setFocusedId(null)}
             className={`rounded-md border px-2.5 py-1.5 font-semibold ${
@@ -188,6 +296,7 @@ export default function MobileTestLabPage() {
 
       {/* Phones Grid / Stage */}
       <main
+        ref={stageRef}
         className="flex flex-1 flex-wrap items-start justify-center gap-10 p-8"
         style={{ backgroundColor: "#141417" }}
       >
@@ -198,6 +307,9 @@ export default function MobileTestLabPage() {
             quotes={quotes}
             feedStatus={feedStatus}
             lastUpdated={lastUpdated}
+            clockTime={clockTime}
+            isRecording={recordingTarget === profile.id}
+            onToggleRecord={handleToggleRecord}
             onRemove={phones.length > 1 ? handleRemovePhone : undefined}
           />
         ))}

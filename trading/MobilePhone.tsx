@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   FeedStatus,
   INSTRUMENTS,
@@ -34,7 +34,13 @@ export interface PhoneProfile {
 
 const DEVICE_SPECS: Record<
   DeviceModel,
-  { name: string; width: number; height: number; radius: number; notch: "island" | "punch" | "none" }
+  {
+    name: string;
+    width: number;
+    height: number;
+    radius: number;
+    notch: "island" | "punch" | "none";
+  }
 > = {
   iphone15: { name: "iPhone 15 Pro", width: 390, height: 780, radius: 44, notch: "island" },
   pixel: { name: "Pixel 8", width: 360, height: 740, radius: 34, notch: "punch" },
@@ -46,6 +52,9 @@ interface MobilePhoneProps {
   quotes: Record<SymbolKey, Quote>;
   feedStatus: FeedStatus;
   lastUpdated: string;
+  clockTime: string;
+  isRecording: boolean;
+  onToggleRecord: (id: string, el: HTMLDivElement | null, filename: string) => void;
   onRemove?: (id: string) => void;
 }
 
@@ -54,6 +63,9 @@ export function MobilePhone({
   quotes,
   feedStatus,
   lastUpdated,
+  clockTime,
+  isRecording,
+  onToggleRecord,
   onRemove,
 }: MobilePhoneProps) {
   const {
@@ -69,6 +81,7 @@ export function MobilePhone({
     pendingOrders,
     portfolio,
     toast,
+    setTargetEquity,
     placeOrder,
     closePosition,
     cancelOrder,
@@ -79,9 +92,15 @@ export function MobilePhone({
     initialPositions: profile.initialPositions,
   });
 
+  const phoneFrameRef = useRef<HTMLDivElement | null>(null);
+
   const [mobileTab, setMobileTab] = useState<MobileNavTab>(profile.defaultTab);
   const [expandedPosId, setExpandedPosId] = useState<string | null>(null);
   const [sortPnlDesc, setSortPnlDesc] = useState<boolean>(false);
+
+  // Editable Equity input state
+  const [editingEquity, setEditingEquity] = useState<boolean>(false);
+  const [equityDraft, setEquityDraft] = useState<string>("");
 
   // Order ticket state
   const [orderSide, setOrderSide] = useState<Side>("BUY");
@@ -118,6 +137,15 @@ export function MobilePhone({
         maximumFractionDigits: 2,
       })
       .replace(/,/g, " ");
+
+  const applyEquityEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = parseFloat(equityDraft.replace(/[^0-9.-]/g, ""));
+    if (!Number.isNaN(num) && num >= 0) {
+      setTargetEquity(num);
+    }
+    setEditingEquity(false);
+  };
 
   const handleOrderSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -172,35 +200,91 @@ export function MobilePhone({
   ];
 
   return (
-    <div className="flex flex-col items-center gap-2.5">
-      {/* Label Badge Above Phone */}
+    <div className="flex flex-col items-center gap-2">
+      {/* Controls Bar Above Phone: Label + Editable Equity + Record + Remove */}
       <div
-        className="flex w-full items-center justify-between px-2 font-mono text-xs"
+        className="flex w-full flex-wrap items-center justify-between gap-2 px-1 font-mono text-xs"
         style={{ maxWidth: `${spec.width}px` }}
       >
         <div>
           <span className="font-bold text-zinc-100">{profile.label}</span>
-          <span className="ml-2 text-[10px] text-zinc-400">
-            {spec.name} • #{profile.accountNumber}
+          <span className="ml-1.5 text-[10px] text-zinc-400">
+            #{profile.accountNumber}
           </span>
         </div>
-        {onRemove && (
+
+        <div className="flex items-center gap-1.5">
+          {/* Inline Equity Editor */}
+          {editingEquity ? (
+            <form onSubmit={applyEquityEdit} className="flex items-center gap-1">
+              <input
+                type="number"
+                step="any"
+                autoFocus
+                value={equityDraft}
+                onChange={(e) => setEquityDraft(e.target.value)}
+                onBlur={() => setEditingEquity(false)}
+                className="w-24 rounded border border-amber-400 bg-zinc-900 px-1.5 py-0.5 text-[11px] text-zinc-100 outline-none"
+              />
+              <button
+                type="submit"
+                onMouseDown={(e) => e.preventDefault()}
+                className="rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-zinc-950"
+              >
+                Set
+              </button>
+            </form>
+          ) : (
+            <button
+              onClick={() => {
+                setEquityDraft(portfolio.equity.toFixed(2));
+                setEditingEquity(true);
+              }}
+              title="Click to edit Equity (auto-recalculates Balance, Free Margin & Margin Level)"
+              className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-amber-400 hover:border-amber-400"
+            >
+              Eq: {formatCurrency(portfolio.equity)} ✎
+            </button>
+          )}
+
+          {/* Per-Phone Screen Recorder Button */}
           <button
-            onClick={() => onRemove(profile.id)}
-            className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-400 hover:border-rose-500 hover:text-rose-400"
+            onClick={() =>
+              onToggleRecord(
+                profile.id,
+                phoneFrameRef.current,
+                `${profile.label.toLowerCase().replace(/\s+/g, "-")}-${profile.accountNumber}`
+              )
+            }
+            className={`rounded px-2 py-0.5 text-[10px] font-bold transition-colors ${
+              isRecording
+                ? "animate-pulse bg-rose-600 text-white"
+                : "border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-rose-500 hover:text-rose-400"
+            }`}
           >
-            Remove
+            {isRecording ? "■ Stop" : "● Rec"}
           </button>
-        )}
+
+          {onRemove && (
+            <button
+              onClick={() => onRemove(profile.id)}
+              className="rounded border border-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-500 hover:border-rose-500 hover:text-rose-400"
+              title="Remove Phone"
+            >
+              ✕
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Physical Phone Frame */}
+      {/* Physical Phone Frame (Target for CropTarget Screen Recording) */}
       <div
+        ref={phoneFrameRef}
         style={{
           width: `${spec.width}px`,
           height: `${spec.height}px`,
           borderRadius: `${spec.radius}px`,
-          border: "10px solid #3f3f46",
+          border: isRecording ? "10px solid #e11d48" : "10px solid #3f3f46",
           boxShadow: "0 24px 55px rgba(0,0,0,0.6)",
           overflow: "hidden",
           display: "flex",
@@ -210,7 +294,7 @@ export function MobilePhone({
           color: isLightScreen ? "#111827" : "#f4f4f5",
         }}
       >
-        {/* Status Bar */}
+        {/* Live Status Bar */}
         <div
           style={{
             display: "flex",
@@ -223,7 +307,7 @@ export function MobilePhone({
             color: isLightScreen ? "#111827" : "#d4d4d8",
           }}
         >
-          <span>11:21</span>
+          <span>{clockTime}</span>
           {spec.notch === "island" && (
             <div
               style={{
@@ -244,7 +328,7 @@ export function MobilePhone({
               }}
             />
           )}
-          <span>5G 59%</span>
+          <span>5G 98%</span>
         </div>
 
         {/* Active Screen Content */}
@@ -895,7 +979,6 @@ export function MobilePhone({
           />
         </div>
 
-        {/* Per-Phone Toast */}
         {toast && (
           <div className="absolute bottom-16 right-3 z-50 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-[10px] text-zinc-100 shadow-xl">
             {toast}
