@@ -30,12 +30,20 @@ export interface PlaceOrderParams {
   tp: number | null;
 }
 
-export function useTradingEngine() {
-  const [activeSymbol, setActiveSymbol] = useState<SymbolKey>("XAUUSD");
-  const [timeframe, setTimeframe] = useState<Timeframe>("5M");
+export interface AccountConfig {
+  initialBalance?: number;
+  initialSymbol?: SymbolKey;
+  initialTimeframe?: Timeframe;
+  initialPositions?: Position[];
+}
+
+// ============================================================================
+// 1. SHARED LIVE MARKET FEED (call once at page level)
+// ============================================================================
+
+export function useMarketFeed() {
   const [feedStatus, setFeedStatus] = useState<FeedStatus>("connecting");
   const [lastUpdated, setLastUpdated] = useState<string>("--:--:--");
-  const [toast, setToast] = useState<string | null>(null);
 
   const [quotes, setQuotes] = useState<Record<SymbolKey, Quote>>(() => {
     const initial = {} as Record<SymbolKey, Quote>;
@@ -54,45 +62,6 @@ export function useTradingEngine() {
     return initial;
   });
 
-  const [candles, setCandles] = useState<Candle[]>([]);
-  const [balance, setBalance] = useState<number>(100000);
-  const [positions, setPositions] = useState<Position[]>([
-    {
-      id: "POS-1041",
-      symbol: "XAUUSD",
-      side: "BUY",
-      lots: 0.5,
-      entryPrice: 2651.2,
-      sl: 2635.0,
-      tp: 2685.0,
-      openedAt: "09:14:22",
-    },
-  ]);
-  const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
-  const [tradeHistory, setTradeHistory] = useState<ClosedTrade[]>([]);
-
-  const quotesRef = useRef(quotes);
-  quotesRef.current = quotes;
-
-  const activeMeta = INSTRUMENTS[activeSymbol];
-  const activeQuote = quotes[activeSymbol];
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 3000);
-  };
-
-  // Rebuild historical candles when symbol or timeframe changes
-  useEffect(() => {
-    const anchor = quotesRef.current[activeSymbol].mid;
-    setCandles(
-      generateInitialCandles(INSTRUMENTS[activeSymbol], timeframe, anchor)
-    );
-  }, [activeSymbol, timeframe]);
-
-  // Live XAUUSD polling + fallback simulator for all instruments
   useEffect(() => {
     let isMounted = true;
 
@@ -198,6 +167,66 @@ export function useTradingEngine() {
       clearInterval(interval);
     };
   }, []);
+
+  return { quotes, feedStatus, lastUpdated };
+}
+
+// ============================================================================
+// 2. INDEPENDENT PER-ACCOUNT ENGINE (call once per phone)
+// ============================================================================
+
+export function useAccountEngine(
+  quotes: Record<SymbolKey, Quote>,
+  config?: AccountConfig
+) {
+  const [activeSymbol, setActiveSymbol] = useState<SymbolKey>(
+    config?.initialSymbol ?? "XAUUSD"
+  );
+  const [timeframe, setTimeframe] = useState<Timeframe>(
+    config?.initialTimeframe ?? "5M"
+  );
+  const [toast, setToast] = useState<string | null>(null);
+  const [candles, setCandles] = useState<Candle[]>([]);
+  const [balance, setBalance] = useState<number>(
+    config?.initialBalance ?? 100000
+  );
+  const [positions, setPositions] = useState<Position[]>(
+    config?.initialPositions ?? [
+      {
+        id: "POS-1041",
+        symbol: "XAUUSD",
+        side: "BUY",
+        lots: 0.5,
+        entryPrice: 2651.2,
+        sl: 2635.0,
+        tp: 2685.0,
+        openedAt: "09:14:22",
+      },
+    ]
+  );
+  const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
+  const [tradeHistory, setTradeHistory] = useState<ClosedTrade[]>([]);
+
+  const quotesRef = useRef(quotes);
+  quotesRef.current = quotes;
+
+  const activeMeta = INSTRUMENTS[activeSymbol];
+  const activeQuote = quotes[activeSymbol];
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 3000);
+  };
+
+  // Rebuild historical candles when symbol or timeframe changes
+  useEffect(() => {
+    const anchor = quotesRef.current[activeSymbol].mid;
+    setCandles(
+      generateInitialCandles(INSTRUMENTS[activeSymbol], timeframe, anchor)
+    );
+  }, [activeSymbol, timeframe]);
 
   // Update active candle on each tick
   useEffect(() => {
@@ -455,9 +484,6 @@ export function useTradingEngine() {
     activeQuote,
     timeframe,
     setTimeframe,
-    feedStatus,
-    lastUpdated,
-    quotes,
     candles,
     balance,
     positions,
@@ -469,4 +495,14 @@ export function useTradingEngine() {
     closePosition,
     cancelOrder,
   };
+}
+
+// ============================================================================
+// 3. BACKWARD-COMPATIBLE COMBINED HOOK (for app/page.tsx)
+// ============================================================================
+
+export function useTradingEngine(config?: AccountConfig) {
+  const feed = useMarketFeed();
+  const account = useAccountEngine(feed.quotes, config);
+  return { ...feed, ...account };
 }
