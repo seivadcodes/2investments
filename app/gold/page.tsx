@@ -3,7 +3,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   INSTRUMENTS,
-  MobileTab,
   OrderType,
   SYMBOL_LIST,
   Side,
@@ -13,6 +12,8 @@ import {
 } from "@/trading/types";
 import { useTradingEngine } from "@/trading/useTradingEngine";
 import { TradingChart } from "@/trading/TradingChart";
+
+type MobileNavTab = "watchlist" | "chart" | "depth" | "account" | "profile";
 
 export default function TradingPlatformPage() {
   const {
@@ -40,7 +41,7 @@ export default function TradingPlatformPage() {
   // Responsive preview state
   const [previewMode, setPreviewMode] = useState<ViewportMode>("desktop");
   const [windowWidth, setWindowWidth] = useState<number>(1440);
-  const [mobileTab, setMobileTab] = useState<MobileTab>("chart");
+  const [mobileTab, setMobileTab] = useState<MobileNavTab>("chart");
   const [blotterTab, setBlotterTab] = useState<
     "positions" | "pending" | "history"
   >("positions");
@@ -60,7 +61,6 @@ export default function TradingPlatformPage() {
     return () => window.removeEventListener("resize", updateWidth);
   }, []);
 
-  // Reset ticket defaults when switching symbols
   useEffect(() => {
     setLimitPrice(activeQuote.mid.toFixed(activeMeta.decimals));
     setSlInput("");
@@ -95,7 +95,27 @@ export default function TradingPlatformPage() {
     });
     if (resultTab) {
       setBlotterTab(resultTab);
-      if (effectiveView === "mobile") setMobileTab("positions");
+      if (effectiveView === "mobile") setMobileTab("account");
+    }
+  };
+
+  const handleMobileQuickOrder = (
+    side: Side,
+    quickLots: number,
+    instant: boolean
+  ) => {
+    if (instant) {
+      placeOrder({
+        side,
+        orderType: "MARKET",
+        lots: quickLots,
+        sl: null,
+        tp: null,
+      });
+    } else {
+      setOrderSide(side);
+      setLots(quickLots.toFixed(2));
+      setMobileTab("depth");
     }
   };
 
@@ -671,89 +691,92 @@ export default function TradingPlatformPage() {
   // ============================================================================
 
   const renderAppContent = () => (
-    <div className="relative flex h-full w-full flex-col bg-zinc-950 text-zinc-100 selection:bg-amber-400/20">
-      <header className="flex items-center justify-between gap-3 border-b border-zinc-800/90 bg-zinc-950 px-3 py-2.5">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-amber-400 font-mono text-[11px] font-black text-zinc-950">
-            Au
-          </div>
-          <span className="font-mono text-xs font-bold tracking-wider text-zinc-100 sm:text-sm">
-            AURUM <span className="text-amber-400">// PRO</span>
-          </span>
-
-          <span className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] font-medium">
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                feedStatus === "live"
-                  ? "animate-pulse bg-emerald-400"
-                  : feedStatus === "simulated"
-                    ? "bg-amber-400"
-                    : "bg-zinc-500"
-              }`}
-            />
-            {feedStatus === "live"
-              ? "LIVE"
-              : feedStatus === "simulated"
-                ? "SIM"
-                : "..."}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-4 font-mono text-[11px]">
-          {effectiveView !== "mobile" && (
-            <div>
-              <span className="block text-[9px] uppercase text-zinc-500">
-                Balance
-              </span>
-              <span className="font-semibold text-zinc-200">
-                {formatCurrency(balance)}
-              </span>
+    <div className="relative flex h-full w-full flex-col bg-[#05070a] text-zinc-100 selection:bg-amber-400/20">
+      {/* Hide global header on Mobile Chart tab so the pro chart chrome sits cleanly at the top */}
+      {!(effectiveView === "mobile" && mobileTab === "chart") && (
+        <header className="flex items-center justify-between gap-3 border-b border-zinc-800/90 bg-zinc-950 px-3 py-2.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-amber-400 font-mono text-[11px] font-black text-zinc-950">
+              Au
             </div>
-          )}
-          <div className="text-right">
-            <span className="block text-[9px] uppercase text-zinc-500">
-              Equity
+            <span className="font-mono text-xs font-bold tracking-wider text-zinc-100 sm:text-sm">
+              AURUM <span className="text-amber-400">// PRO</span>
             </span>
-            <span className="font-semibold text-zinc-100">
-              {formatCurrency(portfolio.equity)}
-            </span>
-          </div>
-          <div className="text-right">
-            <span className="block text-[9px] uppercase text-zinc-500">
-              P&L
-            </span>
-            <span
-              className={`font-semibold ${
-                portfolio.floatingPnl >= 0
-                  ? "text-emerald-400"
-                  : "text-rose-400"
-              }`}
-            >
-              {portfolio.floatingPnl >= 0 ? "+" : ""}
-              {formatCurrency(portfolio.floatingPnl)}
+
+            <span className="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] font-medium">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  feedStatus === "live"
+                    ? "animate-pulse bg-emerald-400"
+                    : feedStatus === "simulated"
+                      ? "bg-amber-400"
+                      : "bg-zinc-500"
+                }`}
+              />
+              {feedStatus === "live"
+                ? "LIVE"
+                : feedStatus === "simulated"
+                  ? "SIM"
+                  : "..."}
             </span>
           </div>
-          {effectiveView === "desktop" && (
-            <>
+
+          <div className="flex items-center gap-4 font-mono text-[11px]">
+            {effectiveView !== "mobile" && (
               <div>
                 <span className="block text-[9px] uppercase text-zinc-500">
-                  Free Margin
+                  Balance
                 </span>
-                <span className="font-semibold text-zinc-300">
-                  {formatCurrency(portfolio.freeMargin)}
+                <span className="font-semibold text-zinc-200">
+                  {formatCurrency(balance)}
                 </span>
               </div>
-              <div className="text-[10px] text-zinc-500">{lastUpdated}</div>
-            </>
-          )}
-        </div>
-      </header>
+            )}
+            <div className="text-right">
+              <span className="block text-[9px] uppercase text-zinc-500">
+                Equity
+              </span>
+              <span className="font-semibold text-zinc-100">
+                {formatCurrency(portfolio.equity)}
+              </span>
+            </div>
+            <div className="text-right">
+              <span className="block text-[9px] uppercase text-zinc-500">
+                P&L
+              </span>
+              <span
+                className={`font-semibold ${
+                  portfolio.floatingPnl >= 0
+                    ? "text-emerald-400"
+                    : "text-rose-400"
+                }`}
+              >
+                {portfolio.floatingPnl >= 0 ? "+" : ""}
+                {formatCurrency(portfolio.floatingPnl)}
+              </span>
+            </div>
+            {effectiveView === "desktop" && (
+              <>
+                <div>
+                  <span className="block text-[9px] uppercase text-zinc-500">
+                    Free Margin
+                  </span>
+                  <span className="font-semibold text-zinc-300">
+                    {formatCurrency(portfolio.freeMargin)}
+                  </span>
+                </div>
+                <div className="text-[10px] text-zinc-500">{lastUpdated}</div>
+              </>
+            )}
+          </div>
+        </header>
+      )}
 
-      {/* MOBILE VIEW */}
+      {/* ==================== MOBILE VIEW ==================== */}
       {effectiveView === "mobile" && (
         <>
           <div className="flex flex-1 flex-col overflow-auto">
-            {mobileTab === "markets" && (
+            {mobileTab === "watchlist" && (
               <div className="divide-y divide-zinc-900">
                 {SYMBOL_LIST.map((sym) => {
                   const m = INSTRUMENTS[sym];
@@ -768,7 +791,7 @@ export default function TradingPlatformPage() {
                       }}
                       className={`flex w-full items-center justify-between px-4 py-3.5 text-left ${
                         isSelected
-                          ? "border-l-2 border-l-amber-400 bg-zinc-900/90"
+                          ? "border-l-2 border-l-sky-400 bg-zinc-900/90"
                           : "hover:bg-zinc-900/40"
                       }`}
                     >
@@ -816,46 +839,81 @@ export default function TradingPlatformPage() {
                 candles={candles}
                 timeframe={timeframe}
                 onTimeframeChange={setTimeframe}
+                openPositions={positions}
+                onClosePosition={closePosition}
                 isMobile={true}
-                onQuickTrade={(side) => {
-                  setOrderSide(side);
-                  setMobileTab("trade");
-                }}
+                onOpenWatchlist={() => setMobileTab("watchlist")}
+                onQuickOrder={handleMobileQuickOrder}
               />
             )}
-            {mobileTab === "trade" && renderOrderTicket()}
-            {mobileTab === "positions" && renderBlotter(true)}
+
+            {mobileTab === "depth" && renderOrderTicket()}
+            {mobileTab === "account" && renderBlotter(true)}
+
+            {mobileTab === "profile" && (
+              <div className="space-y-3 p-4 font-mono text-xs">
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="text-[10px] uppercase text-zinc-500">
+                    Demo Trading Account
+                  </div>
+                  <div className="mt-1 text-lg font-bold text-zinc-100">
+                    {formatCurrency(portfolio.equity)}
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-2 text-[11px]">
+                    <div>
+                      <span className="block text-zinc-500">Balance</span>
+                      <span className="text-zinc-200">
+                        {formatCurrency(balance)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-zinc-500">Free Margin</span>
+                      <span className="text-zinc-200">
+                        {formatCurrency(portfolio.freeMargin)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-3 text-zinc-400">
+                  Feed Status:{" "}
+                  <strong className="uppercase text-emerald-400">
+                    {feedStatus}
+                  </strong>{" "}
+                  • Last tick {lastUpdated}
+                </div>
+              </div>
+            )}
           </div>
 
-          <nav className="grid grid-cols-4 border-t border-zinc-800 bg-zinc-950/95 px-1 py-2">
+          {/* 5-Tab Mobile Bottom Nav matching reference */}
+          <nav className="grid grid-cols-5 border-t border-zinc-800/90 bg-[#080b10] px-1 py-1.5">
             {(
               [
-                ["markets", "Markets"],
-                ["chart", "Chart"],
-                ["trade", "Trade"],
-                ["positions", `Orders (${positions.length})`],
-              ] as [MobileTab, string][]
-            ).map(([tabKey, label]) => (
+                ["watchlist", "Watchlist", "🔖"],
+                ["chart", "Chart", "📈"],
+                ["depth", "Depth", "▤"],
+                ["account", "Account", "▦"],
+                ["profile", "Profile", "👤"],
+              ] as [MobileNavTab, string, string][]
+            ).map(([tabKey, label, icon]) => (
               <button
                 key={tabKey}
                 onClick={() => setMobileTab(tabKey)}
-                className={`flex flex-col items-center justify-center rounded-md py-1 font-mono text-[11px] font-semibold transition-colors ${
+                className={`flex flex-col items-center justify-center gap-0.5 py-0.5 text-[10px] font-medium transition-colors ${
                   mobileTab === tabKey
-                    ? "text-amber-400"
+                    ? "text-sky-400"
                     : "text-zinc-500 hover:text-zinc-300"
                 }`}
               >
+                <span className="text-sm leading-none">{icon}</span>
                 <span>{label}</span>
-                {mobileTab === tabKey && (
-                  <span className="mt-1 h-0.5 w-5 rounded-full bg-amber-400" />
-                )}
               </button>
             ))}
           </nav>
         </>
       )}
 
-      {/* TABLET VIEW */}
+      {/* ==================== TABLET VIEW ==================== */}
       {effectiveView === "tablet" && (
         <div className="flex flex-1 flex-col overflow-hidden">
           <div className="flex gap-2 overflow-x-auto border-b border-zinc-800/80 bg-zinc-950 px-3 py-2">
@@ -900,6 +958,8 @@ export default function TradingPlatformPage() {
                 candles={candles}
                 timeframe={timeframe}
                 onTimeframeChange={setTimeframe}
+                openPositions={positions}
+                onClosePosition={closePosition}
                 isMobile={false}
               />
               {renderBlotter(false)}
@@ -909,7 +969,7 @@ export default function TradingPlatformPage() {
         </div>
       )}
 
-      {/* DESKTOP VIEW */}
+      {/* ==================== DESKTOP VIEW ==================== */}
       {effectiveView === "desktop" && (
         <div className="grid flex-1 grid-cols-12 overflow-hidden">
           <aside className="col-span-2 overflow-y-auto border-r border-zinc-800/80 bg-zinc-950">
@@ -978,6 +1038,8 @@ export default function TradingPlatformPage() {
               candles={candles}
               timeframe={timeframe}
               onTimeframeChange={setTimeframe}
+              openPositions={positions}
+              onClosePosition={closePosition}
               isMobile={false}
             />
             {renderBlotter(false)}
@@ -1044,10 +1106,10 @@ export default function TradingPlatformPage() {
         </main>
       ) : (
         <main className="flex flex-1 items-center justify-center bg-[radial-gradient(circle_at_top,#27272a_0%,#09090b_70%)] p-6">
-          <div className="relative flex h-[780px] w-[390px] flex-col overflow-hidden rounded-[44px] border-[10px] border-zinc-800 bg-zinc-950 shadow-2xl ring-1 ring-zinc-700/60">
-            <div className="flex items-center justify-between bg-zinc-950 px-6 pb-1.5 pt-2.5 font-mono text-[10px] font-semibold text-zinc-300">
+          <div className="relative flex h-[780px] w-[390px] flex-col overflow-hidden rounded-[44px] border-[10px] border-zinc-800 bg-[#05070a] shadow-2xl ring-1 ring-zinc-700/60">
+            <div className="flex items-center justify-between bg-[#080b10] px-6 pb-1.5 pt-2.5 font-mono text-[10px] font-semibold text-zinc-300">
               <span>9:41</span>
-              <div className="h-4 w-24 rounded-full bg-zinc-900 ring-1 ring-zinc-800" />
+              <div className="h-4 w-24 rounded-full bg-zinc-950 ring-1 ring-zinc-800" />
               <span>5G 100%</span>
             </div>
 
@@ -1055,7 +1117,7 @@ export default function TradingPlatformPage() {
               {renderAppContent()}
             </div>
 
-            <div className="flex justify-center bg-zinc-950 pb-2 pt-1">
+            <div className="flex justify-center bg-[#080b10] pb-2 pt-1">
               <div className="h-1 w-28 rounded-full bg-zinc-700" />
             </div>
           </div>
